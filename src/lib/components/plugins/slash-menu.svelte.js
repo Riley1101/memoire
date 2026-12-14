@@ -17,7 +17,7 @@ import { toggleStrikethroughCommand } from '@milkdown/kit/preset/gfm';
 import { mount, unmount } from 'svelte';
 import SlashMenu from './SlashMenu.svelte';
 import { editLink } from './link-popover.svelte.js';
-import { MOD_KEY } from '$lib/keyboard.svelte.js';
+import { shortcut } from '$lib/keyboard.svelte.js';
 import { slashItems, filterSlashItems } from '$lib/editor/slash-items.js';
 
 /**
@@ -45,7 +45,7 @@ const runners = {
   divider: (ctx) => ctx.get(commandsCtx).call(insertHrCommand.key),
 };
 
-const items = slashItems(MOD_KEY);
+const items = slashItems(shortcut('K'));
 
 /**
  * @param {string} query
@@ -58,6 +58,9 @@ function filterItems(query) {
 export const slashMenu = prose((ctx) => {
   const content = document.createElement('div');
   content.classList.add('slash-menu-portal');
+  // Start hidden: the provider only sets this once it decides to hide, and on a
+  // fresh, unchanged document its first update bails out before doing so.
+  content.dataset.show = 'false';
   content.style.position = 'absolute';
   content.style.zIndex = '50';
 

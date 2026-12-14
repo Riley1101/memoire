@@ -3,7 +3,7 @@
    * EditorBacklinks - writings that reference the open one through `[[` links.
    */
   import { goto } from '$app/navigation';
-  import { resolve } from '$app/paths';
+  import { writingUrl } from '$lib/new-writing.js';
   import { fileManager } from '$lib/runes/fs.svelte.js';
   import { findBacklinks } from '$lib/components/plugins/doc-ref.svelte.js';
 
@@ -48,12 +48,12 @@
     <div class="flex flex-wrap gap-1.5">
       {#each backlinks as link (link.name)}
         <button
-          onclick={() => goto(resolve(`/${encodeURIComponent(link.name)}`))}
+          onclick={() => goto(writingUrl(link.name))}
           title={link.snippet ? `${link.name}\n${link.snippet}` : link.name}
-          class="max-w-full rounded-full border border-border bg-muted/30 px-2.5 py-1 text-left text-[0.75rem] text-muted-foreground transition-colors hover:border-primary/40 hover:bg-primary/10 hover:text-primary"
+          class="chip max-w-full text-left text-muted-foreground transition-colors hover:bg-selection hover:text-foreground"
         >
           <span class="truncate block">
-            {#if link.folder}<span class="text-muted-foreground/50">{link.folder} / </span>{/if}{link.title}
+            {#if link.folder}<span class="text-muted-foreground">{link.folder} / </span>{/if}{link.title}
           </span>
         </button>
       {/each}

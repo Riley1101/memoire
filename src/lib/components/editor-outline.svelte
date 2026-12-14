@@ -7,6 +7,7 @@
   import { editorState } from '$lib/runes/editor.svelte.js';
   import { editorViewCtx } from '@milkdown/kit/core';
   import { TextSelection } from '@milkdown/kit/prose/state';
+  import { revealElement } from '$lib/components/plugins/reveal.js';
 
   let headings = $derived(editorState.headings);
   let activeIndex = $state(-1);
@@ -29,9 +30,9 @@
       const end = heading.pos + node.nodeSize - 1;
       view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, end)));
       view.focus();
-      /** @type {HTMLElement | null} */ (view.nodeDOM(heading.pos))?.scrollIntoView({
-        behavior: 'smooth',
+      revealElement(/** @type {HTMLElement | null} */ (view.nodeDOM(heading.pos)), {
         block: 'start',
+        smooth: true,
       });
     });
   }
@@ -87,7 +88,7 @@
   });
 </script>
 
-<div class="px-3 pb-4">
+<div class="px-4 pb-6">
   {#if headings.length > 0}
     <nav aria-label="Table of contents" class="space-y-0.5">
       <!-- Keyed by index: positions shift on every edit above a heading. -->
@@ -96,8 +97,8 @@
           onclick={() => jumpTo(heading)}
           title={heading.text}
           aria-current={i === activeIndex ? 'location' : undefined}
-          class="block w-full truncate rounded px-2 py-1 text-left font-writer text-[0.8125rem] transition-colors hover:bg-foreground/5 hover:text-foreground
-            {i === activeIndex ? 'text-foreground' : 'text-muted-foreground/70'}"
+          class="block w-full truncate rounded px-2 py-1 text-left text-sm transition-colors hover:bg-fill hover:text-foreground
+            {i === activeIndex ? 'text-foreground' : 'text-muted-foreground'}"
           style="padding-left: {0.5 + (heading.level - minLevel) * 0.75}rem"
         >
           {heading.text}

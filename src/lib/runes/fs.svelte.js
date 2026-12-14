@@ -113,7 +113,7 @@ class FileManager {
       this.files = await rs_commands.getRecents();
     } catch (err) {
       console.error(err);
-      this.errorMessage = `Failed to discover recent files: ${err}`;
+      this.errorMessage = 'Couldn’t load your writings.';
       toast.error('Could not load writings', err);
     } finally {
       this.isLoading = false;
@@ -131,7 +131,8 @@ class FileManager {
       this.binders = await rs_commands.getBinders();
     } catch (err) {
       console.error(err);
-      this.errorMessage = `Failed to discover binders: ${err}`;
+      this.errorMessage = 'Couldn’t load your binders.';
+      toast.error('Could not load binders', err);
     }
   }
 
@@ -145,7 +146,8 @@ class FileManager {
       this.folders = await rs_commands.getFolders();
     } catch (err) {
       console.error(err);
-      this.errorMessage = `Failed to discover folders: ${err}`;
+      this.errorMessage = 'Couldn’t load your folders.';
+      toast.error('Could not load folders', err);
     }
   }
 
@@ -157,7 +159,7 @@ class FileManager {
    */
   async createBinder(binderName) {
     if (!binderName || !binderName.trim()) {
-      this.errorMessage = 'Binder name cannot be empty.';
+      this.errorMessage = 'Give the binder a name.';
       return;
     }
 
@@ -169,7 +171,7 @@ class FileManager {
       await this.getBinders();
       await this.getFolders();
     } catch (err) {
-      this.errorMessage = `Failed to create binder "${binderName}": ${err}`;
+      this.errorMessage = `Couldn’t create binder "${binderName}".`;
       console.error(err);
       toast.error(`Could not create binder "${binderName}"`, err);
     } finally {
@@ -196,7 +198,7 @@ class FileManager {
       await this.getRecents();
       await this.getFolders();
     } catch (err) {
-      this.errorMessage = `Failed to rename binder "${oldName}": ${err}`;
+      this.errorMessage = `Couldn’t rename binder "${oldName}".`;
       console.error(err);
       toast.error(`Could not rename "${oldName}"`, err);
     } finally {
@@ -220,7 +222,7 @@ class FileManager {
       await this.getBinders();
       await this.getFolders();
     } catch (err) {
-      this.errorMessage = `Failed to delete binder "${binderName}": ${err}`;
+      this.errorMessage = `Couldn’t delete binder "${binderName}".`;
       console.error(err);
       toast.error(`Could not delete binder "${binderName}"`, err);
     } finally {
@@ -239,7 +241,7 @@ class FileManager {
    */
   async createNewFile(fileName, content = '', binder = null, subPath = []) {
     if (!fileName || !fileName.trim()) {
-      this.errorMessage = 'File name cannot be empty.';
+      this.errorMessage = 'Give the writing a name.';
       return null;
     }
 
@@ -251,12 +253,12 @@ class FileManager {
     this.errorMessage = '';
 
     try {
-      await invoke('create_file', { name: finalFileName, content });
+      await invoke('create_file', { name: finalFileName, content, exclusive: true });
       await this.getRecents();
       if (subPath.length) await this.getFolders();
       return finalFileName;
     } catch (err) {
-      this.errorMessage = `Failed to create file "${finalFileName}": ${err}`;
+      this.errorMessage = `Couldn’t create file "${finalFileName}".`;
       console.error(err);
       toast.error(`Could not create "${baseOf(finalFileName)}"`, err);
       return null;
@@ -304,7 +306,9 @@ class FileManager {
    * @returns {Promise<void>}
    */
   async createFileAt(fullName, content) {
-    await invoke('create_file', { name: fullName, content });
+    // `exclusive`: a new writing must never land on top of an existing one,
+    // even if our last listing missed it (a sync pulled it in, say).
+    await invoke('create_file', { name: fullName, content, exclusive: true });
     await this.getRecents();
     if (dirOf(fullName)) await this.getFolders();
   }
@@ -334,7 +338,7 @@ class FileManager {
    */
   async createFolder(binder, subPath, folderName) {
     if (!folderName || !folderName.trim()) {
-      this.errorMessage = 'Folder name cannot be empty.';
+      this.errorMessage = 'Give the folder a name.';
       return;
     }
 
@@ -347,7 +351,7 @@ class FileManager {
       await invoke('create_folder', { relativePath });
       await this.getFolders();
     } catch (err) {
-      this.errorMessage = `Failed to create folder "${relativePath}": ${err}`;
+      this.errorMessage = `Couldn’t create folder "${relativePath}".`;
       console.error(err);
       toast.error(`Could not create folder "${folderName.trim()}"`, err);
     } finally {
@@ -370,7 +374,7 @@ class FileManager {
       await invoke('delete_folder', { relativePath });
       await this.getFolders();
     } catch (err) {
-      this.errorMessage = `Failed to delete folder "${relativePath}": ${err}`;
+      this.errorMessage = `Couldn’t delete folder "${relativePath}".`;
       console.error(err);
       toast.error(`Could not delete folder "${baseOf(relativePath)}"`, err);
     } finally {
@@ -391,8 +395,11 @@ class FileManager {
     try {
       await invoke('undo_file', { name: fileName });
     } catch (err) {
-      this.errorMessage = `Failed to undo last change for file "${fileName}": ${err}`;
+      this.errorMessage = `Couldn’t undo last change for file "${fileName}".`;
       console.error(err);
+      toast.error('Could not go back a version', err);
+    } finally {
+      this.isLoading = false;
     }
   }
 
@@ -409,28 +416,38 @@ class FileManager {
     try {
       await invoke('redo_file', { name: fileName });
     } catch (err) {
-      this.errorMessage = `Failed to redo last undone change for file "${fileName}": ${err}`;
+      this.errorMessage = `Couldn’t redo last undone change for file "${fileName}".`;
       console.error(err);
+      toast.error('Could not go forward a version', err);
+    } finally {
+      this.isLoading = false;
     }
   }
 
   /**
-   * Deletes a file and refreshes the file list.
+   * Moves a writing to the trash, where it can be put back for a month.
    * @async
    * @param {string} fileName - The name of the file to delete.
-   * @returns {Promise<void>}
+   * @returns {Promise<import('$lib/runes/trash.svelte.js').TrashEntry | null>}
+   *   The trash entry, so the caller can offer an undo; null on failure.
    */
   async deleteFile(fileName) {
     this.isLoading = true;
     this.errorMessage = '';
 
     try {
-      await invoke('delete_file', { name: fileName });
+      const entry = await invoke('delete_file', { name: fileName });
+      if (this.currentFile?.name === fileName) {
+        this.currentFile = null;
+        this.currentContent = '';
+      }
       await this.getRecents();
+      return entry;
     } catch (err) {
-      this.errorMessage = `Failed to delete file "${fileName}": ${err}`;
+      this.errorMessage = `Couldn’t delete file "${fileName}".`;
       console.error(err);
       toast.error(`Could not delete "${baseOf(fileName)}"`, err);
+      return null;
     } finally {
       this.isLoading = false;
     }
@@ -473,7 +490,7 @@ class FileManager {
       await this.getFolders();
       return newName;
     } catch (err) {
-      this.errorMessage = `Failed to move "${oldName}": ${err}`;
+      this.errorMessage = `Couldn’t move "${oldName}".`;
       console.error(err);
       toast.error(`Could not move "${formatBase(base)}"`, err);
       return null;
@@ -506,8 +523,23 @@ class FileManager {
       return null;
     }
 
-    await this.renameBinder(oldPath, newPath);
-    return this.folders.includes(newPath) ? newPath : null;
+    // Same backend call as a rename, but the writer asked for a move, so say so.
+    this.isLoading = true;
+    this.errorMessage = '';
+    try {
+      await invoke('rename_binder', { oldName: oldPath, newName: newPath });
+      await this.getBinders();
+      await this.getRecents();
+      await this.getFolders();
+      return this.folders.includes(newPath) ? newPath : null;
+    } catch (err) {
+      this.errorMessage = `Couldn’t move "${oldPath}".`;
+      console.error(err);
+      toast.error(`Could not move "${base}"`, err);
+      return null;
+    } finally {
+      this.isLoading = false;
+    }
   }
 
   /**
@@ -534,29 +566,21 @@ class FileManager {
   }
 
   /**
-   * Deletes a folder and everything inside it. Version history for the
-   * deleted writings is left untouched on disk.
+   * Moves a folder and everything inside it to the trash, in one step, so one
+   * undo brings the whole thing back. Version history is left on disk.
    * @param {string} path
-   * @returns {Promise<boolean>}
+   * @returns {Promise<import('$lib/runes/trash.svelte.js').TrashEntry | null>}
    */
   async deleteFolderRecursive(path) {
     this.isLoading = true;
     this.errorMessage = '';
     try {
-      for (const f of this.filesUnder(path)) {
-        await invoke('delete_file', { name: f.name });
-      }
-      const nested = this.foldersUnder(path).sort((a, b) => b.length - a.length);
-      for (const f of nested) {
-        await invoke('delete_folder', { relativePath: f });
-      }
-      await invoke('delete_folder', { relativePath: path });
-      return true;
+      return await invoke('delete_folder_to_trash', { relativePath: path });
     } catch (err) {
-      this.errorMessage = `Failed to delete folder "${path}": ${err}`;
+      this.errorMessage = `Couldn’t delete folder "${path}".`;
       console.error(err);
       toast.error(`Could not delete "${baseOf(path)}"`, err);
-      return false;
+      return null;
     } finally {
       this.isLoading = false;
       await this.getRecents();
@@ -575,7 +599,7 @@ class FileManager {
   async renameFile(oldName, newName) {
     const cleaned = (newName ?? '').trim().replace(/\//g, '');
     if (!cleaned) {
-      this.errorMessage = 'New file name cannot be empty.';
+      this.errorMessage = 'Give the writing a name.';
       return null;
     }
 
@@ -602,7 +626,7 @@ class FileManager {
       await this.getRecents();
       return finalNewName;
     } catch (err) {
-      this.errorMessage = `Failed to rename file from "${oldName}" to "${finalNewName}": ${err}`;
+      this.errorMessage = `Couldn’t rename file from "${oldName}" to "${finalNewName}".`;
       console.error(err);
       toast.error(`Could not rename "${baseOf(oldName)}"`, err);
       return null;

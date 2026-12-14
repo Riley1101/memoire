@@ -10,7 +10,7 @@
 import { describe, expect, test } from 'bun:test';
 import { slashItems, filterSlashItems, slashTrigger } from './slash-items.js';
 
-const items = slashItems('⌘');
+const items = slashItems('⌘K');
 
 describe('slashTrigger', () => {
   test('opens on a slash at the start of a block', () => {
@@ -83,6 +83,6 @@ describe('slashItems', () => {
   });
 
   test('the link hint names this platform', () => {
-    expect(slashItems('Ctrl-').find((item) => item.id === 'link')?.description).toContain('Ctrl-K');
+    expect(slashItems('Ctrl+K').find((item) => item.id === 'link')?.description).toContain('Ctrl+K');
   });
 });

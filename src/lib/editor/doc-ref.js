@@ -9,8 +9,8 @@
  * list of writings.
  */
 
-import { fuzzyScore } from '$lib/components/plugins/fuzzy.js';
-import { dirOf, baseOf } from '$lib/paths.js';
+import { fuzzyScore } from '../components/plugins/fuzzy.js';
+import { dirOf, baseOf } from '../paths.js';
 
 /**
  * Prefix marking a link's href as an internal doc reference rather than an

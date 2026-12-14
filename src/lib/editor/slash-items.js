@@ -8,7 +8,7 @@
  * apart are worse than one menu that is missing.
  */
 
-import { fuzzyScore } from '$lib/components/plugins/fuzzy.js';
+import { fuzzyScore } from '../components/plugins/fuzzy.js';
 
 /** @typedef {import('$lib/rust-editor.js').EditorCommand} EditorCommand */
 
@@ -24,10 +24,11 @@ import { fuzzyScore } from '$lib/components/plugins/fuzzy.js';
  */
 
 /**
- * @param {string} modKey - Spelled for this platform, for the link hint.
+ * @param {string} linkKeys - The link shortcut spelled for this platform
+ *   (`shortcut('K')`), for the link hint.
  * @returns {SlashItem[]}
  */
-export function slashItems(modKey = '⌘') {
+export function slashItems(linkKeys = '⌘K') {
   return [
     {
       id: 'h1',
@@ -109,7 +110,7 @@ export function slashItems(modKey = '⌘') {
     {
       id: 'link',
       label: 'Link',
-      description: `Insert a link (${modKey}K links a selection)`,
+      description: `Insert a link (${linkKeys} links a selection)`,
       keywords: ['link', 'url', 'href', 'web'],
       asks: 'link',
     },

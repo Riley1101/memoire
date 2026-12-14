@@ -7,8 +7,9 @@
   import SendIcon from '@lucide/svelte/icons/send';
   import BoldIcon from '@lucide/svelte/icons/bold';
   import ItalicIcon from '@lucide/svelte/icons/italic';
-  import StrikethroughIcon from '@lucide/svelte/icons/strikethrough';
-  import CodeIcon from '@lucide/svelte/icons/code';
+  import LinkIcon from '@lucide/svelte/icons/link';
+  import NoteIcon from '@lucide/svelte/icons/message-square-text';
+  import { shortcut } from '$lib/keyboard.svelte.js';
   import { Textarea } from '$lib/components/ui/textarea/index.js';
   import { llmManager } from '@/runes/llm.svelte.js';
   import SparklesIcon from '@lucide/svelte/icons/sparkles';
@@ -31,6 +32,10 @@
    *   box can outlive the selection it was opened for.
    * @property {() => string} [selectedText] - The selection as plain text, for
    *   offering it as a codex name. Also read at click time.
+   * @property {() => void} [onLink] - Opens the link editor on the selection.
+   *   No button when the surface has no link editor.
+   * @property {() => void} [onNote] - Leaves a margin note on the selection.
+   *   No button when the surface has no margin notes.
    */
 
   /**
@@ -38,7 +43,7 @@
    * mount it, so what it knows how to do is call back, not drive an editor.
    * @type {GrammarBoxProps}
    */
-  let { originalText, onFix, onMark, selectedText } = $props();
+  let { originalText, onFix, onMark, selectedText, onLink, onNote } = $props();
 
   let customPrompt = $state('');
 
@@ -58,16 +63,20 @@
   }
 
   /**
-   * The engine's mark names. Milkdown's schema calls these `strong`,
-   * `emphasis`, `strike_through` and `inlineCode`; the adapter that mounts this
-   * box over Milkdown maps them, so the box itself speaks one vocabulary.
+   * Bold and italic are what prose uses; strikethrough and code are still in
+   * the slash menu and Markdown for the writers who want them. The names are
+   * the engine's; the adapter that mounts this box over Milkdown maps them to
+   * its schema (`strong`, `emphasis`), so the box speaks one vocabulary.
    */
-  const markButtons = /** @type {{ label: string, markName: 'bold' | 'italic' | 'strike' | 'code', icon: any }[]} */ ([
-    { label: 'Bold', markName: 'bold', icon: BoldIcon },
-    { label: 'Italic', markName: 'italic', icon: ItalicIcon },
-    { label: 'Strikethrough', markName: 'strike', icon: StrikethroughIcon },
-    { label: 'Code', markName: 'code', icon: CodeIcon },
+  const markButtons = /** @type {{ label: string, markName: 'bold' | 'italic', icon: any, keys: string }[]} */ ([
+    { label: 'Bold', markName: 'bold', icon: BoldIcon, keys: shortcut('B') },
+    { label: 'Italic', markName: 'italic', icon: ItalicIcon, keys: shortcut('I') },
   ]);
+
+  const toolButton =
+    'flex size-8 items-center justify-center rounded-field text-muted-foreground transition-colors hover:bg-fill hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring';
+  const toolLabel =
+    'flex h-8 items-center gap-1.5 rounded-field px-2.5 text-sm font-medium text-foreground/85 transition-colors hover:bg-fill hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring';
 
   /**
    * Toggle a mark on the editor's current selection. The box can stay mounted
@@ -151,10 +160,12 @@
   ];
 </script>
 
-<div class="w-max max-w-sm flex flex-col gap-3 not-prose select-none animate-in fade-in slide-in-from-top-2 duration-300">
+<div class="w-max max-w-md flex flex-col gap-2 not-prose select-none animate-in fade-in duration-150 motion-reduce:animate-none group-data-[placement=below]/box:flex-col-reverse">
   
   {#if aiEnabled && (llmManager.editActionContent || llmManager.editActionInProgress)}
-    <div class="group relative bg-muted/40 backdrop-blur-sm border border-border/40 rounded-xl p-4 shadow-sm transition-all hover:shadow-md hover:bg-muted/50">
+    <div
+      class="ai-inline-card group relative rounded-group p-4 transition-colors"
+    >
       <div class="flex items-start gap-4">
         <div class="mt-1 p-1.5 rounded-full bg-primary/10 text-primary">
           <SparklesIcon strokeWidth={1.5} class={cn("size-4", llmManager.editActionInProgress ? "animate-pulse" : "")} />
@@ -169,7 +180,7 @@
             {#if llmManager.editActionContent}
               {llmManager.editActionContent}
             {:else}
-              <span class="text-muted-foreground/60">Thinking...</span>
+              <span class="text-muted-foreground">Thinking…</span>
             {/if}
           </div>
           
@@ -180,7 +191,7 @@
                 onclick={handleAccept} 
                 size="sm" 
                 disabled={false}
-                class="h-8 px-4 bg-primary text-primary-foreground hover:bg-primary/90 rounded-full text-xs font-medium shadow-sm transition-all active:scale-95"
+                class="h-7 px-3.5 bg-primary text-primary-foreground hover:bg-primary/90 rounded-full text-xs font-medium transition-[background-color,transform] active:scale-95"
               >
                 <CheckIcon strokeWidth={1.5} class="size-3.5 mr-1.5" />
                 Apply changes
@@ -208,58 +219,83 @@
     </div>
   {/if}
 
-  <div class="flex items-center gap-2">
-    <div class="flex items-center gap-0.5 bg-background border border-border/40 rounded-full p-0.5 shadow-sm">
-      {#each markButtons as { label, markName, icon: Icon } (markName)}
-        <Button
-          variant="ghost"
-          size="icon"
-          title={label}
-          aria-label={label}
-          onmousedown={(e) => e.preventDefault()}
-          onclick={() => applyMark(markName)}
-          class="size-6 rounded-full text-muted-foreground/80 hover:text-foreground hover:bg-muted/50"
-        >
-          <Icon strokeWidth={1.5} class="size-3.5" />
-        </Button>
-      {/each}
-      <Button
-        variant="ghost"
-        size="icon"
-        title="Add to codex"
-        aria-label="Add selection to codex"
+  <!-- One dark pill, like a printer's proof mark: the same in every theme. -->
+  <div
+    role="toolbar"
+    aria-label="Selection"
+    class="ai-inline-card flex items-center gap-0.5 self-start rounded-group p-1 font-sans"
+  >
+    {#each markButtons as { label, markName, icon: Icon, keys } (markName)}
+      <button
+        type="button"
+        title="{label} ({keys})"
+        aria-label={label}
         onmousedown={(e) => e.preventDefault()}
-        onclick={addToCodex}
-        class="size-6 rounded-full text-muted-foreground/80 hover:text-foreground hover:bg-muted/50"
+        onclick={() => applyMark(markName)}
+        class={toolButton}
       >
-        <BookUserIcon strokeWidth={1.5} class="size-3.5" />
-      </Button>
-    </div>
+        <Icon strokeWidth={1.75} class="size-4" />
+      </button>
+    {/each}
+    {#if onLink}
+      <button
+        type="button"
+        title="Link ({shortcut('K')})"
+        aria-label="Link"
+        onmousedown={(e) => e.preventDefault()}
+        onclick={onLink}
+        class={toolButton}
+      >
+        <LinkIcon strokeWidth={1.75} class="size-4" />
+      </button>
+    {/if}
+    <span class="mx-1 h-4 w-px bg-foreground/15" aria-hidden="true"></span>
+    {#if onNote}
+      <button
+        type="button"
+        title="Leave a note ({shortcut('alt', 'M')})"
+        onmousedown={(e) => e.preventDefault()}
+        onclick={onNote}
+        class={toolLabel}
+      >
+        <NoteIcon strokeWidth={1.75} class="size-4" />
+        <span class="hidden sm:inline">Comment</span>
+      </button>
+    {/if}
+    <button
+      type="button"
+      title="Add to codex"
+      aria-label="Add to codex"
+      onmousedown={(e) => e.preventDefault()}
+      onclick={addToCodex}
+      class={toolLabel}
+    >
+      <BookUserIcon strokeWidth={1.75} class="size-4" />
+      <span class="hidden sm:inline">Codex</span>
+    </button>
 
     {#if aiEnabled}
       <DropdownMenu.Root>
         <DropdownMenu.Trigger>
           {#snippet child({ props })}
-            <Button
+            <button
               {...props}
-              variant="ghost"
-              size="sm"
-              disabled={props.disabled ?? false}
-              class="h-7 px-2.5 bg-background border border-border/40 hover:bg-[color-mix(in_oklab,var(--muted)_50%,var(--background))] dark:hover:bg-[color-mix(in_oklab,var(--muted)_50%,var(--background))] rounded-full text-[0.6875rem] font-medium tracking-wide text-muted-foreground/80 hover:text-foreground transition-all shadow-sm group"
+              type="button"
+              onmousedown={(e) => e.preventDefault()}
+              class={toolLabel}
             >
-              <AiSparkleIcon strokeWidth={1.5} class="size-3.5 mr-1.5 text-primary/60 group-hover:text-primary transition-colors" />
-              AI Suggestions
-              <ChevrondownIcon strokeWidth={1.5} class="size-3 ml-1 opacity-40 group-hover:opacity-100 transition-opacity" />
-            </Button>
+              <AiSparkleIcon strokeWidth={1.75} class="size-4" />
+              <span class="hidden sm:inline">Rewrite</span>
+              <ChevrondownIcon strokeWidth={1.75} class="size-3.5 opacity-60" />
+            </button>
           {/snippet}
         </DropdownMenu.Trigger>
-      
-        <DropdownMenu.Content portalProps={{}} class="w-72 {appState.ui.theme} p-2 border border-border/40 shadow-2xl rounded-xl backdrop-blur-xl bg-background/95" align="start">
+        <DropdownMenu.Content portalProps={{}} class="surface-solid w-72 {appState.ui.theme} p-2" align="start">
           <div class="flex flex-col gap-2.5 p-1">
             <div class="relative group">
               <Textarea
                 placeholder="Custom instructions..."
-                class="min-h-[80px] text-xs resize-none bg-muted/20 border-border/20 focus:border-primary/30 focus:ring-primary/10 rounded-lg p-3 transition-all"
+                class="min-h-[80px] text-xs resize-none bg-fill border-0 rounded-field p-3 transition-colors"
                 bind:value={customPrompt}
    />
               <Button
@@ -267,18 +303,18 @@
                 variant="default"
                 onclick={() => handleSend('PromptExpansion')}
                 disabled={!customPrompt.trim()}
-                class="absolute bottom-2 right-2 size-7 rounded-md shadow-sm transition-all active:scale-90"
+                class="absolute bottom-2 right-2 size-7 rounded-[6px] transition-[background-color,transform] active:scale-90"
               >
                 <SendIcon strokeWidth={1.5} class="size-3.5" />
               </Button>
             </div>
           
-            <div class="h-px bg-border/20 mx-1"></div>
+            <div class="h-px bg-hair mx-1"></div>
           
             <div class="max-h-[300px] overflow-y-auto pr-1">
               {#each suggestionCategories as category (category.name)}
                 <div class="mt-2 first:mt-0">
-                  <div class="px-1 text-[0.625rem] font-mono font-medium text-metadata uppercase tracking-widest pl-2 mb-1">
+                  <div class="px-1 text-xs font-medium text-muted-foreground pl-2 mb-1">
                     {category.name}
                   </div>
                   <div class="grid grid-cols-1 gap-0.5">
@@ -286,7 +322,7 @@
                       <DropdownMenu.Item
                         closeOnSelect={true}
                         inset={false}
-                        class="flex items-center px-2.5 py-2 text-xs rounded-lg cursor-pointer hover:bg-primary/10 hover:text-primary transition-colors focus:bg-primary/10 focus:text-primary outline-none group/item"
+                        class="flex items-center px-2.5 py-2 text-xs rounded-[6px] cursor-pointer hover:bg-selection transition-colors focus:bg-selection outline-none group/item"
                         onclick={() => handleSend(item.command)}
                       >
                         <span class="flex-1">{item.label}</span>

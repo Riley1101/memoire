@@ -6,6 +6,7 @@
 	import SquareIcon from "./SquareIcon.svelte";
 	import XIcon from "./XIcon.svelte";
 
+	/** @type {{ class?: any, variant?: "link" | "default" | "outline" | "secondary" | "ghost" | "destructive", size?: "icon" | "default" | "xs" | "sm" | "lg" | "icon-xs" | "icon-sm" | "icon-lg", status?: any, children?: any, [key: string]: any }} */
 	let {
 		class: className = undefined,
 		variant = "default",
@@ -34,7 +35,7 @@
 	});
 </script>
 
-<Button class={cn("gap-1.5 rounded-lg", className)} {size} type={status === "streaming" ? "button" : "submit"} {variant} {...props}>
+<Button class={cn("gap-1.5 rounded-full", className)} {size} type={status === "streaming" ? "button" : "submit"} {variant} {...props}>
 	{#if children}
 		{@render children()}
 	{:else}

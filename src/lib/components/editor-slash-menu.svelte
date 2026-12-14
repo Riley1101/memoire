@@ -12,7 +12,7 @@
    */
   import SlashMenu from '$lib/components/plugins/SlashMenu.svelte';
   import { slashItems, filterSlashItems, slashTrigger } from '$lib/editor/slash-items.js';
-  import { MOD_KEY } from '$lib/keyboard.svelte.js';
+  import { shortcut } from '$lib/keyboard.svelte.js';
 
   /**
    * @type {{
@@ -27,7 +27,7 @@
    */
   let { info, surface, onlink } = $props();
 
-  const items = slashItems(MOD_KEY);
+  const items = slashItems(shortcut('K'));
 
   /** The trigger under the caret, if there is one. A selection is not one. */
   let trigger = $derived(info && info.collapsed ? slashTrigger(info.blockText, info.offset) : null);

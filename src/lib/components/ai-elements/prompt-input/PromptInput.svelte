@@ -22,6 +22,9 @@
 
 	let anchorRef = $state(null);
 	let formRef = $state(null);
+	// Attachment limits configure the controller once, at construction; they
+	// are not meant to be re-read as they change.
+	// svelte-ignore state_referenced_locally
 	let attachmentsContext = new AttachmentsContext(
 		accept,
 		multiple,
@@ -188,7 +191,7 @@
 />
 <form
 	class={cn(
-		"bg-background w-full divide-y overflow-hidden rounded-xl border shadow-sm",
+		"bg-riser w-full divide-y divide-hair overflow-hidden rounded-group shadow-[0_0_0_1px_var(--hair),0_1px_2px_rgb(0_0_0/0.05)]",
 		className
 	)}
 	onsubmit={handleSubmit}

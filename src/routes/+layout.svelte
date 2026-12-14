@@ -6,10 +6,12 @@
   import ExportDialog from '$lib/components/export-dialog.svelte';
   import ProjectSearch from '$lib/components/project-search.svelte';
   import ImportDialog from '$lib/components/import-dialog.svelte';
+  import TrashSheet from '$lib/components/trash-sheet.svelte';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { startNewWriting } from '$lib/new-writing.js';
+  import { ensureWelcomeWriting } from '$lib/onboarding.js';
   import { dirOf } from '$lib/runes/fs.svelte.js';
 
   import { appState, THEME_PALETTES, DENSITY_MODES, STYLE_FLAVOURS } from '@/runes/app.svelte.js';
@@ -17,8 +19,11 @@
   import { llmManager } from '@/runes/llm.svelte.js';
   import { configManager } from '@/runes/config.svelte.js';
   import { memoryManager } from '@/runes/memory.svelte.js';
+  import { updaterManager } from '$lib/runes/updater.svelte.js';
   import { writingState } from '$lib/runes/writing.svelte.js';
   import { onDestroy, onMount } from 'svelte';
+  import { emit, listen } from '@tauri-apps/api/event';
+  import { editorState } from '$lib/runes/editor.svelte.js';
   import { isMod, isMac } from '$lib/keyboard.svelte.js';
   import { Toaster } from 'svelte-sonner';
 
@@ -27,6 +32,13 @@
   let { children } = $props();
 
   const onMacOS = isMac();
+
+  /**
+   * The backend holds the window open while it saves and syncs on exit. That
+   * can take a few seconds on a slow network, so say what is happening instead
+   * of leaving a window that looks wedged.
+   */
+  let isClosing = $state(false);
 
   /**
    * ⌘B: back to the previous screen. While typing (editor or a text field) ⌘B
@@ -75,6 +87,8 @@
       appState.setTheme('system');
     }
 
+    updaterManager.start();
+
     const media = window.matchMedia('(prefers-color-scheme: dark)');
     const onSystemThemeChange = () => appState.syncSystemTheme();
     media.addEventListener('change', onSystemThemeChange);
@@ -99,13 +113,44 @@
         appState.setFontSize(size);
       }
     }
+    const stopClosing = listen('memoire://closing', () => {
+      isClosing = true;
+    });
+
+    // Quitting is the one exit `beforeNavigate` never sees, and the autosave
+    // debounce can be holding the last few seconds of typing. The backend waits
+    // for our answer before it syncs and closes, so answer even when no editor
+    // is open — otherwise every quit from the home screen waits out its timeout.
+    const stopFlush = listen('memoire://flush-before-exit', async () => {
+      try {
+        // Only when there is something to write: a needless save would bump
+        // the file's timestamp, add a version and give the exit sync a commit
+        // to make out of nothing.
+        if (editorState.saveStatus.status === 'unsaved') await editorState.flushSave?.();
+      } catch (e) {
+        console.error('Save before exit failed:', e);
+      } finally {
+        await emit('memoire://flushed');
+      }
+    });
+
+    appState.loadBinderColours();
+
+    const lastWriting = localStorage.getItem('lastWriting');
+    if (lastWriting) appState.setLastWriting(lastWriting);
+
     writingState.load();
     if (localStorage.getItem('outlineOpen') === 'true') {
       appState.toggleOutline(true);
     }
-    fileManager.getRecents();
-    fileManager.getBinders();
-    fileManager.getFolders();
+    if (localStorage.getItem('libraryOpen') === 'true') {
+      appState.toggleLibrary(true);
+    }
+    // The listings have to be in before the welcome writing can tell whether
+    // this is a first run or an existing library.
+    Promise.all([fileManager.getRecents(), fileManager.getBinders(), fileManager.getFolders()])
+      .then(ensureWelcomeWriting)
+      .catch((e) => console.error('Startup listing failed:', e));
 
     configManager.getConfig().then(() => {
       if (configManager.config?.ai_enabled) {
@@ -119,7 +164,11 @@
       }
     });
 
-    return () => media.removeEventListener('change', onSystemThemeChange);
+    return () => {
+      media.removeEventListener('change', onSystemThemeChange);
+      stopClosing.then((off) => off()).catch(() => {});
+      stopFlush.then((off) => off()).catch(() => {});
+    };
   });
 
   $effect(() => {
@@ -133,6 +182,21 @@
         document.body.classList.remove('dark');
       }
     }
+  });
+
+  // Dialogs, sheets and toasts are portaled to <body>, outside the app's root
+  // div, so the style flavour, palette and density classes have to sit on
+  // <body> too or overlays fall back to the base tokens (a white sheet on the
+  // Paper desk, say).
+  $effect(() => {
+    if (typeof document === 'undefined') return;
+    const classes = [
+      `style-${appState.ui.styleFlavour}`,
+      `density-${appState.ui.density}`,
+      ...(appState.ui.themePalette !== 'default' ? [`theme-${appState.ui.themePalette}`] : []),
+    ];
+    document.body.classList.add(...classes);
+    return () => document.body.classList.remove(...classes);
   });
 
   $effect(() => {
@@ -154,21 +218,40 @@
       ? `theme-${appState.ui.themePalette}`
       : ''} style-{appState.ui.styleFlavour} density-{appState.ui.density} {onMacOS
       ? 'platform-mac'
-      : ''} font-sans font-normal w-full h-screen bg-background text-foreground overflow-hidden relative"
+      : ''} font-sans font-normal text-sm w-full h-dvh bg-frame text-foreground overflow-hidden relative"
   >
+    <!-- The window frame. Each screen puts its floating sidebar and its paper
+         on it; their toolbars are the drag region (on macOS the traffic lights
+         sit in the sidebar's top strip, or the toolbar indents for them). -->
     {#if onMacOS}
-      <!-- Overlay title bar: this strip is what the user grabs to move the window. -->
+      <!-- The notch the traffic lights sit in: a bite out of the frame's
+           top-left corner, over whatever panel is beneath, plus the frame's
+           bare top edge beside it. Both drag the window, as a title bar does. -->
       <div
-        data-tauri-drag-region
-        class="fixed inset-x-0 top-0 z-10 h-(--titlebar-height) bg-titlebar-background cursor-default select-none"
+        data-tauri-drag-region="deep"
+        class="pointer-events-auto absolute top-0 left-0 z-30 h-[var(--notch-height,28px)] w-[var(--notch-width,108px)] rounded-br-window bg-notch shadow-[inset_-1px_-1px_0_var(--well-rim),inset_0_2px_3px_var(--well-shade)]"
+      ></div>
+      <div
+        data-tauri-drag-region="deep"
+        class="pointer-events-auto absolute inset-x-0 top-0 z-0 h-3"
       ></div>
     {/if}
     {@render children()}
+    {#if isClosing}
+      <div
+        class="fixed inset-0 z-50 flex items-center justify-center bg-paper"
+        role="status"
+        aria-live="polite"
+      >
+        <p class="text-sm text-muted-foreground">Saving and syncing your writing…</p>
+      </div>
+    {/if}
     <Cmdk />
     <NewWritingPicker />
     <ExportDialog />
     <ProjectSearch />
     <ImportDialog />
+    <TrashSheet />
     <ShortcutsHelp />
     <Toaster
       theme={appState.ui.theme}
@@ -176,8 +259,7 @@
       offset={56}
       closeButton
       toastOptions={{
-        class:
-          'font-sans !bg-popover !text-popover-foreground !border-border !shadow-lg !rounded-xl',
+        class: 'font-sans glass !bg-glass !text-popover-foreground !border-hair !rounded-group',
         descriptionClass: '!text-muted-foreground',
       }}
     />
@@ -202,7 +284,13 @@
     }
 
     // The editor claims ⌘K for links when text is selected or the caret is in one.
-    if (e.key === 'k' && isMod(e) && !e.defaultPrevented) {
+    if (
+      e.key.toLowerCase() === 'k' &&
+      isMod(e) &&
+      !e.shiftKey &&
+      !e.altKey &&
+      !e.defaultPrevented
+    ) {
       e.preventDefault();
       appState.toggleCommandMenu(!appState.ui.isCommandMenuOpen);
     }
@@ -216,12 +304,20 @@
       }
     }
 
+    // The shortcuts sheet used to be reachable only from the editor's command
+    // bar, which made every shortcut in it unreachable from the home screen.
+    if (e.key === '/' && isMod(e) && !e.altKey && !e.defaultPrevented) {
+      e.preventDefault();
+      appState.toggleHelpModal(!appState.ui.isHelpModalOpen);
+    }
+
     if (e.key.toLowerCase() === 'f' && isMod(e) && e.shiftKey && !e.altKey) {
       e.preventDefault();
       appState.toggleProjectSearch(true);
     }
 
-    if (e.key.toLowerCase() === 'p' && e.ctrlKey && e.shiftKey) {
+    // ⌘⇧P is the other common chord for a command palette; it opens the same one.
+    if (e.key.toLowerCase() === 'p' && isMod(e) && e.shiftKey && !e.altKey) {
       e.preventDefault();
       appState.toggleCommandMenu(!appState.ui.isCommandMenuOpen);
     }

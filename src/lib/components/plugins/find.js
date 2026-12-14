@@ -5,6 +5,8 @@ import { Decoration, DecorationSet } from '@milkdown/kit/prose/view';
 // engine-side find, which must not load ProseMirror to match a word.
 import { buildFindRegex, expand } from '$lib/editor/find.js';
 
+import { revealElement } from './reveal.js';
+
 export { buildFindRegex };
 
 /**
@@ -164,7 +166,7 @@ function revealCurrent(view) {
   );
   const { node } = view.domAtPos(match.from);
   const el = node instanceof HTMLElement ? node : node.parentElement;
-  el?.scrollIntoView({ block: 'center' });
+  revealElement(el);
 }
 
 /**

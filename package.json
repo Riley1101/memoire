@@ -1,6 +1,6 @@
 {
   "name": "memoire",
-  "version": "0.3.0",
+  "version": "0.3.3",
   "description": "",
   "type": "module",
   "scripts": {
@@ -11,6 +11,7 @@
     "check": "svelte-kit sync && svelte-check --tsconfig ./jsconfig.json",
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./jsconfig.json --watch",
     "tauri": "tauri",
+    "release": "node scripts/release.js",
     "format": "cargo fmt --manifest-path ./src-tauri/Cargo.toml --all && prettier --write .",
     "lint": "eslint .",
     "test": "bun test src/lib"
@@ -21,11 +22,13 @@
     "@milkdown/crepe": "^7.22.1",
     "@milkdown/kit": "^7.22.1",
     "@shikijs/themes": "^4.4.3",
-    "@tauri-apps/api": "^2.11.1",
+    "@tauri-apps/api": "^2.12.2",
     "@tauri-apps/plugin-dialog": "^2.7.3",
     "@tauri-apps/plugin-fs": "^2.5.2",
     "@tauri-apps/plugin-log": "~2.9.2",
     "@tauri-apps/plugin-opener": "^2.5.5",
+    "@tauri-apps/plugin-updater": "~2.13.3",
+    "diff": "8.0.2",
     "dompurify": "^3.4.15",
     "marked": "^18.0.14",
     "mode-watcher": "^1.1.0",
@@ -39,8 +42,8 @@
     "@eslint/js": "^10.0.1",
     "@internationalized/date": "^3.12.4",
     "@lucide/svelte": "^1.47.0",
-    "@sveltejs/adapter-static": "^3.0.10",
-    "@sveltejs/kit": "^2.70.3",
+    "@sveltejs/adapter-static": "^4.0.1",
+    "@sveltejs/kit": "^3.3.1",
     "@sveltejs/vite-plugin-svelte": "^7.3.0",
     "@tailwindcss/typography": "^0.5.20",
     "@tailwindcss/vite": "^4.3.3",
@@ -64,8 +67,5 @@
     "typescript": "~6.0.3",
     "vaul-svelte": "^1.0.0-next.7",
     "vite": "^8.3.0"
-  },
-  "overrides": {
-    "cookie": "^0.7.2"
   }
 }

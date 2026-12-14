@@ -1,6 +1,5 @@
 <script>
   import { fileManager } from '@/runes/fs.svelte';
-  import { resolve } from '$app/paths';
   import { goto } from '$app/navigation';
   import Trash2Icon from '@lucide/svelte/icons/trash-2';
   import PlusIcon from '@lucide/svelte/icons/plus';
@@ -14,8 +13,8 @@
   import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
   import FolderInputIcon from '@lucide/svelte/icons/folder-input';
   import FileInputIcon from '@lucide/svelte/icons/file-input';
-  import ListTreeIcon from '@lucide/svelte/icons/list-tree';
-  import LayoutGridIcon from '@lucide/svelte/icons/layout-grid';
+  import ArrowDownWideNarrowIcon from '@lucide/svelte/icons/arrow-down-wide-narrow';
+  import CheckIcon from '@lucide/svelte/icons/check';
   import BinderCards from './binder-cards.svelte';
   import { appState } from '$lib/runes/app.svelte.js';
   import { formatFileName, formatDate, formatTime } from '@/utils';
@@ -28,12 +27,43 @@
   import BinderTreeNode from './binder-tree-node.svelte';
   import MovePicker from './move-picker.svelte';
   import { buildFileTree } from '@/utils';
-  import { startNewWriting } from '$lib/new-writing.js';
+  import { startNewWriting, writingUrl } from '$lib/new-writing.js';
   import { baseOf, dirOf } from '@/runes/fs.svelte';
   import { DRAG_MIME, readDragPayload } from '$lib/tree-dnd.js';
   import { toast } from '$lib/toast.js';
+  import { offerUndo, RETENTION_DAYS } from '$lib/runes/trash.svelte.js';
+  import { sceneCache } from '@/runes/scenes.svelte.js';
+  import { compareByOrder, dirIsOrdered, clearOrder } from '@/runes/ordering.svelte.js';
+  import { naturalCollator } from '@/utils';
 
-  let { activeBinder = null } = $props();
+  /**
+   * Tailwind can't build class names at runtime, so each colour's classes are
+   * written out here for the compiler to find.
+   * @type {Record<string, { tile: string, dot: string }>}
+   */
+  const TINTS = {
+    teal: { tile: 'bg-binder-teal text-white', dot: 'bg-binder-teal' },
+    primary: { tile: 'bg-binder-clay text-white', dot: 'bg-binder-clay' },
+    info: { tile: 'bg-binder-slate text-white', dot: 'bg-binder-slate' },
+    success: { tile: 'bg-binder-sage text-white', dot: 'bg-binder-sage' },
+    warning: { tile: 'bg-binder-ochre text-white', dot: 'bg-binder-ochre' },
+    accent: { tile: 'bg-binder-plum text-white', dot: 'bg-binder-plum' },
+    muted: { tile: 'bg-muted-foreground/60 text-white', dot: 'bg-muted-foreground/50' },
+  };
+
+  /**
+   * `view` is chosen in the home toolbar: `list` is the dated list (or a
+   * binder's chapter tree), `cards` the page-preview grid (or a binder's
+   * corkboard).
+   */
+  let { activeBinder = null, view = 'list' } = $props();
+
+  // Fills the shared scene cache so tree rows can show status and word count.
+  // Unchanged writings cost nothing, so this is safe to re-run on any change.
+  $effect(() => {
+    const files = activeBinder ? fileManager.filesUnder(activeBinder) : fileManager.files;
+    sceneCache.load(files).catch((e) => console.error('Could not read scene metadata:', e));
+  });
 
   // --- Move (picker + drag and drop) ---
 
@@ -141,28 +171,31 @@
   // date-grouped list.
   let showTree = $derived(activeBinder !== null);
 
-  /** Tree or corkboard-style cards for a binder. Remembered across launches. */
-  let binderView = $state(/** @type {'tree' | 'cards'} */ (readBinderView()));
+  let binderView = $derived(view === 'cards' ? 'cards' : 'tree');
 
-  function readBinderView() {
-    try {
-      return localStorage.getItem('binderView') === 'cards' ? 'cards' : 'tree';
-    } catch {
-      return 'tree';
-    }
+  /** True when the writer has dragged writings into an order of their own. */
+  let isOrdered = $derived(Boolean(activeBinder) && dirIsOrdered(activeBinder ?? ''));
+
+  /**
+   * When a row was last edited: the time for today and yesterday (the group
+   * heading already says which day), the date further back.
+   * @param {string} groupId
+   * @param {number} modified - unix seconds
+   */
+  function whenLabel(groupId, modified) {
+    return groupId === 'today' || groupId === 'yesterday' ? formatTime(modified) : formatDate(modified);
   }
 
-  /** @param {'tree' | 'cards'} view */
-  function setBinderView(view) {
-    binderView = view;
-    try {
-      localStorage.setItem('binderView', view);
-    } catch {
-      // Not remembered; fine.
-    }
+  /** "Essays · 2,031 words": where it lives and how long it is (C1). */
+  function rowMeta(item) {
+    const words = sceneCache.wordsOf(item.name);
+    const parts = [];
+    if (item.folder && activeBinder === null) parts.push(item.folder);
+    if (words != null) parts.push(`${words.toLocaleString()} word${words === 1 ? '' : 's'}`);
+    return parts.join(' · ');
   }
   let fileTree = $derived.by(() =>
-    showTree ? buildFileTree(favourites, activeBinder, fileManager.folders) : []
+    showTree ? buildFileTree(favourites, activeBinder, fileManager.folders, (a, b) => compareByOrder(a.name, b.name, (x, y) => naturalCollator.compare(baseOf(x), baseOf(y)))) : []
   );
 
   // Inline create draft, folders only. New writings open a blank editor
@@ -252,11 +285,9 @@
 
   async function confirmDeleteFolderAll() {
     isDeletingFolder = true;
-    const name = baseOf(folderToDeleteFull);
-    const n = folderToDeleteFiles;
     try {
-      const ok = await fileManager.deleteFolderRecursive(folderToDeleteFull);
-      if (ok) toast.success(`Deleted “${name}”`, `${n} writing${n === 1 ? '' : 's'} removed.`);
+      const entry = await fileManager.deleteFolderRecursive(folderToDeleteFull);
+      if (entry) offerUndo(entry);
     } finally {
       isDeletingFolder = false;
       isDeleteFolderDialogOpen = false;
@@ -264,13 +295,72 @@
     }
   }
 
+  /**
+   * How the flat list is ordered. Date keeps the "Today / This Week" grouping;
+   * the others are plain sorted lists, because grouping by date and sorting by
+   * name at the same time reads as neither.
+   * @type {{ id: 'date' | 'name' | 'words' | 'status', label: string }[]}
+   */
+  const SORTS = [
+    { id: 'date', label: 'Last edited' },
+    { id: 'name', label: 'Name' },
+    { id: 'words', label: 'Word count' },
+    { id: 'status', label: 'Status' },
+  ];
+
+  let sortBy = $state(/** @type {'date' | 'name' | 'words' | 'status'} */ (readSort()));
+
+  function readSort() {
+    try {
+      const saved = localStorage.getItem('timelineSort');
+      return SORTS.some((s) => s.id === saved) ? saved : 'date';
+    } catch {
+      return 'date';
+    }
+  }
+
+  /** @param {'date' | 'name' | 'words' | 'status'} next */
+  function setSort(next) {
+    sortBy = next;
+    try {
+      localStorage.setItem('timelineSort', next);
+    } catch {
+      // Not remembered; fine.
+    }
+  }
+
+  let sortLabel = $derived(SORTS.find((s) => s.id === sortBy)?.label ?? 'Last edited');
+
+  /** The flat list under a sort other than date: one list, no date headings. */
+  let sortedFiles = $derived.by(() => {
+    const files = [...filteredFiles];
+    if (sortBy === 'name') {
+      files.sort((a, b) => naturalCollator.compare(baseOf(a.name), baseOf(b.name)));
+    } else if (sortBy === 'words') {
+      // Unread writings have no count yet; they sort last rather than as zero.
+      files.sort((a, b) => (sceneCache.wordsOf(b.name) ?? -1) - (sceneCache.wordsOf(a.name) ?? -1));
+    } else if (sortBy === 'status') {
+      files.sort((a, b) => {
+        const sa = sceneCache.statusOf(a.name);
+        const sb = sceneCache.statusOf(b.name);
+        if (sa === sb) return naturalCollator.compare(baseOf(a.name), baseOf(b.name));
+        // Writings with no status go last; they are the ones not yet triaged.
+        if (!sa) return 1;
+        if (!sb) return -1;
+        return naturalCollator.compare(sa, sb);
+      });
+    }
+    return files;
+  });
+
   let groupedFiles = $derived.by(() => {
     const files = filteredFiles;
+    if (sortBy !== 'date') return [{ id: sortBy, label: sortLabel, files: sortedFiles }];
     const groups = [
       { id: 'today', label: 'Today', files: [] },
       { id: 'yesterday', label: 'Yesterday', files: [] },
-      { id: 'this-week', label: 'This Week', files: [] },
-      { id: 'this-month', label: 'This Month', files: [] },
+      { id: 'this-week', label: 'This week', files: [] },
+      { id: 'this-month', label: 'This month', files: [] },
       { id: 'older', label: 'Older', files: [] }
     ];
 
@@ -321,7 +411,7 @@
   function handleItemClick(e, item) {
     if (e.metaKey || e.ctrlKey || e.shiftKey) return;
     e.preventDefault();
-    goto(resolve(`/${encodeURIComponent(item.name)}`));
+    goto(writingUrl(item.name));
   }
 
   function handleDeleteClick(item) {
@@ -331,7 +421,8 @@
 
   async function handleConfirmDelete() {
     if (itemToDelete) {
-      await fileManager.deleteFile(itemToDelete.name);
+      const entry = await fileManager.deleteFile(itemToDelete.name);
+      if (entry) offerUndo(entry);
       isDeleteDialogOpen = false;
       itemToDelete = null;
     }
@@ -342,13 +433,15 @@
     itemToDelete = null;
   }
 
-  /** Deterministic tile tint per binder. "Work" is always teal (spec); everything
-   *  else cycles through neutral/clay tints so folders stay visually distinct
-   *  without every binder needing an assigned color. */
+  /**
+   * Tile tint for a binder: the colour the writer picked, or one derived from
+   * the name. It used to special-case the literal binder "Work" and give every
+   * other binder the same tint, which made them indistinguishable.
+   * @param {string | null} folder
+   */
   function folderTint(folder) {
     if (!folder) return { tile: 'bg-muted text-muted-foreground', dot: 'bg-muted-foreground/50' };
-    if (folder.toLowerCase() === 'work') return { tile: 'bg-teal/15 text-teal', dot: 'bg-teal' };
-    return { tile: 'bg-primary/10 text-primary', dot: 'bg-primary' };
+    return TINTS[appState.binderColour(folder)] ?? TINTS.primary;
   }
 </script>
 
@@ -397,53 +490,40 @@
         ondragover={handleRootDragOver}
         ondragleave={handleRootDragLeave}
         ondrop={handleRootDrop}
-        class="min-h-full pb-20 pr-2 rounded-lg transition-colors {isRootDragOver ? 'bg-primary/5 ring-1 ring-inset ring-primary/30' : ''}"
+        class="min-h-full pb-24 rounded-group transition-colors {isRootDragOver ? 'bg-selection/40 ring-1 ring-inset ring-primary/30' : ''}"
       >
-        <div class="flex items-center justify-between gap-2 mb-4 py-1">
-          <span class="text-[0.6875rem] font-mono text-metadata tabular-nums">
+        <div class="flex items-center justify-between gap-2 mt-2 mb-2 px-1 h-8">
+          <span class="meta">
             {filteredFiles.length} writing{filteredFiles.length === 1 ? '' : 's'}{#if isRootDragOver}
               · drop to move to {activeBinder}{/if}
           </span>
+          {#if isOrdered}
+            <!-- Say the order is manual, and give one click back to by-name. -->
+            <button
+              type="button"
+              onclick={() => clearOrder(activeBinder ?? '')}
+              class="meta hover:text-foreground transition-colors"
+              title="Sort by name again"
+            >
+              manual order · reset
+            </button>
+          {/if}
           <div class="flex items-center gap-1">
             {#if binderView === 'tree'}
-              <Button
-                variant="ghost"
-                size="sm"
-                class="text-muted-foreground/70 hover:text-foreground gap-1.5"
-                onclick={() => handleTreeCreateFolder([])}
-                disabled={false}
-              >
-                <FolderPlusIcon class="size-3.5" strokeWidth={1.5} />
+              <button type="button" class="chip" onclick={() => handleTreeCreateFolder([])}>
+                <FolderPlusIcon class="size-3.5" strokeWidth={1.6} />
                 New folder
-              </Button>
+              </button>
             {/if}
-            <div class="flex rounded-md border border-border/50 p-0.5" role="group" aria-label="View">
-              <button
-                type="button"
-                onclick={() => setBinderView('tree')}
-                aria-pressed={binderView === 'tree'}
-                title="Tree"
-                class="size-7 flex items-center justify-center rounded {binderView === 'tree' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}"
-              >
-                <ListTreeIcon class="size-3.5" strokeWidth={1.5} />
-              </button>
-              <button
-                type="button"
-                onclick={() => setBinderView('cards')}
-                aria-pressed={binderView === 'cards'}
-                title="Cards"
-                class="size-7 flex items-center justify-center rounded {binderView === 'cards' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}"
-              >
-                <LayoutGridIcon class="size-3.5" strokeWidth={1.5} />
-              </button>
-            </div>
           </div>
         </div>
 
         {#if draft && draft.subPath.length === 0}
           <div class="flex items-center gap-2 py-2.5">
             <span class="size-4 shrink-0"></span>
-            <FolderIcon class="size-4 shrink-0 text-muted-foreground/60" strokeWidth={1.5} />
+            <FolderIcon class="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} />
+            <!-- These fields only appear because the writer asked to type in one (rename, new folder, new binder), so focus belongs here. -->
+            <!-- svelte-ignore a11y_autofocus -->
             <input
               value={draft.name}
               oninput={(e) => handleDraftInput(e.currentTarget.value)}
@@ -454,7 +534,7 @@
               onblur={handleDraftBlur}
               autofocus
               placeholder="Folder name"
-              class="flex-1 min-w-0 bg-muted rounded px-2 py-0.5 text-base outline-none"
+              class="flex-1 min-w-0 bg-fill rounded-[6px] px-2 py-0.5 text-sm outline-none"
  />
           </div>
         {/if}
@@ -464,15 +544,13 @@
         {:else if binderView === 'cards' && filteredFiles.length > 0}
           <BinderCards binder={activeBinder} />
         {:else if fileTree.length === 0 && !draft}
-          <div class="flex flex-col items-center justify-center py-32 text-center space-y-4 animate-in fade-in slide-in-from-bottom-4">
-            <div class="size-12 rounded-full bg-muted/30 flex items-center justify-center mb-2">
-              <FolderIcon strokeWidth={1.5} class="size-6 text-muted-foreground/40" />
-            </div>
-            <h3 class="font-writer text-xl font-normal">{activeBinder} is empty</h3>
-            <p class="text-muted-foreground/60 max-w-xs text-sm">
+          <div class="flex flex-col items-center justify-center py-28 text-center gap-2">
+            <FolderIcon strokeWidth={1.4} class="size-8 text-muted-foreground/40 mb-1" />
+            <h3 class="text-title font-semibold">{activeBinder} is empty</h3>
+            <p class="text-muted-foreground max-w-xs text-sm">
               Start writing here, or add a folder to group chapters and scenes.
             </p>
-            <Button onclick={() => handleTreeCreateFile([])} variant="outline" class="mt-4 gap-1.5" disabled={false}>
+            <Button onclick={() => handleTreeCreateFile([])} variant="outline" class="mt-3 gap-1.5" disabled={false}>
               <PlusIcon class="size-3.5" strokeWidth={1.5} />
               Start writing
             </Button>
@@ -498,30 +576,113 @@
         {/if}
       </div>
     {:else}
-    <div class="space-y-6 pb-20 pr-2">
+    <div class="pb-24">
+      <!-- The list was always by date; the other orders are the ones a writer
+           reaches for when triaging rather than picking up where they left. -->
+      <div class="flex items-center justify-end h-8 mt-2 -mb-6 relative z-10 pointer-events-none">
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger>
+            {#snippet child({ props })}
+              <button {...props} type="button" class="chip bg-transparent text-muted-foreground hover:text-foreground pointer-events-auto">
+                <ArrowDownWideNarrowIcon class="size-3.5" strokeWidth={1.6} />
+                {sortLabel}
+              </button>
+            {/snippet}
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Content class="w-44" align="end" portalProps={{}}>
+            {#each SORTS as option (option.id)}
+              <DropdownMenu.Item class="" inset={false} onclick={() => setSort(option.id)}>
+                <span class="flex-1">{option.label}</span>
+                {#if sortBy === option.id}
+                  <CheckIcon class="size-3.5" strokeWidth={1.75} />
+                {/if}
+              </DropdownMenu.Item>
+            {/each}
+          </DropdownMenu.Content>
+        </DropdownMenu.Root>
+      </div>
+
       {#if !fileManager.hasLoadedFiles}
         {@render loadingRows()}
       {/if}
       {#each groupedFiles as group (group.id)}
-        <div class="relative">
-          <div class="flex items-center mb-1 sticky top-0 py-1 bg-background/95 backdrop-blur-sm">
-              <h3 class="text-[0.6875rem] font-medium font-mono uppercase tracking-wider text-metadata bg-background pr-3">
-                  {group.label}
-              </h3>
-          </div>
+        <section class="relative">
+          <h3 class="group-head sticky top-0 z-[5] bg-page">{group.label}</h3>
 
+          {#if view === 'cards'}
+            <!-- Grid (C4): the shared card — a page preview with the opening
+                 lines, and under it the title and the binder. -->
+            <div class="wgrid">
+              {#each group.files as item (item.path)}
+                {@const tint = folderTint(item.folder)}
+                {@const title = formatFileName(item.name.split('/').pop())}
+                <ContextMenu.Root>
+                  <ContextMenu.Trigger>
+                    <a
+                      href={writingUrl(item.name)}
+                      onclick={(e) => handleItemClick(e, item)}
+                      onkeydown={(e) => {
+                        if (e.key === 'F2') {
+                          e.preventDefault();
+                          startRename(item);
+                        }
+                      }}
+                      class="wcard"
+                    >
+                      <div aria-hidden="true" class="wcard-page">
+                        <div class="font-serif text-xs font-medium mb-1.5 truncate">{title}</div>
+                        <div class="font-serif text-xs leading-normal opacity-80 line-clamp-5">{sceneCache.get(item.name)?.excerpt ?? ''}</div>
+                        <span class="wcard-fade"></span>
+                      </div>
+                      <div class="wcard-body">
+                        {#if renamingItem === item}
+                          <!-- svelte-ignore a11y_autofocus -->
+                          <input
+                            value={renameValue}
+                            oninput={(e) => (renameValue = e.currentTarget.value)}
+                            onclick={(e) => e.preventDefault()}
+                            onkeydown={(e) => {
+                              if (e.key === 'Enter') { e.preventDefault(); confirmRename(); }
+                              if (e.key === 'Escape') { e.preventDefault(); cancelRename(); }
+                            }}
+                            onblur={confirmRename}
+                            autofocus
+                            aria-label="Rename writing"
+                            class="block w-full min-w-0 bg-transparent text-[13.5px] font-medium outline-none shadow-[0_1px_0_0_var(--ring)]"
+                          />
+                        {:else}
+                          <div class="wcard-title">{title}</div>
+                        {/if}
+                        <div class="meta flex items-center gap-1.5 mt-0.5 min-w-0">
+                          <span class="binder-dot size-2 rounded-[2px] {tint.dot}"></span>
+                          <span class="truncate">{item.folder || 'Loose writing'}</span>
+                        </div>
+                      </div>
+                    </a>
+                  </ContextMenu.Trigger>
+                  <ContextMenu.Content class="w-52">
+                    {@render itemMenu(item, ContextMenu)}
+                  </ContextMenu.Content>
+                </ContextMenu.Root>
+              {/each}
+            </div>
+          {:else}
+          <div>
           {#each group.files as item (item.path)}
             {@const tint = folderTint(item.folder)}
+            {@const meta = rowMeta(item)}
             <ContextMenu.Root>
             <ContextMenu.Trigger>
-            <div
-              class="group/item relative flex items-center gap-4 py-3.5 px-2 rounded-xl transition-colors hover:bg-muted/20 {menuOpenFor === item.name ? 'bg-muted/20' : ''}"
-            >
+            <!-- One shared row: the binder's colour, the title, and the time.
+                  Binder and length are in the row's tooltip and its menu. -->
+            <div class="wrow group/item {menuOpenFor === item.name ? 'is-open' : ''}">
               {#if renamingItem === item}
+                <!-- Same box as the row it replaces: the title becomes the field,
+                     so nothing below moves while renaming. -->
                 <div class="flex items-center gap-3 flex-1 min-w-0">
-                  <div class="size-10 rounded-xl {tint.tile} flex items-center justify-center shrink-0">
-                    <FileIcon class="size-4" strokeWidth={1.5} />
-                  </div>
+                  <span class="wrow-mark {tint.dot}"></span>
+                  <!-- These fields only appear because the writer asked to type in one (rename, new folder, new binder), so focus belongs here. -->
+                  <!-- svelte-ignore a11y_autofocus -->
                   <input
                     value={renameValue}
                     oninput={(e) => (renameValue = e.currentTarget.value)}
@@ -531,12 +692,13 @@
                     }}
                     onblur={confirmRename}
                     autofocus
-                    class="flex-1 min-w-0 bg-muted rounded px-2 py-0.5 text-base outline-none"
- />
+                    aria-label="Rename writing"
+                    class="block w-full min-w-0 p-0 m-0 border-0 bg-transparent text-[13.5px] font-medium leading-normal text-foreground outline-none rounded-none shadow-[0_1px_0_0_var(--ring)]"
+                  />
                 </div>
               {:else}
                 <a
-                  href={resolve(`/${encodeURIComponent(item.name)}`)}
+                  href={writingUrl(item.name)}
                   onclick={(e) => handleItemClick(e, item)}
                   onkeydown={(e) => {
                     if (e.key === 'F2') {
@@ -544,33 +706,19 @@
                       startRename(item);
                     }
                   }}
-                  class="flex items-center gap-4 flex-1 min-w-0"
+                  class="flex items-center gap-3 flex-1 min-w-0"
+                  title={meta || undefined}
                 >
-                  <div class="size-10 rounded-xl {tint.tile} flex items-center justify-center shrink-0">
-                    <FileIcon class="size-4" strokeWidth={1.5} />
-                  </div>
-                  <div class="flex-1 min-w-0">
-                    <div class="truncate font-writer text-base text-foreground/90 group-hover/item:text-foreground transition-colors">
-                      {formatFileName(item.name.split('/').pop())}
-                    </div>
-                    <div class="mt-0.5 flex items-center gap-1.5 text-[0.6875rem] font-mono text-metadata">
-                      {#if item.folder && activeBinder === null}
-                        <span class="flex items-center gap-1">
-                          <span class="size-1.5 rounded-full {tint.dot}"></span>
-                          {item.folder}
-                        </span>
-                        <span class="opacity-30">•</span>
-                      {/if}
-                      <span>{formatDate(item.last_modified)}</span>
-                      <span class="opacity-30">•</span>
-                      <span>{formatTime(item.last_modified)}</span>
-                    </div>
-                  </div>
+                  <span class="wrow-mark {tint.dot}"></span>
+                  <span class="wrow-title">{formatFileName(item.name.split('/').pop())}</span>
+                  <span class="wrow-meta group-hover/item:opacity-0 group-focus-within/item:opacity-0 {menuOpenFor === item.name ? 'opacity-0' : ''}">
+                    {whenLabel(group.id, item.last_modified)}
+                  </span>
                 </a>
 
                 <!-- Hover actions: same menu as the tree rows, no right-click needed. -->
                 <div
-                  class="absolute right-2 top-1/2 -translate-y-1/2 flex items-center opacity-0 group-hover/item:opacity-100 focus-within:opacity-100 transition-opacity {menuOpenFor === item.name ? 'opacity-100' : ''}"
+                  class="absolute right-3 top-1/2 -translate-y-1/2 flex items-center opacity-0 group-hover/item:opacity-100 focus-within:opacity-100 transition-opacity {menuOpenFor === item.name ? 'opacity-100' : ''}"
                 >
                   <DropdownMenu.Root
                     open={menuOpenFor === item.name}
@@ -582,9 +730,9 @@
                           {...props}
                           type="button"
                           aria-label="Actions for {formatFileName(item.name.split('/').pop())}"
-                          class="flex items-center justify-center size-7 rounded-md text-muted-foreground hover:text-foreground hover:bg-foreground/5 transition-colors"
+                          class="tb-btn h-7 min-w-7 px-0 text-muted-foreground hover:text-foreground"
                         >
-                          <EllipsisIcon class="size-3.5" strokeWidth={1.5} />
+                          <EllipsisIcon strokeWidth={1.6} />
                         </button>
                       {/snippet}
                     </DropdownMenu.Trigger>
@@ -602,19 +750,19 @@
             </ContextMenu.Content>
             </ContextMenu.Root>
           {/each}
-        </div>
+          </div>
+          {/if}
+        </section>
       {/each}
 
       {#if fileManager.hasLoadedFiles && filteredFiles.length === 0}
-          <div class="flex flex-col items-center justify-center py-32 text-center space-y-4 animate-in fade-in slide-in-from-bottom-4">
-              <div class="size-12 rounded-full bg-muted/30 flex items-center justify-center mb-2">
-                  <FileIcon strokeWidth={1.5} class="size-6 text-muted-foreground/40" />
-              </div>
-              <h3 class="font-writer text-xl font-normal">Nothing here yet</h3>
-              <p class="text-muted-foreground/60 max-w-xs text-sm">
+          <div class="flex flex-col items-center justify-center py-28 text-center gap-2">
+              <FileIcon strokeWidth={1.4} class="size-8 text-muted-foreground/40 mb-1" />
+              <h3 class="text-title font-semibold">Nothing here yet</h3>
+              <p class="text-muted-foreground max-w-xs text-sm">
                   Start writing and Memoire names the file from your first line. You can rename it any time.
               </p>
-              <div class="mt-4 flex gap-2">
+              <div class="mt-3 flex gap-2">
                 <Button onclick={() => handleTreeCreateFile([])} variant="outline" class="gap-1.5" disabled={false}>
                     <PlusIcon class="size-3.5" strokeWidth={1.5} />
                     Start writing
@@ -635,17 +783,16 @@
 <Dialog.Root bind:open={isDeleteDialogOpen}>
   <Dialog.Content class="sm:max-w-[400px]" portalProps={{}}>
     <Dialog.Header class="">
-      <Dialog.Title class="text-xl font-normal font-writer">Delete Writing</Dialog.Title>
-      <Dialog.Description class="text-base text-muted-foreground/80 pt-2">
-        Are you sure you want to delete
-        <span class="font-bold text-foreground">"{itemToDelete ? formatFileName(itemToDelete.name.split('/').pop()) : ''}"</span>{#if itemToDelete?.folder}
-          from <span class="text-foreground">{itemToDelete.folder}</span>{/if}?
-        <br/>This action cannot be undone.
+      <Dialog.Title class="text-title font-semibold">Move writing to trash?</Dialog.Title>
+      <Dialog.Description class="text-sm text-muted-foreground pt-1">
+        <span class="font-medium text-foreground">"{itemToDelete ? formatFileName(itemToDelete.name.split('/').pop()) : ''}"</span>{#if itemToDelete?.folder}
+          from <span class="text-foreground">{itemToDelete.folder}</span>{/if}
+        goes to the trash. You can put it back for {RETENTION_DAYS} days.
       </Dialog.Description>
     </Dialog.Header>
-    <Dialog.Footer class="mt-6 flex gap-2">
+    <Dialog.Footer class="mt-4 flex gap-2">
       <Button variant="ghost" onclick={handleCancelDelete} class="flex-1" disabled={false}>Cancel</Button>
-      <Button variant="destructive" onclick={handleConfirmDelete} class="flex-1" disabled={false}>Delete</Button>
+      <Button variant="destructive" onclick={handleConfirmDelete} class="flex-1" disabled={false}>Move to trash</Button>
     </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>
@@ -653,31 +800,31 @@
 <Dialog.Root bind:open={isDeleteFolderDialogOpen}>
   <Dialog.Content class="sm:max-w-[440px]" portalProps={{}}>
     <Dialog.Header class="">
-      <Dialog.Title class="text-xl font-normal font-writer">
+      <Dialog.Title class="text-title font-semibold">
         {folderToDeleteIsEmpty ? 'Delete folder' : 'Remove folder'}
       </Dialog.Title>
-      <Dialog.Description class="text-base text-muted-foreground/80 pt-2">
+      <Dialog.Description class="text-sm text-muted-foreground pt-1">
         {#if folderToDeleteIsEmpty}
-          <span class="font-bold text-foreground">"{folderPathToDelete[folderPathToDelete.length - 1]}"</span>
+          <span class="font-medium text-foreground">"{folderPathToDelete[folderPathToDelete.length - 1]}"</span>
           is empty. Delete it?
         {:else}
-          <span class="font-bold text-foreground">"{folderPathToDelete[folderPathToDelete.length - 1]}"</span>
+          <span class="font-medium text-foreground">"{folderPathToDelete[folderPathToDelete.length - 1]}"</span>
           holds {folderToDeleteFiles} writing{folderToDeleteFiles === 1 ? '' : 's'}{#if folderToDeleteFolders > 0}&nbsp;and {folderToDeleteFolders} folder{folderToDeleteFolders === 1 ? '' : 's'}{/if}.
-          Keep them and remove only the folder, or delete everything.
+          Keep them and remove only the folder, or send the whole thing to the trash.
         {/if}
       </Dialog.Description>
     </Dialog.Header>
-    <Dialog.Footer class="mt-6 flex flex-col sm:flex-col gap-2">
+    <Dialog.Footer class="mt-4 flex flex-col sm:flex-col gap-2">
       {#if folderToDeleteIsEmpty}
         <Button variant="destructive" onclick={confirmDeleteFolderEmpty} disabled={isDeletingFolder} class="w-full">
           Delete folder
         </Button>
       {:else}
         <Button onclick={confirmDeleteFolderLift} disabled={isDeletingFolder} class="w-full">
-          {isDeletingFolder ? 'Working…' : 'Remove folder, keep writings'}
+          {isDeletingFolder ? 'Removing folder…' : 'Remove folder, keep writings'}
         </Button>
         <Button variant="destructive" onclick={confirmDeleteFolderAll} disabled={isDeletingFolder} class="w-full">
-          Delete folder and {folderToDeleteFiles} writing{folderToDeleteFiles === 1 ? '' : 's'}
+          Trash folder and {folderToDeleteFiles} writing{folderToDeleteFiles === 1 ? '' : 's'}
         </Button>
       {/if}
       <Button

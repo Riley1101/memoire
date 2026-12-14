@@ -7,11 +7,8 @@
   import { syncTarget, refreshSyncStatus, publish } from '@/runes/sync.svelte.js';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
-  import FileIcon from '@lucide/svelte/icons/file';
-  import FolderIcon from '@lucide/svelte/icons/folder';
   import BookUserIcon from '@lucide/svelte/icons/book-user';
   import PlusIcon from '@lucide/svelte/icons/plus';
-  import MenuIcon from '@lucide/svelte/icons/menu';
   import SearchIcon from '@lucide/svelte/icons/search';
   import SettingIcon from '@lucide/svelte/icons/settings';
   import UploadCloudIcon from '@lucide/svelte/icons/upload-cloud';
@@ -21,18 +18,47 @@
   import * as Tooltip from '$lib/components/ui/tooltip/index.js';
   import ScrollFade from './scroll-fade.svelte';
   import { appState } from '$lib/runes/app.svelte.js';
-  import { MOD_KEY } from '$lib/keyboard.svelte.js';
+  import { shortcut, isMac } from '$lib/keyboard.svelte.js';
+  import { page } from '$app/state';
+  import HomeIcon from '@lucide/svelte/icons/house';
+  import CloudIcon from '@lucide/svelte/icons/cloud';
   import { openCodex } from '$lib/runes/codex.svelte.js';
+  import { offerUndo } from '$lib/runes/trash.svelte.js';
+  import { BINDER_COLOURS, BINDER_COLOUR_NAMES } from '$lib/runes/app.svelte.js';
+  import * as ContextMenu from '$lib/components/ui/context-menu/index.js';
+  import * as Dialog from '$lib/components/ui/dialog/index.js';
+  import PencilIcon from '@lucide/svelte/icons/pencil';
+  import Trash2Icon from '@lucide/svelte/icons/trash-2';
+  import PaletteIcon from '@lucide/svelte/icons/palette';
 
-  let { activeBinder = $bindable(null) } = $props();
+  /**
+   * The library sidebar: a glass panel floating on the window frame.
+   * `docked` shows it as a column from 1024px up (the library screens); below
+   * that, and always where `docked` is false (the editor), it opens as a sheet
+   * from the toolbar's sidebar button, bound through `sheetOpen`.
+   */
+  let { activeBinder = $bindable(null), docked = true, sheetOpen = $bindable(false) } = $props();
 
   let isCreatingBinder = $state(false);
   let newBinderName = $state('');
-  let isMobileSheetOpen = $state(false);
+
+  const onMacOS = isMac();
+
+  /** Binders and "All writings" filter the library, so they lead home from anywhere else. */
+  function showInLibrary(/** @type {string | null} */ name) {
+    activeBinder = name;
+    if (page.url.pathname !== '/') goto(resolve('/'));
+  }
 
   function selectBinder(name) {
-    activeBinder = activeBinder === name ? null : name;
+    if (page.url.pathname === '/' && activeBinder === name) activeBinder = null;
+    else showInLibrary(name);
   }
+
+  let onCodex = $derived(page.url.pathname.startsWith('/codex'));
+  let onHome = $derived(page.url.pathname === '/');
+  /** The binder whose codex is open, '' for the shared codex on its own. */
+  let codexBinder = $derived(onCodex ? (page.url.searchParams.get('binder') ?? '') : null);
 
   function binderCount(name) {
     return fileManager.files.filter((f) => f.folder === name).length;
@@ -56,12 +82,14 @@
     tick().then(() => {
       const row = document.querySelector(`[data-tree-folder="${CSS.escape(path)}"]`);
       row?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      /** @type {HTMLElement | null} */ (row?.querySelector('[data-tree-row]'))?.focus({ preventScroll: true });
+      /** @type {HTMLElement | null} */ (row?.querySelector('[data-tree-row]'))?.focus({
+        preventScroll: true,
+      });
     });
   }
 
   function goToManageBinders() {
-    isMobileSheetOpen = false;
+    sheetOpen = false;
     goto(resolve('/binders'));
   }
 
@@ -119,224 +147,453 @@
   }
 
   /** "Work" is always teal (spec); other binders share the clay accent. */
+  /**
+   * Tailwind needs these class names written out, so the colours live in a
+   * table rather than being built from the colour name. The active label stays
+   * in full ink: the tint colours as text fall well under 4.5:1 on the page.
+   * @type {Record<string, { icon: string, swatch: string, activeBg: string, activeText: string }>}
+   */
+  const TINTS = {
+    teal: {
+      icon: 'text-binder-teal',
+      swatch: 'bg-binder-teal',
+      activeBg: 'bg-binder-teal/10',
+      activeText: 'text-foreground',
+    },
+    primary: {
+      icon: 'text-binder-clay',
+      swatch: 'bg-binder-clay',
+      activeBg: 'bg-binder-clay/10',
+      activeText: 'text-foreground',
+    },
+    info: {
+      icon: 'text-binder-slate',
+      swatch: 'bg-binder-slate',
+      activeBg: 'bg-binder-slate/10',
+      activeText: 'text-foreground',
+    },
+    success: {
+      icon: 'text-binder-sage',
+      swatch: 'bg-binder-sage',
+      activeBg: 'bg-binder-sage/10',
+      activeText: 'text-foreground',
+    },
+    warning: {
+      icon: 'text-binder-ochre',
+      swatch: 'bg-binder-ochre',
+      activeBg: 'bg-binder-ochre/10',
+      activeText: 'text-foreground',
+    },
+    accent: {
+      icon: 'text-binder-plum',
+      swatch: 'bg-binder-plum',
+      activeBg: 'bg-binder-plum/10',
+      activeText: 'text-foreground',
+    },
+    muted: {
+      icon: 'text-muted-foreground',
+      swatch: 'bg-muted-foreground/50',
+      activeBg: 'bg-muted',
+      activeText: 'text-foreground',
+    },
+  };
+
+  /** @param {string | null} name */
   function binderTint(name) {
-    return name?.toLowerCase() === 'work'
-      ? { icon: 'text-teal', activeBg: 'bg-teal/10', activeText: 'text-teal' }
-      : { icon: 'text-muted-foreground/60', activeBg: 'bg-primary/10', activeText: 'text-primary' };
+    return TINTS[appState.binderColour(name)] ?? TINTS.primary;
+  }
+
+  // --- Renaming, recolouring and deleting a binder, without leaving here ---
+
+  let renamingBinder = $state(/** @type {string | null} */ (null));
+  let binderRenameValue = $state('');
+  let binderToDelete = $state(/** @type {string | null} */ (null));
+
+  /** @param {string} name */
+  function startRenameBinder(name) {
+    renamingBinder = name;
+    binderRenameValue = name;
+  }
+
+  function cancelRenameBinder() {
+    renamingBinder = null;
+    binderRenameValue = '';
+  }
+
+  async function confirmRenameBinder() {
+    const from = renamingBinder;
+    const to = binderRenameValue.trim();
+    cancelRenameBinder();
+    if (!from || !to || to === from) return;
+    await fileManager.renameBinder(from, to);
+    // The colour is keyed by name, so it has to follow the rename.
+    const colour = appState.binderColours[from];
+    if (colour) {
+      appState.setBinderColour(to, colour);
+      appState.setBinderColour(from, null);
+    }
+    if (activeBinder === from) activeBinder = to;
+  }
+
+  /** Writings anywhere under a binder, not just directly inside it. */
+  function binderTotal(name) {
+    return fileManager.filesUnder(name).length;
+  }
+
+  async function confirmDeleteBinder() {
+    const name = binderToDelete;
+    binderToDelete = null;
+    if (!name) return;
+    const entry = await fileManager.deleteFolderRecursive(name);
+    if (entry) offerUndo(entry);
+    if (activeBinder === name) activeBinder = null;
   }
 </script>
 
 {#snippet searchField(onSelect)}
-  <button
-    type="button"
-    onclick={() => openSearch(onSelect)}
-    class="flex items-center gap-2 w-full h-8 px-3 rounded-lg border border-border bg-input/40 text-left text-[0.8125rem] text-placeholder hover:border-ring/40 hover:text-muted-foreground transition-colors"
-  >
-    <SearchIcon strokeWidth={1.5} class="size-3.5 shrink-0" />
-    <span class="flex-1 truncate">Search</span>
-    <span class="text-[0.625rem] font-mono text-disabled shrink-0">{MOD_KEY}K</span>
-  </button>
-{/snippet}
-
-{#snippet topActions(onSelect)}
-  {@render searchField(onSelect)}
-  <Tooltip.Root>
-    <Tooltip.Trigger>
-      {#snippet child({ props })}
-        <Button
-          {...props}
-          onclick={() => openSettings(onSelect)}
-          variant="ghost"
-          size="icon-sm"
-          class="text-muted-foreground hover:text-foreground rounded-full shrink-0"
-          aria-label="Settings"
-        >
-          <SettingIcon strokeWidth={1.5} class="size-4" />
-        </Button>
-      {/snippet}
-    </Tooltip.Trigger>
-    <Tooltip.Content side="bottom" portalProps={{}}>Settings</Tooltip.Content>
-  </Tooltip.Root>
-{/snippet}
-
-{#snippet binderList(onSelect)}
-  <nav class="flex flex-col gap-0.5 px-2 pb-1.5">
-    <button
-      onclick={() => {
-        activeBinder = null;
-        onSelect?.();
-      }}
-      class="flex items-center gap-1.5 px-2 py-1 rounded-md text-[0.8125rem] text-left transition-colors {activeBinder ===
-      null
-        ? 'bg-primary/10 text-primary font-medium'
-        : 'text-muted-foreground/80 hover:bg-muted/30 hover:text-foreground'}"
-    >
-      <FileIcon strokeWidth={1.5} class="size-4 shrink-0" />
-      <span class="truncate flex-1">All Writings</span>
-      <span class="text-[0.6875rem] text-muted-foreground/50 tabular-nums">{fileManager.files.length}</span>
-    </button>
-    <div class="my-1 border-t border-border/30"></div>
-    {#each fileManager.binders as binder (binder)}
-      {@const tint = binderTint(binder)}
-      <button
-        onclick={() => {
-          selectBinder(binder);
-          onSelect?.();
-        }}
-        class="flex items-center gap-1.5 px-2 py-1 rounded-md text-[0.8125rem] text-left transition-colors {activeBinder ===
-        binder
-          ? `${tint.activeBg} ${tint.activeText} font-medium`
-          : 'text-muted-foreground/80 hover:bg-muted/30 hover:text-foreground'}"
-      >
-        <FolderIcon strokeWidth={1.5} class="size-4 shrink-0 {activeBinder === binder ? '' : tint.icon}" />
-        <span class="truncate flex-1">{binder}</span>
-        <span class="text-[0.6875rem] text-muted-foreground/50 tabular-nums">{binderCount(binder)}</span>
-      </button>
-      {#if activeBinder === binder}
-        <button
-          onclick={() => {
-            onSelect?.();
-            openCodex({ binder });
-          }}
-          class="flex items-center gap-1.5 py-0.5 pr-2 rounded-md text-[0.75rem] text-left text-muted-foreground/70 hover:bg-muted/30 hover:text-foreground transition-colors"
-          style="padding-left: 1.25rem"
-        >
-          <BookUserIcon strokeWidth={1.5} class="size-3 shrink-0 text-muted-foreground/40" />
-          <span class="truncate flex-1">Codex</span>
-        </button>
-        <!-- Chapters and scenes of the open binder: click jumps the tree to that folder. -->
-        {#each binderFolders as folder (folder.path)}
+  <!-- Home and search share the top row: the way back to every writing sits
+       beside the way to find one. -->
+  <div class="flex items-center gap-1.5">
+    <Tooltip.Root>
+      <Tooltip.Trigger>
+        {#snippet child({ props })}
           <button
+            {...props}
+            type="button"
+            aria-label="All writings"
+            aria-current={onHome && activeBinder === null ? 'page' : undefined}
             onclick={() => {
-              jumpToFolder(folder.path);
+              showInLibrary(null);
               onSelect?.();
             }}
-            title={folder.path}
-            class="flex items-center gap-1.5 py-0.5 pr-2 rounded-md text-[0.75rem] text-left text-muted-foreground/70 hover:bg-muted/30 hover:text-foreground transition-colors"
-            style="padding-left: {0.5 + folder.depth * 0.75}rem"
+            class="field w-(--field-height) shrink-0 justify-center px-0 transition-colors {onHome &&
+            activeBinder === null
+              ? 'raised text-foreground'
+              : 'hover:text-foreground'}"
           >
-            <CornerDownRightIcon strokeWidth={1.5} class="size-3 shrink-0 text-muted-foreground/40" />
-            <span class="truncate flex-1">{folder.label}</span>
+            <HomeIcon strokeWidth={1.7} class="size-4" />
           </button>
-        {/each}
-      {/if}
-    {/each}
-  </nav>
+        {/snippet}
+      </Tooltip.Trigger>
+      <Tooltip.Content side="right" portalProps={{}}
+        >All writings · {fileManager.files.length}</Tooltip.Content
+      >
+    </Tooltip.Root>
+    <button
+      type="button"
+      onclick={() => openSearch(onSelect)}
+      class="field flex-1 min-w-0 text-left hover:text-foreground transition-colors"
+    >
+      <SearchIcon strokeWidth={1.8} class="size-3.5 shrink-0" />
+      <span class="flex-1 truncate">Search</span>
+      <kbd class="font-sans text-xs text-muted-foreground shrink-0">{shortcut('K')}</kbd>
+    </button>
+  </div>
 {/snippet}
 
 {#snippet binderPanel(onSelect)}
-  <div class="flex items-center justify-between px-2 pb-1.5 shrink-0">
-    <button
-      onclick={goToManageBinders}
-      class="text-[0.6875rem] font-medium text-muted-foreground/50 hover:text-foreground transition-colors"
-    >
-      Binders
-    </button>
-    <button
-      onclick={startCreateBinder}
-      aria-label="New Binder"
-      class="text-muted-foreground/50 hover:text-foreground transition-colors"
-    >
-      <PlusIcon class="size-3 shrink-0" strokeWidth={1.5} />
-    </button>
-  </div>
-  {#if isCreatingBinder}
-    <div class="px-2 pb-1.5 shrink-0">
-      <div class="flex items-center gap-1.5 px-2 py-1 rounded-md text-[0.8125rem]">
-        <FolderIcon class="size-4 shrink-0 text-muted-foreground/60" strokeWidth={1.5} />
-        <input
-          bind:value={newBinderName}
-          type="text"
-          placeholder="Binder name"
-          autofocus
-          onkeydown={(e) => {
-            if (e.key === 'Enter') handleCreateBinder();
-            if (e.key === 'Escape') cancelCreateBinder();
+  <ScrollFade class="min-h-0 flex-1" fade={16}>
+    <ScrollArea type="scroll" class="h-full">
+      <nav aria-label="Library" class="flex flex-col pb-3">
+        <div class="sb-head">Library</div>
+        <!-- The shared codex: entries every binder can see. A binder's own
+             codex hangs under that binder instead. -->
+        <button
+          type="button"
+          class="sb-row"
+          aria-current={codexBinder === '' ? 'page' : undefined}
+          onclick={() => {
+            onSelect?.();
+            openCodex({});
           }}
-          onblur={handleCreateBlur}
-          class="flex-1 min-w-0 bg-transparent text-[0.8125rem] outline-none"
- />
-      </div>
-    </div>
-  {/if}
-  <ScrollFade class="min-h-0" fadeSize="h-4">
-    <ScrollArea type="scroll" class="min-h-0">
-      {@render binderList(onSelect)}
+        >
+          <BookUserIcon strokeWidth={1.7} />
+          <span class="truncate flex-1">Shared codex</span>
+        </button>
+
+        <div class="sb-head">
+          <button
+            type="button"
+            onclick={goToManageBinders}
+            class="hover:text-foreground transition-colors"
+            title="Manage binders"
+          >
+            Binders
+          </button>
+          <Tooltip.Root>
+            <Tooltip.Trigger>
+              {#snippet child({ props })}
+                <button
+                  {...props}
+                  type="button"
+                  onclick={startCreateBinder}
+                  aria-label="New binder"
+                  class="ml-auto flex items-center justify-center size-5 rounded-[5px] text-muted-foreground hover:text-foreground hover:bg-fill transition-colors"
+                >
+                  <PlusIcon class="size-3.5" strokeWidth={1.8} />
+                </button>
+              {/snippet}
+            </Tooltip.Trigger>
+            <Tooltip.Content side="right" portalProps={{}}>New binder</Tooltip.Content>
+          </Tooltip.Root>
+        </div>
+
+        {#if isCreatingBinder}
+          <div class="sb-row bg-fill">
+            <span class="binder-dot bg-muted-foreground/40"></span>
+            <!-- These fields only appear because the writer asked to type in one (rename, new folder, new binder), so focus belongs here. -->
+            <!-- svelte-ignore a11y_autofocus -->
+            <input
+              bind:value={newBinderName}
+              type="text"
+              placeholder="Binder name"
+              aria-label="New binder name"
+              autofocus
+              onkeydown={(e) => {
+                if (e.key === 'Enter') handleCreateBinder();
+                if (e.key === 'Escape') cancelCreateBinder();
+              }}
+              onblur={handleCreateBlur}
+              class="flex-1 min-w-0 bg-transparent outline-none placeholder:text-placeholder"
+            />
+          </div>
+        {/if}
+
+        {#each fileManager.binders as binder (binder)}
+          {@const tint = binderTint(binder)}
+          {#if renamingBinder === binder}
+            <div class="sb-row bg-fill">
+              <span class="binder-dot {tint.swatch}"></span>
+              <!-- svelte-ignore a11y_autofocus -->
+              <input
+                bind:value={binderRenameValue}
+                type="text"
+                aria-label="Binder name"
+                autofocus
+                onkeydown={(e) => {
+                  if (e.key === 'Enter') confirmRenameBinder();
+                  if (e.key === 'Escape') cancelRenameBinder();
+                }}
+                onblur={confirmRenameBinder}
+                class="flex-1 min-w-0 bg-transparent outline-none"
+              />
+            </div>
+          {:else}
+            <!-- Renaming, recolouring and deleting a binder, right where binders are chosen. -->
+            <ContextMenu.Root>
+              <ContextMenu.Trigger class="">
+                <button
+                  type="button"
+                  class="sb-row"
+                  aria-current={onHome && activeBinder === binder ? 'page' : undefined}
+                  onclick={() => {
+                    selectBinder(binder);
+                    onSelect?.();
+                  }}
+                >
+                  <span class="binder-dot {tint.swatch}"></span>
+                  <span class="truncate flex-1">{binder}</span>
+                  <span class="sb-count">{binderCount(binder)}</span>
+                </button>
+              </ContextMenu.Trigger>
+              <ContextMenu.Content class="w-48">
+                <ContextMenu.Item class="" inset={false} onclick={() => startRenameBinder(binder)}>
+                  <PencilIcon class="size-3.5" strokeWidth={1.5} />
+                  Rename
+                </ContextMenu.Item>
+                <ContextMenu.Sub>
+                  <ContextMenu.SubTrigger class="" inset={false}>
+                    <PaletteIcon class="size-3.5" strokeWidth={1.5} />
+                    Colour
+                  </ContextMenu.SubTrigger>
+                  <ContextMenu.SubContent class="w-40">
+                    {#each BINDER_COLOURS as colour (colour)}
+                      <ContextMenu.Item
+                        class=""
+                        inset={false}
+                        onclick={() => appState.setBinderColour(binder, colour)}
+                      >
+                        <span class="binder-dot {TINTS[colour].swatch}"></span>
+                        <span class="flex-1">{BINDER_COLOUR_NAMES[colour]}</span>
+                      </ContextMenu.Item>
+                    {/each}
+                    <ContextMenu.Separator class="" />
+                    <ContextMenu.Item
+                      class=""
+                      inset={false}
+                      onclick={() => appState.setBinderColour(binder, null)}
+                    >
+                      From the name
+                    </ContextMenu.Item>
+                  </ContextMenu.SubContent>
+                </ContextMenu.Sub>
+                <ContextMenu.Separator class="" />
+                <ContextMenu.Item
+                  class=""
+                  inset={false}
+                  variant="destructive"
+                  onclick={() => (binderToDelete = binder)}
+                >
+                  <Trash2Icon class="size-3.5" strokeWidth={1.5} />
+                  Delete binder
+                </ContextMenu.Item>
+              </ContextMenu.Content>
+            </ContextMenu.Root>
+          {/if}
+          {#if activeBinder === binder || codexBinder === binder}
+            <!-- This binder's codex: its characters, places and factions, plus
+                 the shared ones. Sits under the binder it belongs to. -->
+            <button
+              type="button"
+              onclick={() => {
+                openCodex({ binder });
+                onSelect?.();
+              }}
+              aria-current={codexBinder === binder ? 'true' : undefined}
+              class="sb-row h-7 pl-5.5 text-xs text-muted-foreground hover:text-foreground"
+            >
+              <BookUserIcon strokeWidth={1.6} class="size-3.5! text-muted-foreground/70!" />
+              <span class="truncate flex-1">Codex</span>
+            </button>
+          {/if}
+          {#if onHome && activeBinder === binder && binderFolders.length}
+            <!-- Chapters and scenes of the open binder: click jumps the tree to that folder. -->
+            {#each binderFolders as folder (folder.path)}
+              <button
+                type="button"
+                onclick={() => {
+                  jumpToFolder(folder.path);
+                  onSelect?.();
+                }}
+                title={folder.path}
+                class="sb-row h-6 text-xs text-muted-foreground hover:text-foreground"
+                style="padding-left: {10 + folder.depth * 12}px"
+              >
+                <CornerDownRightIcon
+                  strokeWidth={1.5}
+                  class="size-3 shrink-0 text-muted-foreground/50"
+                />
+                <span class="truncate flex-1">{folder.label}</span>
+              </button>
+            {/each}
+          {/if}
+        {/each}
+      </nav>
     </ScrollArea>
   </ScrollFade>
 
-  {#if target.ready && target.pending > 0}
-    <div class="px-2 pb-2 pt-2 shrink-0 border-t border-border/30">
-      <button
-        onclick={publish}
-        disabled={target.busy}
-        title="Publish to {target.label}"
-        class="w-full flex items-center gap-1.5 px-2 py-1 rounded-md text-[0.8125rem] text-primary hover:bg-primary/10 transition-colors disabled:opacity-50"
-      >
-        <UploadCloudIcon strokeWidth={1.5} class="size-4 shrink-0" />
-        <span
-          >{target.busy ? 'Publishing…' : `Publish (${target.pending})`}</span
+  <!-- Bottom of the panel: where a deleted writing is looked for, whether the
+       work has left the machine, and the way into settings. -->
+  <div class="flex flex-col gap-px pt-2 shrink-0">
+    <button
+      type="button"
+      class="sb-row"
+      onclick={() => {
+        onSelect?.();
+        appState.toggleTrash(true);
+      }}
+    >
+      <Trash2Icon strokeWidth={1.7} />
+      <span class="truncate flex-1">Recently deleted</span>
+    </button>
+    {#if target.provider !== 'none'}
+      {#if target.ready && target.pending > 0}
+        <button
+          type="button"
+          class="sb-row"
+          onclick={publish}
+          disabled={target.busy}
+          title="Publish to {target.label}"
         >
-      </button>
-    </div>
-  {/if}
+          <UploadCloudIcon strokeWidth={1.7} />
+          <span class="truncate flex-1">{target.busy ? 'Publishing…' : 'Publish'}</span>
+          <span class="sb-count">{target.pending}</span>
+        </button>
+      {:else}
+        <div class="sb-row hover:bg-transparent" role="status">
+          <CloudIcon strokeWidth={1.7} />
+          <span class="truncate flex-1"
+            >{target.ready ? `Synced to ${target.label}` : `${target.label} not set up`}</span
+          >
+        </div>
+      {/if}
+    {/if}
+    <button
+      type="button"
+      class="sb-row"
+      aria-current={page.url.pathname.startsWith('/settings') ? 'page' : undefined}
+      onclick={() => openSettings(onSelect)}
+    >
+      <SettingIcon strokeWidth={1.7} />
+      <span class="truncate flex-1">Settings</span>
+    </button>
+  </div>
 {/snippet}
 
-<!-- Wide desktop only: overlaps the page container instead of taking layout space.
-     Needs the centered content's side gutter to exceed the sidebar's own footprint
-     (~12rem) or it'd sit on top of text, so this only kicks in at xl (1280px+).
-     Narrower windows (tablet, tiled/split desktop, phone) use the sheet trigger below. -->
-<aside
-  class="hidden xl:flex xl:absolute xl:top-0 xl:left-0 xl:z-30 w-60 shrink-0 h-fit max-h-[calc(100%-2rem)] mb-4 ml-4 flex-col"
->
-  <div class="pt-8 flex items-center gap-2">
-    {@render topActions()}
-  </div>
-  <div class="mb-4 md:mb-6"></div>
-  {@render binderPanel()}
-</aside>
+{#snippet panel(onSelect)}
+  {#if onMacOS}
+    <!-- The traffic lights sit here; the strip moves the window. -->
+    <div
+      data-tauri-drag-region="deep"
+      class="h-[var(--titlebar-strip,14px)] shrink-0 -mt-3 -mx-3 mb-2"
+    ></div>
+  {/if}
+  {@render searchField(onSelect)}
+  {@render binderPanel(onSelect)}
+{/snippet}
 
-<!-- Below xl: trigger opens binders as a slide-in sheet (covers phone, tablet, and
-     shrunk/tiled desktop windows where there isn't room for the overlay). -->
-<button
-  onclick={() => (isMobileSheetOpen = true)}
-  class="xl:hidden fixed top-4 left-[max(1rem,var(--titlebar-inset-left,0px))] z-30 flex items-center justify-center size-9 rounded-full bg-background/90 backdrop-blur-sm border border-border/40 shadow-sm text-muted-foreground hover:text-foreground transition-colors"
->
-  <MenuIcon strokeWidth={1.5} class="size-4" />
-  <span class="sr-only">Open binders</span>
-</button>
+{#if docked}
+  <!-- From 1024px the library sidebar is a glass panel floating on the frame. -->
+  <aside
+    aria-label="Library"
+    class="well hidden lg:flex flex-col w-66 shrink-0 p-3 rounded-group min-h-0 h-full"
+  >
+    {@render panel()}
+  </aside>
+{/if}
 
-<Sheet.Root bind:open={isMobileSheetOpen}>
-  <Sheet.Content side="left" class="w-64 flex flex-col" portalProps={{}}>
-    <Sheet.Header class="pb-0 flex-row items-center justify-between">
-      <button onclick={goToManageBinders} class="text-left">
-        <Sheet.Title class="font-writer text-lg font-normal hover:text-primary transition-colors"
-          >Binders</Sheet.Title
-        >
-      </button>
-      <div class="pr-8">
-        <Tooltip.Root>
-          <Tooltip.Trigger>
-            {#snippet child({ props })}
-              <Button
-                {...props}
-                onclick={() => openSettings(() => (isMobileSheetOpen = false))}
-                variant="ghost"
-                size="icon-sm"
-                class="text-muted-foreground hover:text-foreground rounded-full"
-                aria-label="Settings"
-              >
-                <SettingIcon strokeWidth={1.5} class="size-4" />
-              </Button>
-            {/snippet}
-          </Tooltip.Trigger>
-          <Tooltip.Content side="bottom" portalProps={{}}>Settings</Tooltip.Content>
-        </Tooltip.Root>
-      </div>
-    </Sheet.Header>
-    <div class="px-2 pt-2 pb-1.5 shrink-0">
-      {@render searchField(() => (isMobileSheetOpen = false))}
+<Sheet.Root bind:open={sheetOpen}>
+  <Sheet.Content side="left" class="well w-72 p-3 gap-0 flex flex-col" portalProps={{}}>
+    <Sheet.Title class="sr-only">Library</Sheet.Title>
+    {#if onMacOS}
+      <div
+        data-tauri-drag-region="deep"
+        class="h-[var(--titlebar-strip,14px)] shrink-0 -mt-3"
+      ></div>
+    {/if}
+    <div class="pr-8 pb-2">
+      {@render searchField(() => (sheetOpen = false))}
     </div>
-    {@render binderPanel(() => (isMobileSheetOpen = false))}
+    {@render binderPanel(() => (sheetOpen = false))}
   </Sheet.Content>
 </Sheet.Root>
+
+<!-- Deleting a binder takes everything in it, so it asks first and says how
+     much — then sends the lot to the trash rather than off the disk. -->
+<Dialog.Root
+  open={binderToDelete !== null}
+  onOpenChange={(v) => {
+    if (!v) binderToDelete = null;
+  }}
+>
+  <Dialog.Content class="sm:max-w-[420px]" portalProps={{}}>
+    <Dialog.Header class="">
+      <Dialog.Title class="text-title font-semibold">Move binder to trash?</Dialog.Title>
+      <Dialog.Description class="text-sm text-muted-foreground pt-1">
+        <span class="font-medium text-foreground">"{binderToDelete}"</span>
+        {#if binderToDelete && binderTotal(binderToDelete) > 0}
+          holds {binderTotal(binderToDelete)} writing{binderTotal(binderToDelete) === 1 ? '' : 's'}.
+          They go to the trash together, and one undo brings them all back.
+        {:else}
+          is empty. Delete it?
+        {/if}
+      </Dialog.Description>
+    </Dialog.Header>
+    <Dialog.Footer class="mt-4 flex gap-2">
+      <Button variant="ghost" onclick={() => (binderToDelete = null)} class="flex-1">Cancel</Button>
+      <Button variant="destructive" onclick={confirmDeleteBinder} class="flex-1"
+        >Move to trash</Button
+      >
+    </Dialog.Footer>
+  </Dialog.Content>
+</Dialog.Root>

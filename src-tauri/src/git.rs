@@ -3,6 +3,7 @@ use git2::{Cred, PushOptions, RemoteCallbacks, Repository, Signature};
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::Mutex;
 
 /// Public GitHub OAuth App client id (device flow, no client secret needed).
 /// Register one at https://github.com/settings/developers with "Enable Device Flow" checked.
@@ -49,24 +50,50 @@ pub struct GitFileStatus {
     pub status: String,
 }
 
+/// What the keyring holds, as far as this run knows: `None` means "not read
+/// yet", `Some(None)` means "read, and there is no token".
+///
+/// Every `get_password` is a separate keychain item access, and macOS asks the
+/// user to allow each one, so a run that reads on each mount and each push
+/// stacks up prompts. The token is read once per run and kept here instead;
+/// it never touches disk, and quitting drops it.
+static TOKEN_CACHE: Mutex<Option<Option<String>>> = Mutex::new(None);
+
 fn token_entry() -> Result<Entry, GitError> {
     Ok(Entry::new(KEYRING_SERVICE, KEYRING_USER)?)
 }
 
+fn cache_token(value: Option<String>) {
+    if let Ok(mut cached) = TOKEN_CACHE.lock() {
+        *cached = Some(value);
+    }
+}
+
 pub fn save_token(token: &str) -> Result<(), GitError> {
     token_entry()?.set_password(token)?;
+    cache_token(Some(token.to_string()));
     Ok(())
 }
 
 pub fn load_token() -> Result<Option<String>, GitError> {
-    match token_entry()?.get_password() {
-        Ok(token) => Ok(Some(token)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(e.into()),
+    if let Ok(cached) = TOKEN_CACHE.lock() {
+        if let Some(token) = cached.as_ref() {
+            return Ok(token.clone());
+        }
     }
+
+    let token = match token_entry()?.get_password() {
+        Ok(token) => Some(token),
+        Err(keyring::Error::NoEntry) => None,
+        Err(e) => return Err(e.into()),
+    };
+
+    cache_token(token.clone());
+    Ok(token)
 }
 
 pub fn clear_token() -> Result<(), GitError> {
+    cache_token(None);
     match token_entry()?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(e.into()),
@@ -91,7 +118,10 @@ pub async fn start_device_flow() -> Result<DeviceCode, GitError> {
     Ok(DeviceCode {
         device_code: res["device_code"].as_str().unwrap_or_default().to_string(),
         user_code: res["user_code"].as_str().unwrap_or_default().to_string(),
-        verification_uri: res["verification_uri"].as_str().unwrap_or_default().to_string(),
+        verification_uri: res["verification_uri"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
         interval: res["interval"].as_u64().unwrap_or(5),
         expires_in: res["expires_in"].as_u64().unwrap_or(900),
     })
@@ -122,8 +152,12 @@ pub async fn poll_device_flow(device_code: &str) -> Result<DevicePollResult, Git
         Some("authorization_pending") => Ok(DevicePollResult::Pending),
         Some("slow_down") => Ok(DevicePollResult::SlowDown),
         Some("expired_token") => Ok(DevicePollResult::Expired),
-        Some(other) => Ok(DevicePollResult::Error { message: other.to_string() }),
-        None => Ok(DevicePollResult::Error { message: "Unknown device flow response".to_string() }),
+        Some(other) => Ok(DevicePollResult::Error {
+            message: other.to_string(),
+        }),
+        None => Ok(DevicePollResult::Error {
+            message: "Unknown device flow response".to_string(),
+        }),
     }
 }
 
@@ -157,9 +191,38 @@ pub async fn fetch_github_user(token: &str) -> Result<GitHubUser, GitError> {
 }
 
 pub fn ensure_repo(path: &Path) -> Result<Repository, GitError> {
-    match Repository::open(path) {
-        Ok(repo) => Ok(repo),
-        Err(_) => Ok(Repository::init(path)?),
+    let repo = match Repository::open(path) {
+        Ok(repo) => repo,
+        Err(_) => Repository::init(path)?,
+    };
+    ensure_gitignore(path);
+    Ok(repo)
+}
+
+/// Keeps deleted writings out of the repository.
+///
+/// `commit_and_push` adds everything under the content directory, so without
+/// this the trash would be committed and pushed — publishing drafts the writer
+/// had just thrown away. Written once; a line the writer removes stays removed.
+fn ensure_gitignore(path: &Path) {
+    let gitignore = path.join(".gitignore");
+    let entry = format!("{}/", crate::trash::TRASH_DIR);
+
+    let existing = std::fs::read_to_string(&gitignore).unwrap_or_default();
+    if existing.lines().any(|line| line.trim() == entry) {
+        return;
+    }
+
+    let mut next = existing;
+    if !next.is_empty() && !next.ends_with('\n') {
+        next.push('\n');
+    }
+    next.push_str("# Deleted writings, kept locally so they can be restored.\n");
+    next.push_str(&entry);
+    next.push('\n');
+
+    if let Err(e) = std::fs::write(&gitignore, next) {
+        eprintln!("Could not write {}: {e}", gitignore.display());
     }
 }
 
@@ -183,7 +246,10 @@ pub fn status(path: &Path) -> Result<Vec<GitFileStatus>, GitError> {
             } else {
                 "modified"
             };
-            Some(GitFileStatus { path, status: status.to_string() })
+            Some(GitFileStatus {
+                path,
+                status: status.to_string(),
+            })
         })
         .collect())
 }
@@ -222,12 +288,23 @@ pub fn pull(path: &Path, token: &str) -> Result<(), GitError> {
         remote.fetch(&[] as &[&str], Some(&mut fetch_opts), None)?;
     }
 
-    let branch = match repo.head().ok().and_then(|h| h.shorthand().ok().map(String::from)) {
-        Some(name) if repo.find_reference(&format!("refs/remotes/origin/{name}")).is_ok() => name,
+    let branch = match repo
+        .head()
+        .ok()
+        .and_then(|h| h.shorthand().ok().map(String::from))
+    {
+        Some(name)
+            if repo
+                .find_reference(&format!("refs/remotes/origin/{name}"))
+                .is_ok() =>
+        {
+            name
+        }
         _ => ["main", "master"]
             .into_iter()
             .find(|candidate| {
-                repo.find_reference(&format!("refs/remotes/origin/{candidate}")).is_ok()
+                repo.find_reference(&format!("refs/remotes/origin/{candidate}"))
+                    .is_ok()
             })
             .map(String::from)
             .ok_or(GitError::NoRemoteBranch)?,
@@ -256,9 +333,14 @@ pub fn pull(path: &Path, token: &str) -> Result<(), GitError> {
 
     if analysis.is_fast_forward() {
         let branch_ref_name = format!("refs/heads/{branch}");
-        let mut branch_ref = repo
-            .find_reference(&branch_ref_name)
-            .or_else(|_| repo.reference(&branch_ref_name, fetch_commit.id(), true, "fast-forward import"))?;
+        let mut branch_ref = repo.find_reference(&branch_ref_name).or_else(|_| {
+            repo.reference(
+                &branch_ref_name,
+                fetch_commit.id(),
+                true,
+                "fast-forward import",
+            )
+        })?;
         branch_ref.set_target(fetch_commit.id(), "fast-forward import")?;
         repo.set_head(&branch_ref_name)?;
         repo.checkout_head(Some(&mut checkout))?;
@@ -288,7 +370,14 @@ pub fn commit_and_push(
     let parent_commit = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
     let parents: Vec<&git2::Commit> = parent_commit.iter().collect();
 
-    repo.commit(Some("HEAD"), &signature, &signature, message, &tree, &parents)?;
+    repo.commit(
+        Some("HEAD"),
+        &signature,
+        &signature,
+        message,
+        &tree,
+        &parents,
+    )?;
 
     let mut remote = repo.find_remote("origin")?;
     let branch = repo.head()?.shorthand().unwrap_or("main").to_string();
