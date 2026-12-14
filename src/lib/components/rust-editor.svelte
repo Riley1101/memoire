@@ -40,6 +40,7 @@
   import { openHref } from '$lib/components/plugins/link-popover.svelte.js';
   import { DOC_REF_PREFIX } from '$lib/editor/doc-ref.js';
   import { isMod } from '$lib/keyboard.svelte.js';
+  import { openCodexEntry } from '$lib/runes/codex.svelte.js';
 
   /** @typedef {import('$lib/rust-editor.js').EditorStateView} EditorStateView */
   /** @typedef {import('$lib/rust-editor.js').EditorBlock} EditorBlock */
@@ -140,6 +141,48 @@
    * drawn over the one that is open now.
    */
   let generation = 0;
+
+  /**
+   * Whether the last selection came from the pointer. Focus mode's typewriter
+   * scrolling follows typing and the keyboard only, so the page never jumps
+   * under a click or a drag — the Milkdown editor's rule.
+   */
+  let pointerSelecting = false;
+
+  /** The nearest ancestor that scrolls vertically. */
+  function scrollParent() {
+    for (let node = root?.parentElement; node; node = node.parentElement) {
+      const { overflowY } = getComputedStyle(node);
+      if ((overflowY === 'auto' || overflowY === 'scroll') && node.scrollHeight > node.clientHeight) {
+        return node;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Scrolls so the caret sits in the vertical middle of the writing area:
+   * focus mode's typewriter scrolling.
+   * @param {ScrollBehavior} [behavior]
+   */
+  export function centerCaret(behavior = 'smooth') {
+    const scroller = scrollParent();
+    const selection = document.getSelection();
+    if (!scroller || !root || !selection?.rangeCount || !root.contains(selection.focusNode)) return;
+    const range = selection.getRangeAt(0).cloneRange();
+    range.collapse(false);
+    // An empty block's caret has no rect of its own; its element's does.
+    let rect = range.getBoundingClientRect();
+    if (!rect.height) {
+      const node = selection.focusNode;
+      const element = node instanceof Element ? node : node?.parentElement;
+      rect = element?.getBoundingClientRect() ?? rect;
+    }
+    const box = scroller.getBoundingClientRect();
+    const offset = rect.top - (box.top + box.height / 2);
+    if (Math.abs(offset) < 4) return;
+    scroller.scrollBy({ top: offset, behavior });
+  }
 
   /** The block the caret is in, for focus mode's dimming. */
   let currentBlock = $derived(doc?.selection.head.block ?? -1);
@@ -345,6 +388,12 @@
     };
   });
 
+  // Entering focus mode brings the caret to the middle right away; while
+  // typing, each edit keeps it there.
+  $effect(() => {
+    if (writingState.focusMode && doc) centerCaret('instant');
+  });
+
   $effect(() => {
     // `selectionchange` only fires on the document, never on an element, so the
     // listener cannot live on the surface in the template.
@@ -398,6 +447,7 @@
     // round trip: a selection that didn't change for the engine — a click
     // inside the same offsets — can still have moved on screen.
     onselection?.(selectionInfo());
+    if (writingState.focusMode && !pointerSelecting && !composing) centerCaret();
     // An edit is already on its way, and its reply carries the caret the engine
     // decided on — which beats the one the browser is showing now.
     if (composing || inFlight > 0 || !doc || !root) return;
@@ -458,7 +508,10 @@
       // The engine decides where the caret is, but only once nothing else is
       // still on its way: moving it under a keystroke that hasn't been answered
       // yet would put it behind the writer.
-      if (root && !composing && inFlight === 1) writeSelection(root, update.selection);
+      if (root && !composing && inFlight === 1) {
+        writeSelection(root, update.selection);
+        if (writingState.focusMode) centerCaret();
+      }
       // Writing the caret fires `selectionchange`; this is the engine's own
       // answer, so the sync has nothing left to tell it.
       sentSelection = selectionKey(update.selection);
@@ -670,6 +723,14 @@
    */
   function onClick(event) {
     const target = event.target;
+    // A codex mention opens its entry on the same ⌘-click a web link takes.
+    const mention = target instanceof Element ? target.closest('[data-codex-path]') : null;
+    const path = mention?.getAttribute('data-codex-path');
+    if (path && isMod(event)) {
+      event.preventDefault();
+      openCodexEntry(path);
+      return;
+    }
     const link = target instanceof Element ? target.closest('[data-href]') : null;
     const href = link?.getAttribute('data-href');
     if (!href) return;
@@ -782,9 +843,31 @@
     return !!element?.closest('li');
   }
 
+  /**
+   * ↓ at the very end of a code block that ends the document: there is no
+   * line below for the caret to move to, so a paragraph is added there — the
+   * Milkdown editor's way out of a final code block.
+   * @param {KeyboardEvent} event
+   */
+  function exitCodeBlock(event) {
+    if (!root || !doc || event.shiftKey || event.altKey || isMod(event)) return false;
+    const selection = readSelection(root);
+    if (!selection) return false;
+    const { anchor, head } = selection;
+    if (anchor.block !== head.block || anchor.offset !== head.offset) return false;
+    const last = doc.blocks[doc.blocks.length - 1];
+    if (last?.kind !== 'codeBlock' || last.id !== head.block) return false;
+    if (head.offset < (last.text ?? '').length) return false;
+    event.preventDefault();
+    send([{ command: 'setSelection', anchor: head, head }, { command: 'insertParagraph' }]);
+    return true;
+  }
+
   /** @param {KeyboardEvent} event */
   function onKeydown(event) {
     if (composing) return;
+    pointerSelecting = false;
+    if (event.key === 'ArrowDown' && exitCodeBlock(event)) return;
 
     // ⇥ and ⇧⇥ carry no modifier, so they come before the test for one. Only
     // a list answers them: anywhere else the key keeps its usual job of moving
@@ -1035,6 +1118,7 @@
   oncompositionstart={onCompositionStart}
   oncompositionend={onCompositionEnd}
   onkeydown={onKeydown}
+  onpointerdown={() => (pointerSelecting = true)}
   oncopy={(event) => onCopy(event, false)}
   oncut={(event) => onCopy(event, true)}
   onclick={onClick}
@@ -1045,6 +1129,29 @@
 <style>
   .rust-editor {
     outline: none;
+    position: relative;
+    min-height: 280px;
+    text-wrap: wrap;
+    padding-top: var(--writer-editor-pt, 0.5rem);
+    padding-bottom: var(--writer-editor-pb, 50vh);
+  }
+
+  /* The same two page-level settings the Milkdown editor honours, set by the
+     host on an ancestor. */
+  :global(.manuscript-paragraphs) .rust-editor > :global(p) {
+    margin-block: 0;
+    text-indent: 1.6em;
+  }
+  :global(.manuscript-paragraphs) .rust-editor > :global(p:first-child),
+  :global(.manuscript-paragraphs) .rust-editor > :global(:is(h1, h2, h3, h4, h5, h6) + p) {
+    text-indent: 0;
+  }
+
+  /* A book-length document: offscreen blocks are skipped until they scroll
+     near the viewport, as in the Milkdown editor. */
+  :global(.large-doc) .rust-editor > :global(*) {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 6em;
   }
 
   /* The engine owns the text, so the DOM has to show it verbatim: a run of

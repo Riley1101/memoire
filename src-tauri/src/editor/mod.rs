@@ -193,13 +193,25 @@ pub async fn editor_markdown(name: String, state: State<'_, AppState>) -> Result
 }
 
 #[tauri::command]
-pub async fn editor_save(name: String, state: State<'_, AppState>) -> Result<File, String> {
+pub async fn editor_save(
+    name: String,
+    frontmatter: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<File, String> {
     let markdown = {
         let sessions = state.editors.0.lock().await;
         let editor = sessions
             .get(&name)
             .ok_or_else(|| format!("'{name}' is not open"))?;
-        markdown::to_markdown(editor.document())
+        // The host owns the front matter: the scene panel and margin notes
+        // change it while the writing is open, and the engine only holds the
+        // copy it parsed on open. Given, it replaces that copy verbatim.
+        match frontmatter {
+            Some(frontmatter) => {
+                frontmatter + &markdown::blocks_to_markdown(editor.document().blocks(), 0)
+            }
+            None => markdown::to_markdown(editor.document()),
+        }
     };
     // The same path `update_file` takes, so the version history, the file
     // watcher and the indexer see a save from here exactly as before.

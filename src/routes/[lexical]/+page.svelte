@@ -503,9 +503,8 @@
   }
 
   /* The Rust surface dims its own blocks (it knows which one the caret is in);
-     it needs the same room above and below to centre the line being written. */
+     it needs the same room above the first line. */
   .focus-mode :global(.rust-editor) {
-    padding-top: 40vh;
-    padding-bottom: 50vh;
+    --writer-editor-pt: 40vh;
   }
 </style>

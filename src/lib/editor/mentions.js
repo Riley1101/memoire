@@ -116,6 +116,7 @@ export function mentionDecorations(blocks, entities) {
         attrs: {
           'data-codex-kind': entity.kind,
           'data-codex-name': entity.name,
+          'data-codex-path': entity.path,
           title: entity.summary ? `${entity.name}: ${entity.summary}` : entity.name,
         },
       });

@@ -204,10 +204,13 @@ export function getMarkdown(name) {
  * Writes the document, through the same path the existing save uses: one file
  * write, one version in the undo tree, one file-watcher event for the indexer.
  * @param {string} name
+ * @param {string} [frontmatter] - The front matter to write, exactly ('' for
+ *   none). The host owns it, since the scene panel and margin notes change it
+ *   while the writing is open. Left out, the copy parsed on open is written.
  * @returns {Promise<{ name: string, path: string, last_modified: number, folder: string | null }>}
  */
-export function save(name) {
-  return invoke('editor_save', { name });
+export function save(name, frontmatter) {
+  return invoke('editor_save', { name, frontmatter: frontmatter ?? null });
 }
 
 /**

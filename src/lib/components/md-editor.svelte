@@ -9,10 +9,16 @@
   import EditorAiBox from './editor-ai-box.svelte';
   import EditorSlashMenu from './editor-slash-menu.svelte';
   import EditorDocRefMenu from './editor-doc-ref-menu.svelte';
-  import { findAll, findDecorations, firstFrom, replaceCommands } from '$lib/editor/find.js';
+  import {
+    buildFindRegex,
+    findAll,
+    findDecorations,
+    firstFrom,
+    replaceCommands,
+  } from '$lib/editor/find.js';
   import { flattenBlocks } from '$lib/editor/decorations.js';
   import { mentionDecorations } from '$lib/editor/mentions.js';
-  import { save as rustSave } from '$lib/rust-editor.js';
+  import { save as rustSave, getMarkdown as getRustMarkdown } from '$lib/rust-editor.js';
   import { invalidateAll, goto, beforeNavigate } from '$app/navigation';
   import { page } from '$app/state';
   import { editorViewCtx } from '@milkdown/kit/core';
@@ -449,6 +455,36 @@
       .join('\n\n');
   }
 
+  /**
+   * Past this many characters the page lets the browser skip offscreen
+   * blocks, and the count and autosave wait longer — the Milkdown editor's
+   * threshold.
+   */
+  const RUST_LARGE_DOC = 100_000;
+  let rustLargeDoc = $state(false);
+
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let rustCountTimer = null;
+
+  /**
+   * Word and character counts walk the whole document, so they are batched
+   * while typing, as the Milkdown editor batches its scan.
+   */
+  function scheduleRustCount() {
+    if (rustCountTimer) return;
+    rustCountTimer = setTimeout(flushRustCount, rustLargeDoc ? 1000 : 250);
+  }
+
+  function flushRustCount() {
+    if (rustCountTimer) clearTimeout(rustCountTimer);
+    rustCountTimer = null;
+    const state = rustSurface?.snapshot();
+    if (!state) return;
+    const text = plainTextOf(state.blocks);
+    rustLargeDoc = text.length > RUST_LARGE_DOC;
+    writingState.updateDocument(text);
+  }
+
   /** @param {import('$lib/rust-editor.js').EditorStateView} state */
   function onRustState(state) {
     // Mentions are drawn from the blocks, so the first draw needs this too.
@@ -463,7 +499,11 @@
       }))
     );
     writingState.resetBaseline();
-    writingState.updateDocument(plainTextOf(state.blocks));
+    const text = plainTextOf(state.blocks);
+    rustLargeDoc = text.length > RUST_LARGE_DOC;
+    writingState.updateDocument(text);
+    // A project search that opened this writing lands on its match.
+    if (editorState.pendingReveal) revealRustPending();
   }
 
   /** @param {import('$lib/rust-editor.js').EditorUpdate} update */
@@ -481,32 +521,90 @@
         }))
       );
     }
+    if (update.blocks.length > 0) scheduleRustCount();
   }
 
-  /** Writes through `editor_save`, which takes the same path `update_file` does. */
+  /**
+   * Selects `editorState.pendingReveal` — a project search match — in the open
+   * writing, the same occurrence the Milkdown editor would pick.
+   */
+  function revealRustPending() {
+    const pending = editorState.pendingReveal;
+    editorState.pendingReveal = null;
+    if (!pending?.query) return;
+    let regex;
+    try {
+      regex = buildFindRegex(pending.query, pending.options);
+    } catch {
+      return; // Rust-only regex syntax; opening the writing is still useful.
+    }
+    const matches = findAll(rustSurface?.snapshot()?.blocks ?? [], regex);
+    const found = matches[Math.min(pending.occurrence, matches.length - 1)];
+    if (found) rustSurface?.selectRange(found.block, found.start, found.end);
+  }
+
+  /** Background save retries after a failure: 2s, 5s, 15s, then every 30s. */
+  const RUST_RETRY_DELAYS = [2000, 5000, 15000, 30000];
+  let rustRetryAttempt = 0;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let rustRetryTimer = null;
+
+  /**
+   * Writes through `editor_save`, which takes the same path `update_file` does.
+   * The front matter is the host's — the scene panel and margin notes change
+   * it — so it goes with the save, as it does on the Milkdown path.
+   */
   async function flushRustSave() {
     if (rustTimer) {
       clearTimeout(rustTimer);
       rustTimer = null;
     }
+    if (rustRetryTimer) clearTimeout(rustRetryTimer);
+    rustRetryTimer = null;
+    const name = currentName;
     editorState.setSaveStatus({ status: 'saving' });
     try {
-      await rustSave(currentName);
-      await fileManager.getRecents();
-      editorState.setSaveStatus({ lastSaved: new Date(), status: 'saved' });
-      const state = rustSurface?.snapshot();
-      if (state) writingState.updateDocument(plainTextOf(state.blocks));
+      await rustSave(name, fileContent(''));
     } catch (e) {
       editorState.setSaveStatus({ status: 'error' });
-      toast.error('Save failed', e);
+      // The same promise the Milkdown path makes: the text is still here, and
+      // the save keeps retrying in the background, backing off.
+      toast.errorWithRetry(`Couldn’t save “${stripMd(baseOf(name)) || UNTITLED}”`, {
+        id: SAVE_FAILED_TOAST,
+        description: 'Your text is still here. Memoire will keep trying.',
+        onRetry: () => editorState.flushSave?.(),
+        err: e,
+      });
+      const delay = RUST_RETRY_DELAYS[Math.min(rustRetryAttempt, RUST_RETRY_DELAYS.length - 1)];
+      rustRetryAttempt += 1;
+      rustRetryTimer = setTimeout(() => {
+        rustRetryTimer = null;
+        flushRustSave();
+      }, delay);
+      return;
+    }
+    rustRetryAttempt = 0;
+    editorState.setSaveStatus({ lastSaved: new Date(), status: 'saved' });
+    toast.dismiss(SAVE_FAILED_TOAST);
+    flushRustCount();
+    try {
+      // Only an auto-titled writing needs its Markdown back, for the title.
+      if (autoTitle && !isRenaming) scheduleAutoRename(await getRustMarkdown(name));
+      await fileManager.getRecents();
+      // Only the history sidebar needs the route's versions re-read.
+      if (appState.ui.isHistoryOpen) await invalidateAll();
+    } catch (e) {
+      console.error('After-save refresh failed:', e);
     }
   }
 
   /** Autosave, on the same debounce the Milkdown editor uses. */
   function scheduleRustSave() {
-    editorState.setSaveStatus({ status: 'unsaved' });
+    if (editorState.saveStatus.status !== 'unsaved') {
+      editorState.setSaveStatus({ status: 'unsaved' });
+    }
     if (rustTimer) clearTimeout(rustTimer);
-    rustTimer = setTimeout(flushRustSave, 2000);
+    rustTimer = setTimeout(flushRustSave, rustLargeDoc ? 5000 : 2000);
   }
 
   // ⌘S, the command bar and the outline all go through whichever surface is
@@ -526,6 +624,7 @@
       return plainTextOf(blocks);
     };
     editorState.focusEditor = () => rustSurface?.focus();
+    editorState.revealPending = revealRustPending;
     editorState.find = {
       search: (regex, useGroups) => {
         rustSearch = regex ? { regex, useGroups } : null;
@@ -576,7 +675,12 @@
       editorState.selectedText = null;
       editorState.focusEditor = null;
       editorState.find = null;
+      editorState.revealPending = null;
       rustSearch = null;
+      if (rustCountTimer) clearTimeout(rustCountTimer);
+      rustCountTimer = null;
+      if (rustRetryTimer) clearTimeout(rustRetryTimer);
+      rustRetryTimer = null;
     };
   });
 
@@ -645,19 +749,29 @@
     {#key `${docKey}:${appState.ui.editorVersion}`}
       {#if useRust}
         <!-- The engine owns the document here: no Milkdown, no second model. -->
+        <main
+          class="markdown w-full"
+          class:manuscript-paragraphs={writingState.paragraphStyle === 'indented'}
+          class:large-doc={rustLargeDoc}
+          style="font-size: {appState.ui.fontSize}px;"
+        >
         <RustEditor
           bind:this={rustSurface}
           name={currentName}
           spellcheck={writingState.spellcheck}
-          class="markdown w-full"
+          class="w-full"
           onstate={onRustState}
           onupdate={onRustUpdate}
           onedit={scheduleRustSave}
           decorations={rustDecorations}
-          onselection={(info) => (rustSelection = info)}
+          onselection={(info) => {
+            rustSelection = info;
+            writingState.updateSelection(info && !info.collapsed ? info.text : '');
+          }}
           onlink={askForLink}
           onerror={(message) => toast.error('Editor error', message)}
         />
+        </main>
         <EditorAiBox info={rustSelection} surface={rustSurface} />
         <EditorSlashMenu info={rustSelection} surface={rustSurface} onlink={askForLink} />
         <EditorDocRefMenu info={rustSelection} surface={rustSurface} />
