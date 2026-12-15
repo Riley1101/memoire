@@ -160,6 +160,15 @@
     const here = page.params.lexical ?? '';
     const stillHere = docKey === startKey && (here === fileName || here === currentName);
     if (!stillHere) return;
+    // The engine's session is keyed by path: move it with the file, so the
+    // open document carries on instead of being reopened from disk.
+    if (useRust && rustSurface) {
+      try {
+        await rustSurface.rename(newName);
+      } catch (e) {
+        console.error('Could not move the editor session:', e);
+      }
+    }
     currentName = newName;
     displayTitle = stripMd(baseOf(newName));
 
@@ -344,12 +353,23 @@
     autoTitle = false;
   }
 
+  /** The Rust engine as the editing surface, instead of Milkdown. */
+  let useRust = $derived(writingState.rustEditor);
+
   /**
-   * The Rust engine as the editing surface, instead of Milkdown. A draft has no
-   * file yet and the engine has nothing to open, so drafts stay on Milkdown
-   * until their first save has given them a name.
+   * A draft has no file to open, so the engine opens it from its text instead.
+   * Fixed when the writing is opened: the first save creates the file and moves
+   * the session to it (`followUrl`), and a change here would reopen it.
+   * @type {string | undefined}
    */
-  let useRust = $derived(writingState.rustEditor && !draft);
+  let rustText = $state(untrack(() => (isDraft ? parsed.body : undefined)));
+  $effect(() => {
+    void docKey;
+    void appState.ui.editorVersion;
+    untrack(() => {
+      rustText = isDraft ? parsed.body : undefined;
+    });
+  });
 
   /** @type {RustEditor | null} */
   let rustSurface = $state(null);
@@ -594,7 +614,21 @@
     const name = currentName;
     editorState.setSaveStatus({ status: 'saving' });
     try {
-      await rustSave(name, fileContent(''));
+      if (materializing) await materializing;
+      if (draft) {
+        // A draft becomes a file on its first save with any words in it.
+        const markdown = await getRustMarkdown(name);
+        if (!markdown.trim()) {
+          editorState.setSaveStatus({ status: 'idle' });
+          return;
+        }
+        await materialize(markdown);
+        rustRetryAttempt = 0;
+        editorState.setSaveStatus({ lastSaved: new Date(), status: 'saved' });
+        toast.dismiss(SAVE_FAILED_TOAST);
+        return;
+      }
+      await rustSave(currentName, fileContent(''));
     } catch (e) {
       editorState.setSaveStatus({ status: 'error' });
       // The same promise the Milkdown path makes: the text is still here, and
@@ -794,6 +828,8 @@
         <RustEditor
           bind:this={rustSurface}
           name={currentName}
+          text={rustText}
+          autofocus={draft}
           spellcheck={writingState.spellcheck}
           class="w-full"
           onstate={onRustState}

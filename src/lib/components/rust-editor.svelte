@@ -12,7 +12,7 @@
    * Everything else — what a word is, what bold means, what undo undoes — is
    * the engine's.
    */
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import {
     openDocument,
     openText,
@@ -20,6 +20,7 @@
     patchState,
     patchBlocks,
     getClipboard,
+    rename as renameSession,
     close as closeDocument,
   } from '$lib/rust-editor.js';
   import {
@@ -376,6 +377,25 @@
     root?.focus();
   }
 
+  /**
+   * The name this surface's session was just moved to, so the change of the
+   * `name` prop that follows carries on with the open document instead of
+   * reopening it.
+   * @type {string | null}
+   */
+  let renamedTo = null;
+
+  /**
+   * Moves the open document to a new name — its file was created or renamed.
+   * Call before the `name` prop changes to match.
+   * @param {string} to
+   */
+  export async function rename(to) {
+    if (to === name) return;
+    await renameSession(name, to);
+    renamedTo = to;
+  }
+
   /** (Re)opens the document, discarding whatever the engine had for this name. */
   export async function reload() {
     const mine = (generation += 1);
@@ -408,7 +428,15 @@
     // would drop a session just opened while leaving this one behind.
     const opened = name;
     void text;
-    reload();
+    if (opened === renamedTo) {
+      // Our own rename: the session is already under this name.
+      renamedTo = null;
+      untrack(() => {
+        if (doc) doc.name = opened;
+      });
+    } else {
+      reload();
+    }
     return () => {
       closeDocument(opened).catch(() => {});
     };

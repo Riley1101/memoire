@@ -214,6 +214,17 @@ export function save(name, frontmatter) {
 }
 
 /**
+ * Moves a session to a new name, when its writing's file is created or
+ * renamed, so the open document carries on rather than being reopened.
+ * @param {string} from
+ * @param {string} to
+ * @returns {Promise<void>}
+ */
+export function rename(from, to) {
+  return invoke('editor_rename', { from, to });
+}
+
+/**
  * Forgets the session. Unsaved changes are lost, so save first.
  * @param {string} name
  * @returns {Promise<void>}

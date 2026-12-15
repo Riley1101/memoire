@@ -15,6 +15,7 @@
 //! editor_copy      what the selection holds, for a copy or a cut
 //! editor_markdown  what would be written to disk
 //! editor_save      write it, through the same path the old save used
+//! editor_rename    move a session to a new name, when its file is renamed
 //! editor_close     forget the session
 //! ```
 //!
@@ -216,6 +217,23 @@ pub async fn editor_save(
     // The same path `update_file` takes, so the version history, the file
     // watcher and the indexer see a save from here exactly as before.
     crate::commands::save_writing(&state, &name, &markdown).await
+}
+
+/// Moves a session to a new name: the writing's file was created (a draft's
+/// first save) or renamed. Moving it rather than reopening from disk keeps the
+/// writer's undo history and anything typed while the file was being moved.
+#[tauri::command]
+pub async fn editor_rename(
+    from: String,
+    to: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let mut sessions = state.editors.0.lock().await;
+    let editor = sessions
+        .remove(&from)
+        .ok_or_else(|| format!("'{from}' is not open"))?;
+    sessions.insert(to, editor);
+    Ok(())
 }
 
 #[tauri::command]

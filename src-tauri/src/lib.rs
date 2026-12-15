@@ -435,6 +435,7 @@ pub async fn run() {
             editor::editor_copy,
             editor::editor_markdown,
             editor::editor_save,
+            editor::editor_rename,
             editor::editor_close,
         ])
         .run(tauri::generate_context!())
