@@ -3,6 +3,11 @@
  */
 
 /**
+ * How many matches a search found, and which one the writer is on.
+ * @typedef {{ total: number, current: number }} Counts
+ */
+
+/**
  * @typedef {Object} RecordPointer
  * @property {string} tb - The table name (e.g., 'chunk', 'documents').
  * @property {string} id - The record identifier wrapper.
@@ -101,6 +106,57 @@ class EditorState {
     this.meta = { ...this.meta, ...patch };
     if (this.flushSave) await this.flushSave();
   }
+
+  /**
+   * Registered by the mounted editor: puts the caret in the heading whose entry
+   * the writer clicked in the outline, and scrolls to it. `pos` means whatever
+   * that editor put in `headings` — a document position for Milkdown, a block id
+   * for the Rust engine — so the outline doesn't have to know which is mounted.
+   * @type {((heading: { pos: number }) => void) | null}
+   */
+  revealHeading = $state(null);
+
+  /**
+   * Registered by the mounted editor: whether a heading's element is above
+   * `threshold` pixels, for highlighting the one in view. Null when the mounted
+   * editor can't answer.
+   * @type {((heading: { pos: number }, threshold: number) => boolean | null) | null}
+   */
+  headingAbove = $state(null);
+
+  /**
+   * Registered by the mounted editor: the text the writer has selected, or the
+   * whole document when nothing is. What the AI edit actions act on, so they
+   * don't have to know which surface is mounted or how to read a selection
+   * out of it.
+   * @type {(() => string | Promise<string>) | null}
+   */
+  selectedText = $state(null);
+
+  /**
+   * Registered by the mounted editor: puts focus back in the document, after a
+   * command bar or a dialog has taken it.
+   * @type {(() => void) | null}
+   */
+  focusEditor = $state(null);
+
+  /**
+   * Registered by the mounted editor: find and replace in the open writing.
+   *
+   * The find bar is the input and nothing else; the highlighting and the
+   * replacing belong to whichever surface is mounted, because only it knows how
+   * to draw a highlight or make an edit. Every method answers with the match
+   * count and which one is current, so the bar's counter follows without having
+   * to subscribe to anything.
+   * @type {{
+   *   search: (regex: RegExp | null, useGroups: boolean) => Counts | Promise<Counts>,
+   *   step: (direction: 1 | -1) => Counts | Promise<Counts>,
+   *   replaceCurrent: (replacement: string) => Counts | Promise<Counts>,
+   *   replaceAll: (replacement: string) => number | Promise<number>,
+   *   selectedQuery: () => string,
+   * } | null}
+   */
+  find = $state(null);
 
   /**
    * A search match to select once the target writing's editor is ready.

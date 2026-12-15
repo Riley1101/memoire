@@ -626,7 +626,7 @@ body,
   color: var(--paper-meta);
 }
 .style-paper .writing-area .writing-area__ornament,
-.style-paper .markdown .ProseMirror::after {
+.style-paper .markdown :is(.ProseMirror, .rust-editor)::after {
   display: block;
   text-align: center;
   font-size: 1.25rem;
@@ -638,7 +638,7 @@ body,
   margin-top: 2.25rem;
   margin-bottom: 1.5rem;
 }
-.style-paper .markdown .ProseMirror::after {
+.style-paper .markdown :is(.ProseMirror, .rust-editor)::after {
   content: '\2767';
   margin-top: 2.5rem;
 }
@@ -681,7 +681,8 @@ body,
   border-radius: 3px;
   background: color-mix(in oklab, var(--paper-rule) 45%, transparent);
 }
-.style-paper .markdown .ProseMirror p.is-empty:first-child::before {
+.style-paper .markdown .ProseMirror p.is-empty:first-child::before,
+.style-paper .markdown .rust-editor > p:first-child:last-child:empty::before {
   font-style: italic;
 }
 .style-paper .page-container {
@@ -695,7 +696,7 @@ body,
    Elsewhere it falls back to the floated cap, shown only while not editing,
    since a float inside contenteditable throws the caret around. Never on an
    empty paragraph, where it would grab the placeholder's first letter. */
-.style-paper .markdown .ProseMirror:not(:focus) > p:first-of-type:not(.is-empty)::first-letter {
+.style-paper .markdown :is(.ProseMirror, .rust-editor):not(:focus) > p:first-of-type:not(.is-empty, :empty)::first-letter {
   font-family: var(--font-writer-heading);
   font-weight: 600;
   color: var(--paper-ornament);
@@ -706,7 +707,7 @@ body,
   padding-top: 0.05em;
 }
 @supports (initial-letter: 2) or (-webkit-initial-letter: 2) {
-  .style-paper .markdown .ProseMirror > p:first-of-type:not(.is-empty)::first-letter {
+  .style-paper .markdown :is(.ProseMirror, .rust-editor) > p:first-of-type:not(.is-empty, :empty)::first-letter {
     font-family: var(--font-writer-heading);
     font-weight: 600;
     color: var(--paper-ornament);

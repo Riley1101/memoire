@@ -363,6 +363,20 @@
                   'Highlight codex names'
                 )}
               </div>
+              <!-- Experimental: the Rust document engine as the editing surface.
+                   Both editors read and write the same files and the same
+                   version history (see docs/editor-core.md). -->
+              <div class="inset-row">
+                {@render label(
+                  'Rust editor (experimental)',
+                  'Type into the Rust document engine instead of the current editor. Same files, same version history, the same features.'
+                )}
+                {@render toggle(
+                  writingState.rustEditor,
+                  () => writingState.setRustEditor(!writingState.rustEditor),
+                  'Rust editor'
+                )}
+              </div>
             </div>
 
             <h2 class="group-head">Focus and goals</h2>

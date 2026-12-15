@@ -1,7 +1,6 @@
 import { goto, invalidateAll } from '$app/navigation';
 import { resolve } from '$app/paths';
 import { invoke } from '@tauri-apps/api/core';
-import { editorViewCtx } from '@milkdown/kit/core';
 import AiSparkleIcon from '@lucide/svelte/icons/sparkles';
 import BrainIcon from '@lucide/svelte/icons/brain';
 import SaveIcon from '@lucide/svelte/icons/save';
@@ -276,8 +275,12 @@ async function saveNow() {
   if (editorState.flushSave) await editorState.flushSave();
 }
 
+/**
+ * Whichever surface is mounted registers this; reaching for the Milkdown
+ * instance would leave focus in the command bar on the engine path.
+ */
 function focusEditor() {
-  editorState.editor?.action((ctx) => ctx.get(editorViewCtx).focus());
+  editorState.focusEditor?.();
 }
 
 /**

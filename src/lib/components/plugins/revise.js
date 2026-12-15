@@ -3,7 +3,7 @@ import { Plugin, PluginKey, TextSelection } from '@milkdown/kit/prose/state';
 import { Decoration, DecorationSet } from '@milkdown/kit/prose/view';
 import { parserCtx } from '@milkdown/kit/core';
 import { invoke } from '@tauri-apps/api/core';
-import { diffWordsWithSpace } from 'diff';
+import { diffText } from '$lib/editor/revise.js';
 import { editorState } from '$lib/runes/editor.svelte.js';
 import { reviseState } from '$lib/runes/revise.svelte.js';
 import { parseWriting } from '$lib/front-matter.js';
@@ -55,65 +55,16 @@ const OFF = { on: false, base: '', changes: [], active: null, fresh: true, set: 
  */
 function compare(doc, base) {
   const { text, boundaryAt } = indexText(doc);
-
-  /** @type {{ oldStart: number, oldEnd: number, newStart: number, newEnd: number }[]} */
-  const runs = [];
-  let oldAt = 0;
-  let newAt = 0;
-  /** @type {typeof runs[number] | null} */
-  let open = null;
-  for (const part of diffWordsWithSpace(base, text)) {
-    const length = part.value.length;
-    if (!part.added && !part.removed) {
-      if (open) runs.push(open);
-      open = null;
-      oldAt += length;
-      newAt += length;
-      continue;
-    }
-    if (!open) {
-      const prev = runs[runs.length - 1];
-      // Words changed on both sides of a single space read as one change:
-      // reopen the change before when only a space or two sits between.
-      if (prev && /^[ \t]{1,2}$/.test(base.slice(prev.oldEnd, oldAt))) {
-        open = /** @type {typeof runs[number]} */ (runs.pop());
-      } else {
-        open = { oldStart: oldAt, oldEnd: oldAt, newStart: newAt, newEnd: newAt };
-      }
-    }
-    if (part.removed) {
-      oldAt += length;
-      open.oldEnd = oldAt;
-    } else {
-      newAt += length;
-      open.newEnd = newAt;
-    }
-  }
-  if (open) runs.push(open);
-
-  /** @type {Change[]} */
-  const changes = [];
-  for (const run of runs) {
-    const removed = base.slice(run.oldStart, run.oldEnd);
-    const added = text.slice(run.newStart, run.newEnd);
-    // A paragraph split or joined, or spacing alone, isn't a change in wording.
-    if (!removed.trim() && !added.trim()) continue;
-    let s = run.newStart;
-    let e = run.newEnd;
-    while (s < e && text[s] === '\n') s++;
-    while (e > s && text[e - 1] === '\n') e--;
-    changes.push({
-      id: `${run.oldStart}:${run.newStart}`,
-      from: boundaryAt(run.newStart),
-      to: boundaryAt(run.newEnd),
-      addFrom: boundaryAt(s),
-      addTo: boundaryAt(e),
-      oldStart: run.oldStart,
-      oldEnd: run.oldEnd,
-      removed,
-    });
-  }
-  return changes;
+  return diffText(base, text).map((change) => ({
+    id: change.id,
+    from: boundaryAt(change.newStart),
+    to: boundaryAt(change.newEnd),
+    addFrom: boundaryAt(change.addStart),
+    addTo: boundaryAt(change.addEnd),
+    oldStart: change.oldStart,
+    oldEnd: change.oldEnd,
+    removed: change.removed,
+  }));
 }
 
 /** @param {string} label @param {() => void} run */
@@ -254,6 +205,7 @@ export const revisePlugin = $prose(() => {
       decorations: (state) => stateOf(state).set,
     },
     view() {
+      reviseState.surface = milkdownRevise;
       /** @type {ReturnType<typeof setTimeout> | undefined} */
       let timer;
       return {
@@ -277,6 +229,7 @@ export const revisePlugin = $prose(() => {
         },
         destroy() {
           clearTimeout(timer);
+          if (reviseState.surface === milkdownRevise) reviseState.surface = null;
           reviseState.reset();
         },
       };
@@ -285,7 +238,34 @@ export const revisePlugin = $prose(() => {
 });
 
 /**
- * Starts comparing the page with one saved version.
+ * Milkdown's side of Revise: the version's body parsed the way the page is,
+ * then compared.
+ * @param {string} body
+ * @param {string} label
+ * @returns {Promise<number | null>}
+ */
+async function startMilkdown(body, label) {
+  const view = openView();
+  if (!view) return null;
+  /** @type {string | null} */
+  let base = null;
+  try {
+    editorState.editor?.action((ctx) => {
+      base = indexText(ctx.get(parserCtx)(body)).text;
+    });
+  } catch (e) {
+    console.error('Could not read version for comparing:', e);
+  }
+  if (base === null) return null;
+  reviseState.label = label;
+  const changes = compare(view.state.doc, base);
+  view.dispatch(view.state.tr.setMeta(key, { start: { base, changes } }).setMeta('addToHistory', false));
+  return changes.length;
+}
+
+/**
+ * Starts comparing the page with one saved version, in whichever editor is
+ * open.
  * @param {string} fileName
  * @param {number} nodeId - The version, as numbered in the history.
  * @param {string} label - What it is, in words, for the bar ("the start of today").
@@ -299,28 +279,16 @@ export async function compareWithVersion(fileName, nodeId, label) {
     toast.error('Could not read that version', e);
     return;
   }
-  const view = openView();
-  if (raw === null || raw === undefined || !view) {
+  const surface = reviseState.surface;
+  const count =
+    raw === null || raw === undefined || !surface
+      ? null
+      : await surface.start(parseWriting(raw).body, label);
+  if (count === null) {
     toast.error('Could not read that version');
     return;
   }
-  /** @type {string | null} */
-  let base = null;
-  try {
-    editorState.editor?.action((ctx) => {
-      base = indexText(ctx.get(parserCtx)(parseWriting(raw).body)).text;
-    });
-  } catch (e) {
-    console.error('Could not read version for comparing:', e);
-  }
-  if (base === null) {
-    toast.error('Could not read that version');
-    return;
-  }
-  reviseState.label = label;
-  const changes = compare(view.state.doc, base);
-  view.dispatch(view.state.tr.setMeta(key, { start: { base, changes } }).setMeta('addToHistory', false));
-  if (changes.length === 0) toast.info(`No changes since ${label}`);
+  if (count === 0) toast.info(`No changes since ${label}`);
 }
 
 /**
@@ -360,11 +328,15 @@ export async function compareWithStartOfToday(fileName) {
 
 /** Stops comparing. */
 export function stopRevise() {
+  reviseState.surface?.stop();
+  reviseState.reset();
+}
+
+function stopMilkdown() {
   const view = openView();
   if (view && stateOf(view.state).on) {
     view.dispatch(view.state.tr.setMeta(key, { stop: true }).setMeta('addToHistory', false));
   }
-  reviseState.reset();
 }
 
 /**
@@ -422,6 +394,11 @@ export function putBack(id) {
  * @param {1 | -1} direction
  */
 export function goToChange(direction) {
+  reviseState.surface?.step(direction);
+}
+
+/** @param {1 | -1} direction */
+function stepMilkdown(direction) {
   const view = openView();
   if (!view) return;
   const { changes, active } = stateOf(view.state);
@@ -436,3 +413,6 @@ export function goToChange(direction) {
   view.dispatch(tr.scrollIntoView());
   view.focus();
 }
+
+/** @type {import('$lib/runes/revise.svelte.js').ReviseSurface} */
+const milkdownRevise = { start: startMilkdown, stop: stopMilkdown, step: stepMilkdown };

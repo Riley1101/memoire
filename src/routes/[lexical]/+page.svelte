@@ -18,6 +18,8 @@
   import PanelRightIcon from '@lucide/svelte/icons/panel-right';
   import HistoryIcon from '@lucide/svelte/icons/history';
   import ShareIcon from '@lucide/svelte/icons/share';
+  import FlaskConicalIcon from '@lucide/svelte/icons/flask-conical';
+  import { spikeTarget } from '$lib/editor/spike-target.svelte.js';
   import BinderSidebar from '$lib/components/binder-sidebar.svelte';
   import EditorAssistant from '$lib/components/editor-assistant.svelte';
   import PanelResizer from '$lib/components/panel-resizer.svelte';
@@ -380,6 +382,18 @@
         })}
       </div>
       <div class="capsule glass">
+        <!-- Temporary: opens this writing in the Rust engine's spike surface, to
+             measure it against a real document. The spike never saves. Goes
+             away with the spike (see docs/editor-core.md). -->
+        {@render iconButton({
+          label: 'Open in the Rust engine spike',
+          tip: 'Rust engine spike (never saves)',
+          onclick: () => {
+            spikeTarget.name = fileName;
+            goto(resolve('/spike-editor'));
+          },
+          icon: FlaskConicalIcon,
+        })}
         {@render iconButton({
           label: 'Export',
           tip: 'Export…',
@@ -486,5 +500,11 @@
 
   .focus-mode :global(.ProseMirror > :not(.is-current-block)) {
     opacity: 0.3;
+  }
+
+  /* The Rust surface dims its own blocks (it knows which one the caret is in);
+     it needs the same room above the first line. */
+  .focus-mode :global(.rust-editor) {
+    --writer-editor-pt: 40vh;
   }
 </style>

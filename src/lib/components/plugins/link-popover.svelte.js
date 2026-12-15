@@ -10,6 +10,7 @@ import { baseOf } from '$lib/runes/fs.svelte.js';
 import { isMod } from '$lib/keyboard.svelte.js';
 import LinkPopover from './LinkPopover.svelte';
 import { DOC_REF_PREFIX } from './doc-ref.svelte.js';
+import { normalizeHref } from '$lib/editor/links.js';
 
 /** @typedef {import('@milkdown/kit/prose/view').EditorView} EditorView */
 /** @typedef {import('@milkdown/kit/prose/state').EditorState} EditorState */
@@ -26,19 +27,6 @@ export function openHref(href) {
     return;
   }
   openUrl(href);
-}
-
-/**
- * Turns what the writer typed into an href: bare domains get https://,
- * bare email addresses get mailto:, anything with a scheme or path is kept.
- * @param {string} raw
- */
-function normalizeHref(raw) {
-  const href = raw.trim();
-  if (!href || /^[a-z][a-z\d+.-]*:/i.test(href) || /^[#/.]/.test(href)) return href;
-  if (/^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/.test(href)) return `mailto:${href}`;
-  if (/^[^\s/]+\.[a-z]{2,}(?:[/?#:]|$)/i.test(href)) return `https://${href}`;
-  return href;
 }
 
 /**

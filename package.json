@@ -13,7 +13,8 @@
     "tauri": "tauri",
     "release": "node scripts/release.js",
     "format": "cargo fmt --manifest-path ./src-tauri/Cargo.toml --all && prettier --write .",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "test": "bun test src/lib"
   },
   "license": "MIT",
   "dependencies": {
@@ -47,6 +48,7 @@
     "@tailwindcss/typography": "^0.5.20",
     "@tailwindcss/vite": "^4.3.3",
     "@tauri-apps/cli": "^2.11.5",
+    "@types/bun": "^1.4.3",
     "@types/node": "^26.6.2",
     "bits-ui": "^2.19.3",
     "clsx": "^2.1.1",

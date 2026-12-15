@@ -9,8 +9,6 @@
   import ItalicIcon from '@lucide/svelte/icons/italic';
   import LinkIcon from '@lucide/svelte/icons/link';
   import NoteIcon from '@lucide/svelte/icons/message-square-text';
-  import { editLink } from './link-popover.svelte.js';
-  import { addNoteOnSelection } from './margin-notes.js';
   import { shortcut } from '$lib/keyboard.svelte.js';
   import { Textarea } from '$lib/components/ui/textarea/index.js';
   import { llmManager } from '@/runes/llm.svelte.js';
@@ -18,7 +16,6 @@
   import { cn } from '$lib/utils';
   import { appState } from '$lib/runes/app.svelte.js';
   import { configManager } from '$lib/runes/config.svelte.js';
-  import { toggleMark } from '@milkdown/kit/prose/commands';
   import BookUserIcon from '@lucide/svelte/icons/book-user';
   import { page } from '$app/state';
   import { editorState } from '$lib/runes/editor.svelte.js';
@@ -30,11 +27,23 @@
    * @property {string} originalText - The original text that needs grammar suggestions.
    * @property {(suggestion: string) => void} onFix - Callback function to apply the suggested fix.
    * @property {number} sequence - The sequence number of the text segment.
-   * @property {import('prosemirror-view').EditorView} [view] - The ProseMirror view, for applying inline marks.
+   * @property {(mark: 'bold' | 'italic' | 'strike' | 'code') => void} [onMark] - Toggles a
+   *   mark on whatever is selected now. Read at click time, not from props: the
+   *   box can outlive the selection it was opened for.
+   * @property {() => string} [selectedText] - The selection as plain text, for
+   *   offering it as a codex name. Also read at click time.
+   * @property {() => void} [onLink] - Opens the link editor on the selection.
+   *   No button when the surface has no link editor.
+   * @property {() => void} [onNote] - Leaves a margin note on the selection.
+   *   No button when the surface has no margin notes.
    */
 
-  /** @type {GrammarBoxProps} */
-  let { originalText, onFix, view } = $props();
+  /**
+   * The box is surface-agnostic on purpose: Milkdown and the Rust engine both
+   * mount it, so what it knows how to do is call back, not drive an editor.
+   * @type {GrammarBoxProps}
+   */
+  let { originalText, onFix, onMark, selectedText, onLink, onNote } = $props();
 
   let customPrompt = $state('');
 
@@ -55,39 +64,28 @@
 
   /**
    * Bold and italic are what prose uses; strikethrough and code are still in
-   * the slash menu and Markdown for the writers who want them.
+   * the slash menu and Markdown for the writers who want them. The names are
+   * the engine's; the adapter that mounts this box over Milkdown maps them to
+   * its schema (`strong`, `emphasis`), so the box speaks one vocabulary.
    */
-  const markButtons = [
-    { label: 'Bold', markName: 'strong', icon: BoldIcon, keys: shortcut('B') },
-    { label: 'Italic', markName: 'emphasis', icon: ItalicIcon, keys: shortcut('I') },
-  ];
+  const markButtons = /** @type {{ label: string, markName: 'bold' | 'italic', icon: any, keys: string }[]} */ ([
+    { label: 'Bold', markName: 'bold', icon: BoldIcon, keys: shortcut('B') },
+    { label: 'Italic', markName: 'italic', icon: ItalicIcon, keys: shortcut('I') },
+  ]);
 
   const toolButton =
     'flex size-8 items-center justify-center rounded-field text-muted-foreground transition-colors hover:bg-fill hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring';
   const toolLabel =
     'flex h-8 items-center gap-1.5 rounded-field px-2.5 text-sm font-medium text-foreground/85 transition-colors hover:bg-fill hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring';
 
-  function addLink() {
-    if (view) editLink(view);
-  }
-
-  function addNote() {
-    addNoteOnSelection();
-  }
-
   /**
-   * Toggle a mark on the editor's current selection. The widget can stay mounted
-   * across selection changes within the same paragraph (ProseMirror dedupes the
-   * decoration by key), so the live selection is read from the view at click time
-   * rather than trusted from props.
-   * @param {string} markName
+   * Toggle a mark on the editor's current selection. The box can stay mounted
+   * across selection changes within the same paragraph, so the surface is asked
+   * at click time rather than trusted from props.
+   * @param {'bold' | 'italic' | 'strike' | 'code'} markName
    */
   function applyMark(markName) {
-    if (!view) return;
-    const markType = view.state.schema.marks[markName];
-    if (!markType) return;
-    toggleMark(markType)(view.state, view.dispatch);
-    view.focus();
+    onMark?.(markName);
   }
 
   /** Longest selection offered as a codex entry's name. */
@@ -95,9 +93,7 @@
 
   /** The selection, if it's short enough to be a name. Read at click time, like `applyMark`. */
   function selectedName() {
-    if (!view) return '';
-    const { from, to } = view.state.selection;
-    const text = view.state.doc.textBetween(from, to, ' ', ' ').replace(/\s+/g, ' ').trim();
+    const text = (selectedText?.() ?? '').replace(/\s+/g, ' ').trim();
     return text && text.length <= CODEX_NAME_MAX ? text.replace(/['’]s$/, '') : '';
   }
 
@@ -241,27 +237,31 @@
         <Icon strokeWidth={1.75} class="size-4" />
       </button>
     {/each}
-    <button
-      type="button"
-      title="Link ({shortcut('K')})"
-      aria-label="Link"
-      onmousedown={(e) => e.preventDefault()}
-      onclick={addLink}
-      class={toolButton}
-    >
-      <LinkIcon strokeWidth={1.75} class="size-4" />
-    </button>
+    {#if onLink}
+      <button
+        type="button"
+        title="Link ({shortcut('K')})"
+        aria-label="Link"
+        onmousedown={(e) => e.preventDefault()}
+        onclick={onLink}
+        class={toolButton}
+      >
+        <LinkIcon strokeWidth={1.75} class="size-4" />
+      </button>
+    {/if}
     <span class="mx-1 h-4 w-px bg-foreground/15" aria-hidden="true"></span>
-    <button
-      type="button"
-      title="Leave a note ({shortcut('alt', 'M')})"
-      onmousedown={(e) => e.preventDefault()}
-      onclick={addNote}
-      class={toolLabel}
-    >
-      <NoteIcon strokeWidth={1.75} class="size-4" />
-      <span class="hidden sm:inline">Comment</span>
-    </button>
+    {#if onNote}
+      <button
+        type="button"
+        title="Leave a note ({shortcut('alt', 'M')})"
+        onmousedown={(e) => e.preventDefault()}
+        onclick={onNote}
+        class={toolLabel}
+      >
+        <NoteIcon strokeWidth={1.75} class="size-4" />
+        <span class="hidden sm:inline">Comment</span>
+      </button>
+    {/if}
     <button
       type="button"
       title="Add to codex"
