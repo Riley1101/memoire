@@ -18,7 +18,7 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, StyledText,
     TextLayout, Window, actions, canvas, div, fill, list, point, prelude::*, px, rgb, rgba, size,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -148,6 +148,11 @@ pub struct EditorView {
     items: Vec<BlockId>,
     /// Set by an edit or a caret move: the next frame scrolls the caret into view.
     reveal_caret: bool,
+    /// Frames spent bringing an off-screen caret block in, so a block that
+    /// never paints can't keep the window redrawing.
+    reveal_frames: u8,
+    /// The first and last item the list laid out last frame, overdraw included.
+    drawn: Rc<Cell<Option<(usize, usize)>>>,
     saved_revision: u64,
 }
 
@@ -174,6 +179,8 @@ impl EditorView {
             list: ListState::new(items.len(), ListAlignment::Top, px(800.)),
             items,
             reveal_caret: false,
+            reveal_frames: 0,
+            drawn: Rc::default(),
             saved_revision,
         }
     }
@@ -204,6 +211,7 @@ impl EditorView {
             Err(error) => eprintln!("memoire-gpui: {error}"),
         }
         self.reveal_caret = true;
+        self.reveal_frames = 0;
         cx.notify();
     }
 
@@ -904,13 +912,27 @@ impl Render for EditorView {
         // A caret whose block wasn't on screen last frame can't measure itself
         // into view: bring its block in first, and let the paint fine-tune.
         let head = self.editor.selection().head;
+        let drawn = self.drawn.take();
         if self.reveal_caret
+            && self.reveal_frames < 4
             && !self.layouts.borrow().contains_key(&head.block)
             && let Some(ix) = self.item_of(head.block)
         {
-            // Revealing measures from item heights, and a block never laid
-            // out counts as none: a far jump goes to the block directly.
-            if self.list.bounds_for_item(ix).is_some() {
+            // Scroll just far enough for the block to paint; its caret then
+            // scrolls itself fully into view. A block never laid out has no
+            // height yet (one Enter just made, or one far off): within what
+            // the list drew last frame it is measured this frame, so wait;
+            // just past it, reveal it; far away, go to it directly.
+            let view = self.list.viewport_bounds();
+            let drawn_ix = |range: (usize, usize)| range.0 <= ix && ix <= range.1;
+            let beside = |range: (usize, usize)| ix + 1 == range.0 || ix == range.1 + 1;
+            if let Some(block) = self.list.bounds_for_item(ix) {
+                if block.top() >= view.bottom() {
+                    self.list.scroll_by(block.top() - view.bottom() + px(80.));
+                }
+            } else if drawn.is_some_and(drawn_ix) {
+                // Laid out this frame: the caret's paint takes over.
+            } else if drawn.is_some_and(beside) {
                 self.list.scroll_to_reveal_item(ix);
             } else {
                 self.list.scroll_to(ListOffset {
@@ -918,6 +940,9 @@ impl Render for EditorView {
                     offset_in_item: px(0.),
                 });
             }
+            // The caret's paint clears the reveal; until it does, try again.
+            self.reveal_frames += 1;
+            window.request_animation_frame();
         }
         // Layouts are re-registered as this frame paints.
         self.layouts.borrow_mut().clear();
@@ -940,7 +965,13 @@ impl Render for EditorView {
             order,
         });
         let entity = cx.entity();
+        let drawn = self.drawn.clone();
         let blocks = list(self.list.clone(), move |ix, _, cx| {
+            drawn.set(Some(
+                drawn
+                    .get()
+                    .map_or((ix, ix), |(a, b)| (a.min(ix), b.max(ix))),
+            ));
             let view = entity.read(cx);
             let Some(block) = view.editor.document().blocks().get(ix) else {
                 return div().into_any_element();
