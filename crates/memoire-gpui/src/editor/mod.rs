@@ -9,14 +9,14 @@ mod input;
 mod text;
 
 use editor_core::{
-    Block, BlockId, BlockKind, Direction, Document, Editor, EditorCommand, EditorError, MarkSet,
-    Position, SelectionRange, markdown,
+    Block, BlockId, BlockKind, Change, Direction, Document, Editor, EditorCommand, EditorError,
+    MarkSet, Position, SelectionRange, markdown,
 };
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, Entity,
-    FocusHandle, Focusable, FontWeight, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Render, ScrollHandle, StyledText, TextLayout, Window, actions,
-    canvas, div, fill, point, prelude::*, px, rgb, rgba, size,
+    FocusHandle, Focusable, FontWeight, KeyBinding, ListAlignment, ListOffset, ListState,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, StyledText,
+    TextLayout, Window, actions, canvas, div, fill, list, point, prelude::*, px, rgb, rgba, size,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -141,7 +141,11 @@ pub struct EditorView {
     /// The column Up and Down aim for, kept across short lines.
     goal_x: Option<Pixels>,
     selecting: bool,
-    scroll: ScrollHandle,
+    /// One item per top-level block: only what is on screen is laid out.
+    list: ListState,
+    /// The top-level block ids the list was last told about, to splice it
+    /// where an edit adds or removes blocks.
+    items: Vec<BlockId>,
     /// Set by an edit or a caret move: the next frame scrolls the caret into view.
     reveal_caret: bool,
     saved_revision: u64,
@@ -156,6 +160,7 @@ impl EditorView {
             )));
         }
         let saved_revision = editor.revision();
+        let items: Vec<BlockId> = editor.document().blocks().iter().map(|b| b.id).collect();
         Self {
             editor,
             path,
@@ -164,7 +169,10 @@ impl EditorView {
             layouts: Rc::default(),
             goal_x: None,
             selecting: false,
-            scroll: ScrollHandle::new(),
+            // Overdraw measures a screen's worth beyond the viewport, so
+            // scrolling doesn't pop blocks in.
+            list: ListState::new(items.len(), ListAlignment::Top, px(800.)),
+            items,
             reveal_caret: false,
             saved_revision,
         }
@@ -191,11 +199,55 @@ impl EditorView {
     /// edit it doesn't support here) leave the document as it was.
     fn apply(&mut self, command: EditorCommand, cx: &mut Context<Self>) {
         match self.editor.apply_at(command, Some(now_millis())) {
-            Ok(_) | Err(EditorError::NothingToDo) => {}
+            Ok(change) => self.sync_list(&change),
+            Err(EditorError::NothingToDo) => {}
             Err(error) => eprintln!("memoire-gpui: {error}"),
         }
         self.reveal_caret = true;
         cx.notify();
+    }
+
+    /// Tells the list what an edit did to the top-level blocks: the run that
+    /// was replaced is spliced, and blocks that changed in place are measured
+    /// again, since an off-screen block keeps the height it last had.
+    fn sync_list(&mut self, change: &Change) {
+        let new: Vec<BlockId> = self
+            .editor
+            .document()
+            .blocks()
+            .iter()
+            .map(|b| b.id)
+            .collect();
+        let old = &self.items;
+        let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        let suffix = old[prefix..]
+            .iter()
+            .rev()
+            .zip(new[prefix..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let replaced = prefix..old.len() - suffix;
+        let inserted = new.len() - prefix - suffix;
+        if !replaced.is_empty() || inserted > 0 {
+            self.list.splice(replaced, inserted);
+        }
+        let changed: std::collections::HashSet<BlockId> = change.blocks.iter().copied().collect();
+        for (ix, id) in new.iter().enumerate() {
+            let spliced = ix >= prefix && ix < prefix + inserted;
+            if !spliced && changed.contains(id) {
+                self.list.remeasure_items(ix..ix + 1);
+            }
+        }
+        self.items = new;
+    }
+
+    /// The index of the top-level block holding `id`.
+    fn item_of(&self, id: BlockId) -> Option<usize> {
+        self.editor
+            .document()
+            .blocks()
+            .iter()
+            .position(|b| b.id == id || b.find(id).is_some())
     }
 
     fn select(&mut self, anchor: Position, head: Position, cx: &mut Context<Self>) {
@@ -379,8 +431,14 @@ impl EditorView {
             self.position_at(target, Some((head.block, down)))
         }
         .unwrap_or_else(|| {
-            // Nothing further that way: the start or end of the document.
-            if down {
+            // The next block that way isn't on screen yet: step into it. The
+            // caret's reveal scrolls it in, and the next press finds it laid out.
+            let len = self.engine_text(head.block).chars().count();
+            let edge = Position::new(head.block, if down { len } else { 0 });
+            let step = self.step(edge, down, false);
+            if step.block != head.block {
+                step
+            } else if down {
                 self.document_end()
             } else {
                 self.document_start()
@@ -762,7 +820,7 @@ impl EditorView {
         let focus = self.focus.clone();
         let focused = frame.focused;
         let reveal = frame.reveal_caret && has_caret;
-        let scroll = self.scroll.clone();
+        let list_state = self.list.clone();
 
         div()
             .relative()
@@ -795,7 +853,7 @@ impl EditorView {
                             window.paint_quad(fill(caret, rgb(0x7d5129)));
                         }
                         if reveal {
-                            reveal_in(&scroll, caret, window);
+                            reveal_in(&list_state, caret, window);
                             entity.update(cx, |view, _| view.reveal_caret = false);
                         }
                     },
@@ -843,6 +901,24 @@ impl Frame {
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_window_title(&self.title());
+        // A caret whose block wasn't on screen last frame can't measure itself
+        // into view: bring its block in first, and let the paint fine-tune.
+        let head = self.editor.selection().head;
+        if self.reveal_caret
+            && !self.layouts.borrow().contains_key(&head.block)
+            && let Some(ix) = self.item_of(head.block)
+        {
+            // Revealing measures from item heights, and a block never laid
+            // out counts as none: a far jump goes to the block directly.
+            if self.list.bounds_for_item(ix).is_some() {
+                self.list.scroll_to_reveal_item(ix);
+            } else {
+                self.list.scroll_to(ListOffset {
+                    item_ix: ix,
+                    offset_in_item: px(0.),
+                });
+            }
+        }
         // Layouts are re-registered as this frame paints.
         self.layouts.borrow_mut().clear();
         let document = self.editor.document();
@@ -854,20 +930,40 @@ impl Render for EditorView {
             .collect();
         let (start, end) = selection.ordered(document);
         let index = |p: Position| order.get(&p.block).copied().unwrap_or(0);
-        let frame = Frame {
+        let frame = Rc::new(Frame {
             entity: cx.entity(),
             focused: self.focus.is_focused(window),
             head: selection.head,
             reveal_caret: self.reveal_caret,
             start: (index(start), start),
             end: (index(end), end),
-            order: order.clone(),
-        };
-        let blocks: Vec<AnyElement> = document
-            .blocks()
-            .iter()
-            .map(|block| self.render_block(block, &frame))
-            .collect();
+            order,
+        });
+        let entity = cx.entity();
+        let blocks = list(self.list.clone(), move |ix, _, cx| {
+            let view = entity.read(cx);
+            let Some(block) = view.editor.document().blocks().get(ix) else {
+                return div().into_any_element();
+            };
+            // The column the writing is set in; the list itself spans the
+            // window so the wheel scrolls from anywhere.
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(680.))
+                        .max_w_full()
+                        .px(px(24.))
+                        .pb(px(14.))
+                        .child(view.render_block(block, &frame)),
+                )
+                .into_any_element()
+        })
+        .size_full()
+        .pt(px(64.))
+        .pb(px(64.));
 
         div()
             .id("editor")
@@ -912,22 +1008,10 @@ impl Render for EditorView {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .cursor(CursorStyle::IBeam)
             .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
             .bg(rgb(0xfbf8f3))
             .text_color(rgb(0x2b2622))
             .font_family(WRITING_FONT)
-            .child(
-                div()
-                    .mx_auto()
-                    .max_w(px(680.))
-                    .py(px(64.))
-                    .px(px(24.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.))
-                    .children(blocks),
-            )
+            .child(blocks)
     }
 }
 
@@ -1027,19 +1111,17 @@ fn range_rects(
 }
 
 /// Scrolls just enough to bring `caret` inside the viewport, with a margin.
-fn reveal_in(scroll: &ScrollHandle, caret: Bounds<Pixels>, window: &mut Window) {
-    let viewport = scroll.bounds();
+fn reveal_in(list: &ListState, caret: Bounds<Pixels>, window: &mut Window) {
+    let viewport = list.viewport_bounds();
     let margin = px(48.);
-    let mut offset = scroll.offset();
-    if caret.bottom() + margin > viewport.bottom() {
-        offset.y -= caret.bottom() + margin - viewport.bottom();
+    let distance = if caret.bottom() + margin > viewport.bottom() {
+        caret.bottom() + margin - viewport.bottom()
     } else if caret.top() - margin < viewport.top() {
-        offset.y += viewport.top() - (caret.top() - margin);
+        caret.top() - margin - viewport.top()
     } else {
         return;
-    }
-    offset.y = offset.y.min(px(0.));
-    scroll.set_offset(offset);
+    };
+    list.scroll_by(distance);
     window.refresh();
 }
 

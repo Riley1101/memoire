@@ -56,7 +56,11 @@ All must hold, or the rewrite stops and the Tauri app loses nothing:
 
 - `mod.rs` — `EditorView`. Each text block is GPUI's own `StyledText`; a
   canvas under it paints the selection and caret and hands the block's
-  `TextLayout` back for hit-testing. Arrow keys, Home/End, word motion,
+  `TextLayout` back for hit-testing. Blocks render through `gpui::list`,
+  so only the visible ones are laid out; an edit splices the list where the
+  block ids changed and re-measures the blocks it touched. A caret moved
+  to a block that isn't on screen scrolls to it first, then the paint scrolls
+  it fully into view. Arrow keys, Home/End, word motion,
   clicks, drag, double/triple click, Enter, Backspace by grapheme, ⌘B/⌘I,
   Tab/⇧Tab in lists, copy/cut/paste as Markdown, undo/redo, ⌘S. Every edit is
   an `editor-core` command, applied in process.
@@ -71,17 +75,18 @@ Measured so far:
 | Check | Result |
 | --- | --- |
 | Typing, Enter, End, selection, undo, save | Driven with `wtype` in a headless sway: correct, file round-trips (`**bold**`) |
-| 120k-character document | Edit → caret painted: median 7.2 ms, p95 9.3 ms (release). Whole document re-rendered per keystroke; virtualising with `gpui::list` is the next step |
+| 120k-character document | Edit → caret painted, release: median 7.2 ms, p95 9.3 ms rendering every block; **median 2.8 ms, p95 4.9 ms** virtualised |
+| Virtualised scrolling | Ctrl+↓ to the end, 60× ↓ across two screens, Ctrl+↑ back: caret stays on screen and lands on the right line |
 | IME logic | Tests drive the input handler: composition stays out of the document, commits as one undo step, replaces a selection, UTF-16 ranges across emoji |
 | IME on a real compositor | Not yet verified: headless sway never activates text-input for the app (it does enable it and send the cursor rectangle). Needs a manual check on Hyprland + fcitx5 and on macOS |
 | Bold / semibold | Fixed with static instances of Source Serif 4; bold italic still falls back to italic |
 
 Testing note: each `wtype` invocation creates a new virtual keyboard and its
 first key is dropped; drive a sequence in one invocation, starting with a
-throwaway key.
+throwaway key. Below `-d 40` key repeats get lost under load.
 
 Not yet: tables and images as editable views, spellcheck, HTML paste,
-virtualised rendering, caret blink.
+caret blink, autoscroll while drag-selecting.
 
 ## The core seam (Phase 0)
 
