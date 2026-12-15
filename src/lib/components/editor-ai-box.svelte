@@ -21,10 +21,14 @@
    *   surface: { toggleMark: (mark: 'bold' | 'italic' | 'strike' | 'code') => void,
    *              replaceBlock: (block: number, markdown: string) => void,
    *              selectionInfo: () => any } | null,
+   *   onlink?: () => void,
+   *   onnote?: () => void,
    * }}
    * `info` is the last selection the surface reported; null hides the box.
+   * `onlink` and `onnote` open the host's link editor and leave a margin note;
+   * the box shows their buttons only when given them.
    */
-  let { info: reported, surface } = $props();
+  let { info: reported, surface, onlink = undefined, onnote = undefined } = $props();
 
   /**
    * The box acts on a selection, so a bare caret is not its business — the
@@ -86,6 +90,8 @@
       onFix={(suggestion) => surface?.replaceBlock(info.block, suggestion)}
       onMark={(mark) => surface?.toggleMark(mark)}
       selectedText={() => surface?.selectionInfo()?.text ?? info.text}
+      onLink={onlink}
+      onNote={onnote}
     />
   </div>
 {/if}

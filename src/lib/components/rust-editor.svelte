@@ -61,7 +61,7 @@
    *   onupdate?: (update: EditorUpdate, elapsed: number) => void,
    *   onerror?: (message: string) => void,
    *   onedit?: () => void,
-   *   onlink?: () => Promise<string | null> | string | null,
+   *   onlink?: () => boolean,
    *   decorations?: import('$lib/editor/decorations.js').Decoration[],
    *   onselection?: (info: SelectionInfo | null) => void,
    *   placeholder?: string,
@@ -70,9 +70,10 @@
    * `text`, the document is opened from that string instead of from disk —
    * nothing is written either way; saving is the caller's business.
    * `onedit` fires after any edit, for autosave.
-   * `onlink` is asked for the URL when the writer presses ⌘K; this component
-   * draws no dialogs. Without it, a URL on the clipboard is used. Return null
-   * to leave the text unlinked.
+   * `onlink` is called when the writer presses ⌘K: the host opens its link
+   * editor, as this component draws no dialogs, and returns whether it took
+   * the key — false leaves ⌘K to the rest of the app (the command palette).
+   * Without it, the selection is linked to a URL on the clipboard.
    * `decorations` are ranges drawn over the text that are not in it — find
    * highlights, codex mentions, grammar squiggles. The caller computes them;
    * they never reach the engine, so they are not in the Markdown or the undo
@@ -801,15 +802,14 @@
   }
 
   /**
-   * ⌘K. The URL is the host's to ask for — this component draws no dialogs —
-   * so it calls `onlink` and falls back to a URL sitting on the clipboard,
-   * which is how a link usually arrives. Returning null leaves the text alone.
+   * ⌘K without a host link editor: links the selection to a URL sitting on
+   * the clipboard, which is how a link usually arrives.
    */
   async function linkSelection() {
     const selection = selectionCommand();
     if (!selection) return;
     try {
-      const url = onlink ? await onlink() : await urlOnClipboard();
+      const url = await urlOnClipboard();
       if (!url) return;
       await send([selection, { command: 'setLink', url }]);
     } catch (error) {
@@ -904,6 +904,11 @@
       case 'k':
         // The URL has to be asked for, so this one is its own path rather than
         // a command the switch can hand on.
+        if (event.shiftKey || event.altKey) return;
+        if (onlink) {
+          if (onlink()) event.preventDefault();
+          return;
+        }
         event.preventDefault();
         linkSelection();
         return;

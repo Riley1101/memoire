@@ -9,6 +9,7 @@
   import EditorAiBox from './editor-ai-box.svelte';
   import EditorSlashMenu from './editor-slash-menu.svelte';
   import EditorDocRefMenu from './editor-doc-ref-menu.svelte';
+  import EditorLinkPopover from './editor-link-popover.svelte';
   import {
     buildFindRegex,
     findAll,
@@ -422,18 +423,9 @@
   /** @type {ReturnType<typeof setTimeout> | null} */
   let rustTimer = null;
 
-  /**
-   * The URL for a link, for ⌘K and for the slash menu's link item.
-   *
-   * The engine surface draws no dialogs, so it asks for this. A prompt is the
-   * placeholder: the link popover is still a Milkdown plugin, and porting it is
-   * what replaces this.
-   * @returns {string | null}
-   */
-  function askForLink() {
-    const url = window.prompt('Link to');
-    return url?.trim() ? url.trim() : null;
-  }
+  /** @type {EditorLinkPopover | null} */
+  let rustLinkPopover = $state(null);
+
 
   /**
    * The document as text, for the word count and the progress log.
@@ -768,12 +760,21 @@
             rustSelection = info;
             writingState.updateSelection(info && !info.collapsed ? info.text : '');
           }}
-          onlink={askForLink}
+          onlink={() => rustLinkPopover?.edit({ allowInsert: false }) ?? false}
           onerror={(message) => toast.error('Editor error', message)}
         />
         </main>
-        <EditorAiBox info={rustSelection} surface={rustSurface} />
-        <EditorSlashMenu info={rustSelection} surface={rustSurface} onlink={askForLink} />
+        <EditorAiBox
+          info={rustSelection}
+          surface={rustSurface}
+          onlink={() => rustLinkPopover?.edit()}
+        />
+        <EditorSlashMenu
+          info={rustSelection}
+          surface={rustSurface}
+          onlink={() => rustLinkPopover?.edit()}
+        />
+        <EditorLinkPopover bind:this={rustLinkPopover} info={rustSelection} surface={rustSurface} />
         <EditorDocRefMenu info={rustSelection} surface={rustSurface} />
       {:else}
         <Editor defaultValue={parsed.body} {onSave} autofocus={draft} {codexEntities} />

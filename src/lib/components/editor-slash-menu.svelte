@@ -22,7 +22,7 @@
    *     selectionInfo: () => import('$lib/editor/dom.js').SelectionInfo | null,
    *     focus: () => void,
    *   } | null,
-   *   onlink?: () => Promise<string | null> | string | null,
+   *   onlink?: () => void,
    * }}
    */
   let { info, surface, onlink } = $props();
@@ -73,17 +73,17 @@
     ];
 
     if (item.asks === 'link') {
-      const url = await onlink?.();
-      if (!url) {
-        // Nothing to link to, so the `/link` the writer typed stays put rather
-        // than being eaten by a command that did not run.
+      // `/link` goes, and the host's link editor opens at the caret it leaves,
+      // asking for the link's text and address.
+      if (!onlink) {
         dismissed = triggerKey();
         return;
       }
-      commands.push({ command: 'setLink', url });
-    } else {
-      commands.push(...(item.commands ?? []));
+      await surface?.runAsOneEdit(commands);
+      onlink();
+      return;
     }
+    commands.push(...(item.commands ?? []));
 
     await surface?.runAsOneEdit(commands);
     surface?.focus();
