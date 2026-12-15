@@ -201,6 +201,18 @@ impl Theme {
         self
     }
 
+    /// The face titles are set in: Paper's display face, else the writing's.
+    pub fn title_family(&self) -> &'static str {
+        let layout = self.layout();
+        if layout.writer_heading_display {
+            DISPLAY
+        } else if layout.writer_serif {
+            SERIF
+        } else {
+            SANS
+        }
+    }
+
     pub fn colors(&self) -> &'static Colors {
         tokens::colors(self.appearance, self.palette, self.flavour)
     }

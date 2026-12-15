@@ -153,6 +153,15 @@ unpressed, unlike the scene panel's). Still to come: the rows' navigation (the
 screens they open aren't ported), the binder context menu and new-binder
 field, the sync row, and the sheet below 1024px.
 
+**Home and the shell.** The GPUI app has its own home, simpler than the
+web app's list/grid: the writing to continue (`lastWriting`, with its last
+lines), the five before it, and "All writings". Typing anywhere finds by title;
+arrows and Enter open. Times are when the writer last saved (the history
+file's mtime), not the file's, which sync touches. `shell.rs` owns the frame,
+the library panel and which screen shows, and saves the open writing before
+it is left or the window closes. The sidebar's home and binder rows navigate
+(a binder shows its writings; choosing it again shows all).
+
 **Still to come in this phase:** the 79 Lucide icons as SVG assets; a small
 component kit matching the shadcn primitives the UI uses (button, field,
 tooltip, popover, menu, dialog, sheet, toast, resizable panels); the window

@@ -4,22 +4,44 @@
 
 use gpui::{
     AnyElement, AppContext, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Rgba, SharedString, StatefulInteractiveElement, Styled, div, px,
+    Rgba, SharedString, StatefulInteractiveElement, Styled, WeakEntity, div, px,
 };
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::icons::{IconName, icon};
+use crate::shell::Shell;
 use crate::store::Store;
 use crate::theme::{self, Colors, Theme};
 use crate::ui::{Chrome, Tooltip};
 
-/// The binders (top-level folders) and how many writings each holds,
-/// anywhere inside it, as `fileManager` counts them.
+/// One writing in the library.
+pub struct Writing {
+    /// Its path inside the library, as the history index and `lastWriting`
+    /// name it: `Test Books/The Odyssey.md`.
+    pub name: String,
+    pub path: PathBuf,
+    pub binder: Option<String>,
+    /// When the writer last saved it.
+    pub edited: SystemTime,
+}
+
+impl Writing {
+    /// The file name without `.md`, which is the writing's title.
+    pub fn title(&self) -> String {
+        let file = self.name.rsplit('/').next().unwrap_or(&self.name);
+        file.strip_suffix(".md").unwrap_or(file).to_string()
+    }
+}
+
+/// Every writing, most recently edited first, and the binders (top-level
+/// folders) with how many writings each holds anywhere inside it, as
+/// `fileManager` counts them.
 #[derive(Default)]
 pub struct Library {
+    pub writings: Vec<Writing>,
     pub binders: Vec<(String, usize)>,
-    pub total: usize,
 }
 
 impl Library {
@@ -27,26 +49,66 @@ impl Library {
         let Some(dir) = content_dir else {
             return Self::default();
         };
-        let files = memoire_core::fs::get_recent(dir).unwrap_or_default();
-        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-        for file in &files {
-            if let Some(folder) = &file.folder {
-                *counts.entry(folder.clone()).or_default() += 1;
+        let edits = last_edits();
+        let mut writings: Vec<Writing> = memoire_core::fs::get_recent(dir)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|file| {
+                let edited = edits
+                    .get(&file.name)
+                    .copied()
+                    .unwrap_or(UNIX_EPOCH + Duration::from_secs(file.last_modified));
+                Writing {
+                    binder: file.folder,
+                    name: file.name,
+                    path: file.path,
+                    edited,
+                }
+            })
+            .collect();
+        writings.sort_by_key(|w| std::cmp::Reverse(w.edited));
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for writing in &writings {
+            if let Some(binder) = &writing.binder {
+                *counts.entry(binder).or_default() += 1;
             }
         }
         let binders = memoire_core::fs::list_binders(dir)
             .unwrap_or_default()
             .into_iter()
             .map(|name| {
-                let count = counts.get(&name).copied().unwrap_or(0);
+                let count = counts.get(name.as_str()).copied().unwrap_or(0);
                 (name, count)
             })
             .collect();
-        Self {
-            binders,
-            total: files.len(),
-        }
+        Self { writings, binders }
     }
+
+    pub fn find(&self, name: &str) -> Option<&Writing> {
+        self.writings.iter().find(|w| w.name == name)
+    }
+}
+
+/// When each writing was last saved by the writer: its version history's
+/// file is rewritten on every save, while the writing's own file is also
+/// touched by sync, which would make every writing look edited today.
+fn last_edits() -> HashMap<String, SystemTime> {
+    let Ok(history) = memoire_core::utils::get_app_dir().map(|dir| dir.join("history")) else {
+        return HashMap::new();
+    };
+    let index: HashMap<String, String> = std::fs::read_to_string(history.join("index.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    index
+        .into_iter()
+        .filter_map(|(name, id)| {
+            let modified = std::fs::metadata(history.join(format!("{id}.json")))
+                .and_then(|m| m.modified())
+                .ok()?;
+            Some((name, modified))
+        })
+        .collect()
 }
 
 /// A binder's colour: the writer's pick (`binderColours`), or one hashed
@@ -133,7 +195,57 @@ fn swatch(color: impl Into<Hsla>) -> AnyElement {
         .into_any_element()
 }
 
-pub fn sidebar(library: &Library, theme: &Theme, store: &Store, shortcut: String) -> Div {
+/// Whether the library panel docks beside a writing: the writer opened it
+/// (`libraryOpen`), and the window is wide enough. Narrower, the web app
+/// opens it as a sheet instead (not ported yet). Home always docks it.
+pub fn docked_beside_writing(store: &Store, window: &gpui::Window) -> bool {
+    store.get("libraryOpen") == Some("true") && window.viewport_size().width >= px(1024.)
+}
+
+/// Where the window is, for the row that shows as current.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Place<'a> {
+    /// Home, showing every writing or one binder's.
+    Home(Option<&'a str>),
+    Writing,
+}
+
+/// `.raised`: the current row, a chip rising out of the well.
+fn raised<E: Styled>(element: E, theme: &Theme) -> E {
+    let c = theme.colors();
+    element.bg(c.riser).shadow(vec![
+        gpui::BoxShadow {
+            color: crate::ui::mix(gpui::black(), 12.),
+            offset: gpui::point(px(0.), px(1.)),
+            blur_radius: px(2.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+        gpui::BoxShadow {
+            color: c.well_lip.into(),
+            offset: gpui::point(px(0.), px(1.)),
+            blur_radius: px(0.),
+            spread_radius: px(0.),
+            inset: true,
+        },
+    ])
+}
+
+pub fn sidebar(
+    library: &Library,
+    theme: &Theme,
+    store: &Store,
+    place: Place,
+    shell: WeakEntity<Shell>,
+) -> Div {
+    let go = move |binder: Option<String>| {
+        let shell = shell.clone();
+        move |_: &gpui::ClickEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
+            shell
+                .update(cx, |shell, cx| shell.go_home(binder.clone(), window, cx))
+                .ok();
+        }
+    };
     let c = theme.colors();
     let l = theme.layout();
     let fill = c.fill;
@@ -160,21 +272,32 @@ pub fn sidebar(library: &Library, theme: &Theme, store: &Store, shortcut: String
             .text_color(c.muted_foreground)
             .hover(move |s| s.text_color(foreground))
     };
-    let home_tip: SharedString = format!("All writings · {}", library.total).into();
+    let home_tip: SharedString = format!("All writings · {}", library.writings.len()).into();
+    let mut home = field("home")
+        .w(px(l.field_height))
+        .flex_none()
+        .justify_center()
+        .on_click(go(None))
+        .tooltip(move |_, cx| cx.new(|_| Tooltip(home_tip.clone())).into());
+    let on_home = place == Place::Home(None);
+    if on_home {
+        home = raised(home, theme).text_color(foreground);
+    }
+    // An icon takes its own colour, not its button's.
+    let home_icon = if on_home {
+        c.foreground
+    } else {
+        c.muted_foreground
+    };
     let top = div()
         .flex()
         .items_center()
         .gap(px(6.))
-        .child(
-            field("home")
-                .w(px(l.field_height))
-                .flex_none()
-                .justify_center()
-                .tooltip(move |_, cx| cx.new(|_| Tooltip(home_tip.clone())).into())
-                .child(icon(IconName::House, 16., 1.7).text_color(c.muted_foreground)),
-        )
+        .child(home.child(icon(IconName::House, 16., 1.7).text_color(home_icon)))
         .child(
             field("search")
+                // Search is home's find for now; the command menu comes later.
+                .on_click(go(None))
                 .flex_1()
                 .min_w_0()
                 .px(px(l.row_pad_x))
@@ -189,7 +312,7 @@ pub fn sidebar(library: &Library, theme: &Theme, store: &Store, shortcut: String
                         .flex_none()
                         .text_size(px(12.))
                         .text_color(c.muted_foreground)
-                        .child(shortcut),
+                        .child(crate::writing::shortcut("K")),
                 ),
         );
 
@@ -220,14 +343,21 @@ pub fn sidebar(library: &Library, theme: &Theme, store: &Store, shortcut: String
             ),
         );
     for (name, count) in &library.binders {
+        let current = place == Place::Home(Some(name.as_str()));
+        // Choosing the binder that's showing goes back to every writing.
+        let target = (!current).then(|| name.clone());
+        let mut binder = row(
+            theme,
+            format!("binder:{name}"),
+            swatch(binder_colour(name, store, c)),
+            name.clone(),
+        )
+        .on_click(go(target));
+        if current {
+            binder = raised(binder, theme).font_weight(FontWeight::MEDIUM);
+        }
         nav = nav.child(
-            row(
-                theme,
-                format!("binder:{name}"),
-                swatch(binder_colour(name, store, c)),
-                name.clone(),
-            )
-            .child(
+            binder.child(
                 div()
                     .ml_auto()
                     .text_size(px(12.))

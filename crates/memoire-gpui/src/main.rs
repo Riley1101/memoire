@@ -1,27 +1,22 @@
 //! Memoire on GPUI.
 //!
-//! Phase 1 of `docs/gpui-rewrite.md`: a writing opened through `editor-core`
-//! and edited in place — caret, selection, typing, input methods, undo — with
-//! the engine in the same process as the view.
-//!
-//! Run: `cargo run -p memoire-gpui -- path/to/writing.md` (⌘/Ctrl-S saves).
+//! See `docs/gpui-rewrite.md`. Opens on home, the library beside it; or
+//! straight into a writing: `cargo run -p memoire-gpui -- path/to/writing.md`.
 
 mod editor;
+mod home;
 mod icons;
 mod library;
+mod shell;
 mod store;
 mod theme;
 mod ui;
 mod writing;
 
-use editor::EditorView;
-use gpui::{App, AppContext, Bounds, Focusable, TaskExt, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext, Bounds, TaskExt, WindowBounds, WindowOptions, px, size};
 use gpui_platform::application;
 use std::borrow::Cow;
 use std::path::PathBuf;
-
-const SAMPLE: &str = "# Memoire\n\nOpen a writing with `memoire-gpui path/to/writing.md`.\n\n\
-Click anywhere and type: **editor-core** holds the document, _GPUI_ draws it.\n";
 
 /// Source Serif 4 is the writing face, the same one the Tauri app bundles.
 /// Shipped with the binary so prose looks the same on every machine.
@@ -52,19 +47,12 @@ fn load_fonts(cx: &App) {
 }
 
 fn main() {
-    let path = std::env::args().nth(1).map(PathBuf::from);
-    let text = match &path {
-        Some(path) => std::fs::read_to_string(path).unwrap_or_else(|error| {
-            eprintln!("memoire-gpui: can't read {}: {error}", path.display());
-            std::process::exit(1);
-        }),
-        None => SAMPLE.to_string(),
-    };
-    let name = path
-        .as_ref()
-        .map_or("sample.md".to_string(), |p| p.display().to_string());
-    let document = editor_core::parse(name.as_str(), &text);
-    // The library's root, for showing a writing's folder.
+    // A writing to open straight away; otherwise the window opens on home.
+    let path = std::env::args()
+        .nth(1)
+        .map(PathBuf::from)
+        .map(|p| std::fs::canonicalize(&p).unwrap_or(p));
+    // The library's root.
     let content_dir = memoire_core::utils::get_app_dir()
         .ok()
         .and_then(|dir| {
@@ -97,18 +85,25 @@ fn main() {
                     ..Default::default()
                 },
                 move |window, cx| {
-                    let byline = path
-                        .as_deref()
-                        .map(|p| writing::byline(p, content_dir.as_deref()))
-                        .unwrap_or_default();
-                    let editor = cx.new(|cx| {
-                        let mut editor = EditorView::new(document, path, cx);
-                        editor.set_byline(byline);
-                        editor
+                    let shell = cx.new(|cx| shell::Shell::new(content_dir, cx));
+                    shell.update(cx, |shell, cx| match path {
+                        Some(path) => {
+                            let name = shell.name_of(&path);
+                            shell.open(path, name, window, cx);
+                        }
+                        None => shell.focus(window, cx),
                     });
-                    editor.focus_handle(cx).focus(window, cx);
-                    let library = library::Library::load(content_dir.as_deref());
-                    cx.new(|cx| writing::WritingScreen::new(editor, library, cx))
+                    // Closing the window saves the writing that's open.
+                    let closing = shell.downgrade();
+                    window.on_window_should_close(cx, move |_, cx| {
+                        closing
+                            .update(cx, |shell, cx| {
+                                shell.leave_writing(cx);
+                            })
+                            .ok();
+                        true
+                    });
+                    shell
                 },
             )
             .detach_and_log_err(cx);

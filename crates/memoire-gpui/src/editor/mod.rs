@@ -50,6 +50,25 @@ fn ornament(theme: &Theme) -> gpui::Div {
 /// The empty document's placeholder (Milkdown's, `plugins/placeholder.js`).
 const PLACEHOLDER: &str = "Start writing…  type : for commands";
 
+/// The end of a writing as plain text: its last block of text, where the
+/// writer most likely stopped.
+pub fn last_words(markdown: &str) -> String {
+    fn walk(blocks: &[Block]) -> Option<String> {
+        blocks.iter().rev().find_map(|block| {
+            block
+                .child_lists()
+                .into_iter()
+                .rev()
+                .find_map(|list| walk(list))
+                .or_else(|| text::engine_text(block).filter(|t| !t.trim().is_empty()))
+        })
+    }
+    let document = editor_core::parse("", markdown);
+    walk(document.blocks())
+        .map(|text| text.replace('\u{FFFC}', "").trim().to_string())
+        .unwrap_or_default()
+}
+
 /// What an unnamed writing is called (`UNTITLED` in new-writing.js).
 const UNTITLED: &str = "Untitled";
 
@@ -777,6 +796,17 @@ impl EditorView {
     }
 
     fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
+        self.save_now(cx);
+    }
+
+    /// Writes the writing out if it has changes, before it is closed.
+    pub fn save_if_dirty(&mut self, cx: &mut Context<Self>) {
+        if self.is_dirty() {
+            self.save_now(cx);
+        }
+    }
+
+    fn save_now(&mut self, cx: &mut Context<Self>) {
         let Some(path) = &self.path else { return };
         match std::fs::write(path, markdown::to_markdown(self.editor.document())) {
             Ok(()) => {
@@ -855,13 +885,7 @@ impl EditorView {
         } else {
             layout.writer_title_size
         };
-        let family = if layout.writer_heading_display {
-            theme::DISPLAY
-        } else if layout.writer_serif {
-            theme::SERIF
-        } else {
-            theme::SANS
-        };
+        let family = theme.title_family();
         let (color, text) = match (name.is_empty(), paper) {
             (false, true) => (colors.paper_ink.into(), name),
             (false, false) => (colors.foreground.into(), name),
@@ -1808,4 +1832,19 @@ fn now_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::last_words;
+
+    #[test]
+    fn last_words_are_the_last_text_even_inside_a_list() {
+        assert_eq!(
+            last_words("# Title\n\nFirst.\n\nSecond one.\n"),
+            "Second one."
+        );
+        assert_eq!(last_words("Intro.\n\n- a\n- the end\n\n---\n"), "the end");
+        assert_eq!(last_words(""), "");
+    }
 }
