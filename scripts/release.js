@@ -49,7 +49,7 @@ const FILES = [
   // The first `version =` in Cargo.toml is the one under [package].
   { path: 'src-tauri/Cargo.toml', pattern: /^(version\s*=\s*")([^"]+)(")/m },
   {
-    path: 'src-tauri/Cargo.lock',
+    path: 'Cargo.lock',
     pattern: /(\[\[package\]\]\nname = "memoire"\nversion = ")([^"]+)(")/,
   },
 ];

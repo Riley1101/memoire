@@ -79,9 +79,9 @@ view layer — see the risks.
 ## 4. Crate layout
 
 ```text
-src-tauri/
-  Cargo.toml                 workspace root (member: crates/editor-core)
-  crates/editor-core/        no tauri, no tokio, no filesystem; serde only
+Cargo.toml                   workspace root (src-tauri, crates/*)
+crates/
+  editor-core/               no tauri, no tokio, no filesystem; serde only
     src/ids.rs               BlockId, DocumentId, id generator
     src/inline.rs            MarkSet, Inline, InlineContent (flat runs)
     src/markdown.rs          parse / to_markdown, front matter, DocumentSource
@@ -100,11 +100,10 @@ src-tauri/
 
 A separate crate rather than a module in `memoire`, because "reusable" has to
 be enforced by the compiler: `editor-core` cannot reach for Tauri state, the
-config, or the filesystem even by accident. It sits under `src-tauri/` so the
-Tauri build, the existing `target/` directory and CI are untouched; moving it
-to the repo root later is a directory move and one path in `Cargo.toml`.
+config, or the filesystem even by accident. It lives in the root workspace
+next to the Tauri crate, so the GPUI app (`docs/gpui-rewrite.md`) uses it too.
 
-`src-tauri/Cargo.toml` became the workspace root. Nothing else about the
+In Phase 2 `src-tauri/Cargo.toml` became the workspace root (since moved to the repo root for the GPUI app). Nothing else about the
 `memoire` crate changed in Phase 2 — it does not yet depend on `editor-core`.
 
 ## 5. Model decisions worth reviewing

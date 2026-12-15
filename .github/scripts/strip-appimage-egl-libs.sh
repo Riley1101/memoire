@@ -27,7 +27,7 @@ EXCLUDE_PATTERNS=(
 
 APPIMAGETOOL_URL_BASE="https://github.com/AppImage/appimagetool/releases/download/continuous"
 
-mapfile -t appimages < <(find src-tauri/target -type f -path '*/bundle/appimage/*.AppImage' 2>/dev/null)
+mapfile -t appimages < <(find target -type f -path '*/bundle/appimage/*.AppImage' 2>/dev/null)
 
 if [[ ${#appimages[@]} -eq 0 ]]; then
   echo "strip-appimage-egl-libs: no AppImage found, nothing to do."

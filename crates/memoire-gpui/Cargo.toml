@@ -1,0 +1,15 @@
+[package]
+name = "memoire-gpui"
+version = "0.1.0"
+edition = "2024"
+description = "Memoire on GPUI: the native shell replacing the Tauri webview."
+license = "MIT"
+
+[[bin]]
+name = "memoire-gpui"
+path = "src/main.rs"
+
+[dependencies]
+editor-core = { path = "../editor-core" }
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
