@@ -11,6 +11,10 @@
   import EditorDocRefMenu from './editor-doc-ref-menu.svelte';
   import EditorLinkPopover from './editor-link-popover.svelte';
   import { RustNotes } from '$lib/editor/notes-surface.svelte.js';
+  import { RustRevise } from '$lib/editor/revise-surface.svelte.js';
+  import EditorReviseActions from './editor-revise-actions.svelte';
+  import { reviseState } from '$lib/runes/revise.svelte.js';
+  import { openText, close as closeRustDocument } from '$lib/rust-editor.js';
   import { addNoteOnSelection } from '$lib/components/plugins/margin-notes.js';
   import {
     buildFindRegex,
@@ -388,9 +392,33 @@
   /** Margin notes on the engine path: their highlights and where they are. */
   const rustNotes = new RustNotes(() => rustSurface);
 
-  /** What the surface draws: notes and mentions, with any search matches over them. */
+  /**
+   * Revise mode on the engine path. An earlier version is read into blocks by
+   * opening it in the engine under a name no writing can have, then closing it.
+   */
+  const rustRevise = new RustRevise(() =>
+    rustSurface
+      ? {
+          snapshot: () => rustSurface?.snapshot() ?? null,
+          select: (anchor, head) => rustSurface?.select(anchor, head) ?? Promise.resolve(),
+          runAsOneEdit: (commands) => rustSurface?.runAsOneEdit(commands) ?? Promise.resolve(),
+          focus: () => rustSurface?.focus(),
+          parse: async (body) => {
+            const name = `\u0000revise/${currentName}`;
+            try {
+              return (await openText(name, body)).blocks;
+            } finally {
+              closeRustDocument(name).catch(() => {});
+            }
+          },
+        }
+      : null
+  );
+
+  /** What the surface draws: notes, changes and mentions, with any search matches over them. */
   let rustDecorations = $derived([
     ...rustNotes.decorations,
+    ...rustRevise.decorations,
     ...rustMentions,
     ...(rustSearch ? findDecorations(rustMatches, rustCurrent) : []),
   ]);
@@ -523,6 +551,7 @@
     }
     if (update.blocks.length > 0) scheduleRustCount();
     rustNotes.update(update);
+    rustRevise.update(update);
   }
 
   /**
@@ -627,6 +656,7 @@
     editorState.focusEditor = () => rustSurface?.focus();
     editorState.revealPending = revealRustPending;
     notesState.surface = rustNotes.surface;
+    reviseState.surface = rustRevise.surface;
     editorState.find = {
       search: (regex, useGroups) => {
         rustSearch = regex ? { regex, useGroups } : null;
@@ -680,6 +710,8 @@
       editorState.revealPending = null;
       if (notesState.surface === rustNotes.surface) notesState.surface = null;
       rustNotes.close();
+      if (reviseState.surface === rustRevise.surface) reviseState.surface = null;
+      rustRevise.close();
       rustSearch = null;
       if (rustCountTimer) clearTimeout(rustCountTimer);
       rustCountTimer = null;
@@ -772,6 +804,7 @@
             rustSelection = info;
             writingState.updateSelection(info && !info.collapsed ? info.text : '');
             rustNotes.caretMoved();
+            rustRevise.caretMoved();
           }}
           onlink={() => rustLinkPopover?.edit({ allowInsert: false }) ?? false}
           onerror={(message) => toast.error('Editor error', message)}
@@ -789,6 +822,7 @@
           onlink={() => rustLinkPopover?.edit()}
         />
         <EditorLinkPopover bind:this={rustLinkPopover} info={rustSelection} surface={rustSurface} />
+        <EditorReviseActions revise={rustRevise} surface={rustSurface} />
         <EditorDocRefMenu info={rustSelection} surface={rustSurface} />
       {:else}
         <Editor defaultValue={parsed.body} {onSave} autofocus={draft} {codexEntities} />

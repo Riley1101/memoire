@@ -1269,6 +1269,41 @@
     background-color: color-mix(in oklab, var(--binder-ochre) 28%, transparent);
   }
 
+  /* Revise mode: words added since the earlier version are underlined; words
+     taken out are drawn struck through where they were, by a pseudo-element
+     on the character beside them, so they never enter the text. */
+  .rust-editor :global(.revise-added) {
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklab, var(--binder-sage) 70%, transparent);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 0.22em;
+    background-color: color-mix(in oklab, var(--binder-sage) 8%, transparent);
+    border-radius: 2px;
+  }
+  .rust-editor :global(.revise-added.revise-active) {
+    background-color: color-mix(in oklab, var(--binder-sage) 18%, transparent);
+  }
+  .rust-editor :global(.revise-removed-before)::before,
+  .rust-editor :global(.revise-removed-after)::after {
+    content: attr(data-removed);
+    text-decoration: line-through;
+    text-decoration-color: color-mix(in oklab, var(--binder-clay) 70%, transparent);
+    color: var(--muted-foreground);
+    opacity: 0.75;
+    user-select: none;
+  }
+  .rust-editor :global(.revise-removed-before)::before {
+    margin-right: 0.25em;
+  }
+  .rust-editor :global(.revise-removed-after)::after {
+    margin-left: 0.25em;
+  }
+  .rust-editor :global(.revise-active.revise-removed-before)::before,
+  .rust-editor :global(.revise-active.revise-removed-after)::after {
+    opacity: 1;
+    background-color: color-mix(in oklab, var(--binder-clay) 10%, transparent);
+  }
+
   .rust-editor :global(.mark-bold) {
     font-weight: 700;
   }
