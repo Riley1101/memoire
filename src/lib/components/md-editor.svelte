@@ -10,6 +10,8 @@
   import EditorSlashMenu from './editor-slash-menu.svelte';
   import EditorDocRefMenu from './editor-doc-ref-menu.svelte';
   import EditorLinkPopover from './editor-link-popover.svelte';
+  import { RustNotes } from '$lib/editor/notes-surface.svelte.js';
+  import { addNoteOnSelection } from '$lib/components/plugins/margin-notes.js';
   import {
     buildFindRegex,
     findAll,
@@ -383,10 +385,15 @@
     return mentionDecorations(rustSurface?.snapshot()?.blocks ?? [], codexEntities);
   });
 
-  /** What the surface draws: the mentions, with any search matches over them. */
-  let rustDecorations = $derived(
-    rustSearch ? [...rustMentions, ...findDecorations(rustMatches, rustCurrent)] : rustMentions
-  );
+  /** Margin notes on the engine path: their highlights and where they are. */
+  const rustNotes = new RustNotes(() => rustSurface);
+
+  /** What the surface draws: notes and mentions, with any search matches over them. */
+  let rustDecorations = $derived([
+    ...rustNotes.decorations,
+    ...rustMentions,
+    ...(rustSearch ? findDecorations(rustMatches, rustCurrent) : []),
+  ]);
 
   /**
    * Rescans for the active search, keeping the writer on the match they were
@@ -494,6 +501,7 @@
     const text = plainTextOf(state.blocks);
     rustLargeDoc = text.length > RUST_LARGE_DOC;
     writingState.updateDocument(text);
+    rustNotes.open(state);
     // A project search that opened this writing lands on its match.
     if (editorState.pendingReveal) revealRustPending();
   }
@@ -514,6 +522,7 @@
       );
     }
     if (update.blocks.length > 0) scheduleRustCount();
+    rustNotes.update(update);
   }
 
   /**
@@ -617,6 +626,7 @@
     };
     editorState.focusEditor = () => rustSurface?.focus();
     editorState.revealPending = revealRustPending;
+    notesState.surface = rustNotes.surface;
     editorState.find = {
       search: (regex, useGroups) => {
         rustSearch = regex ? { regex, useGroups } : null;
@@ -668,6 +678,8 @@
       editorState.focusEditor = null;
       editorState.find = null;
       editorState.revealPending = null;
+      if (notesState.surface === rustNotes.surface) notesState.surface = null;
+      rustNotes.close();
       rustSearch = null;
       if (rustCountTimer) clearTimeout(rustCountTimer);
       rustCountTimer = null;
@@ -759,6 +771,7 @@
           onselection={(info) => {
             rustSelection = info;
             writingState.updateSelection(info && !info.collapsed ? info.text : '');
+            rustNotes.caretMoved();
           }}
           onlink={() => rustLinkPopover?.edit({ allowInsert: false }) ?? false}
           onerror={(message) => toast.error('Editor error', message)}
@@ -768,6 +781,7 @@
           info={rustSelection}
           surface={rustSurface}
           onlink={() => rustLinkPopover?.edit()}
+          onnote={() => addNoteOnSelection()}
         />
         <EditorSlashMenu
           info={rustSelection}

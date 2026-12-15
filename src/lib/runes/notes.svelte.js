@@ -21,6 +21,19 @@ import { editorState } from '$lib/runes/editor.svelte.js';
  * @property {string} at - When it was left (ISO 8601).
  */
 
+/**
+ * What the mounted editor does for margin notes: only it knows how to draw a
+ * highlight, follow it through edits and find it on screen. Milkdown and the
+ * Rust surface each register one, so the cards and the margin don't have to
+ * know which editor is open.
+ * @typedef {Object} NotesSurface
+ * @property {() => string | null} add - Leaves a note on the selection; its id.
+ * @property {(id: string) => void} remove - Takes a note's highlight away.
+ * @property {(id: string) => void} reveal - Selects a note's text and scrolls to it.
+ * @property {(page: HTMLElement) => { id: string, top: number }[]} measure -
+ *   The top of each placed note's first line, relative to `page`, top to bottom.
+ */
+
 /** @param {unknown} n @returns {n is Note} */
 function isNote(n) {
   const note = /** @type {Record<string, unknown>} */ (n);
@@ -84,6 +97,12 @@ class NotesState {
    * there isn't, the scene panel shows them instead.
    */
   marginVisible = $state(false);
+
+  /**
+   * Registered by the mounted editor; null when none is open.
+   * @type {NotesSurface | null}
+   */
+  surface = null;
 
   /** Bumped whenever the document moves under the notes, so the margin can re-measure. */
   layoutVersion = $state(0);

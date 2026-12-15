@@ -29,7 +29,9 @@
     blockText,
     positionOf,
     rectOfSelection,
+    rectAt,
   } from '$lib/editor/dom.js';
+  import { revealElement } from '$lib/components/plugins/reveal.js';
   import {
     commandsForCharacter,
     mightBeRule,
@@ -249,6 +251,28 @@
       },
     ]);
     revealBlock(blockId, 'auto');
+  }
+
+  /**
+   * Selects from one engine position to another — across blocks if need be —
+   * and scrolls the head into view. How a margin note's text is revealed.
+   * @param {EditorPosition} anchor
+   * @param {EditorPosition} head
+   */
+  export async function select(anchor, head) {
+    await send([{ command: 'setSelection', anchor, head }]);
+    const element = elementOf(head.block);
+    if (element) revealElement(element);
+    root?.focus();
+  }
+
+  /**
+   * Where an engine position is drawn on screen, or null while its block isn't
+   * rendered — what ProseMirror's `coordsAtPos` gave the margin.
+   * @param {EditorPosition} position
+   */
+  export function rectOf(position) {
+    return root ? rectAt(root, position) : null;
   }
 
   /**
@@ -1229,6 +1253,20 @@
   .rust-editor :global(.deco-grammar) {
     text-decoration: underline wavy color-mix(in oklab, #ef4444 70%, transparent);
     text-decoration-skip-ink: none;
+  }
+
+  /* Text under a margin note: a light wash and an underline, in ochre so it
+     never reads as a search hit or a link — as in the Milkdown editor. */
+  .rust-editor :global(.margin-note) {
+    background-color: color-mix(in oklab, var(--binder-ochre) 14%, transparent);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklab, var(--binder-ochre) 50%, transparent);
+    text-decoration-thickness: 1.5px;
+    text-underline-offset: 0.22em;
+    border-radius: 2px;
+  }
+  .rust-editor :global(.margin-note-active) {
+    background-color: color-mix(in oklab, var(--binder-ochre) 28%, transparent);
   }
 
   .rust-editor :global(.mark-bold) {

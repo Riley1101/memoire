@@ -91,6 +91,7 @@ export const marginNotesPlugin = $prose(() => {
       },
     },
     view(view) {
+      notesState.surface = milkdownNotes;
       // The writing's notes were loaded with its metadata just before the
       // editor was made; place them once the view exists.
       queueMicrotask(() => {
@@ -120,6 +121,7 @@ export const marginNotesPlugin = $prose(() => {
           report();
         },
         destroy() {
+          if (notesState.surface === milkdownNotes) notesState.surface = null;
           notesState.anchors = {};
           notesState.activeId = null;
         },
@@ -133,7 +135,7 @@ export const marginNotesPlugin = $prose(() => {
  * the writer to type it.
  * @returns {string | null} The new note's id.
  */
-export function addNoteOnSelection() {
+function addOnSelection() {
   const view = openView();
   if (!view) return null;
   const { state } = view;
@@ -159,14 +161,10 @@ export function addNoteOnSelection() {
   return note.id;
 }
 
-/**
- * Removes a note and its highlight.
- * @param {string} id
- */
-export async function deleteNote(id) {
+/** @param {string} id */
+function removeHighlight(id) {
   const view = openView();
   if (view) view.dispatch(view.state.tr.setMeta(key, { remove: id }).setMeta('addToHistory', false));
-  await notesState.remove(id);
 }
 
 /**
@@ -179,11 +177,8 @@ export async function saveNote(id, text) {
   await notesState.write(id, text);
 }
 
-/**
- * Selects the text a note is on and brings it into view.
- * @param {string} id
- */
-export function revealNote(id) {
+/** @param {string} id */
+function reveal(id) {
   const view = openView();
   const at = notesState.anchors[id];
   if (!view || !at) return;
@@ -193,11 +188,10 @@ export function revealNote(id) {
 }
 
 /**
- * The page-relative top of each placed note's first line, for the margin.
  * @param {HTMLElement} surface - The element the margin is laid out against.
  * @returns {{ id: string, top: number }[]}
  */
-export function measureNotes(surface) {
+function measure(surface) {
   const view = openView();
   if (!view) return [];
   const base = surface.getBoundingClientRect().top;
@@ -212,4 +206,42 @@ export function measureNotes(surface) {
     })
     .filter((n) => n !== null)
     .sort((a, b) => a.top - b.top);
+}
+
+/** @type {import('$lib/runes/notes.svelte.js').NotesSurface} */
+const milkdownNotes = { add: addOnSelection, remove: removeHighlight, reveal, measure };
+
+/**
+ * Leaves a new note on the selected text, in whichever editor is open. The
+ * note's card then opens for the writer to type it.
+ * @returns {string | null} The new note's id.
+ */
+export function addNoteOnSelection() {
+  return notesState.surface?.add() ?? null;
+}
+
+/**
+ * Removes a note and its highlight.
+ * @param {string} id
+ */
+export async function deleteNote(id) {
+  notesState.surface?.remove(id);
+  await notesState.remove(id);
+}
+
+/**
+ * Selects the text a note is on and brings it into view.
+ * @param {string} id
+ */
+export function revealNote(id) {
+  notesState.surface?.reveal(id);
+}
+
+/**
+ * The page-relative top of each placed note's first line, for the margin.
+ * @param {HTMLElement} page - The element the margin is laid out against.
+ * @returns {{ id: string, top: number }[]}
+ */
+export function measureNotes(page) {
+  return notesState.surface?.measure(page) ?? [];
 }
