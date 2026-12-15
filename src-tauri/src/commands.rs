@@ -61,47 +61,7 @@ pub async fn update_file(
     content: &str,
     state: State<'_, AppState>,
 ) -> Result<File, String> {
-    save_writing(&state, &name, content).await
-}
-
-/// Writes a writing and records the new version. Both `update_file` (the
-/// Milkdown editor's save) and `editor_save` (the Rust engine's) go through
-/// here, so a save means the same thing whichever editor made it: one file
-/// write, one version in the undo tree, one file-watcher event for the indexer.
-pub(crate) async fn save_writing(
-    state: &AppState,
-    name: &str,
-    content: &str,
-) -> Result<File, String> {
-    let config = state.config.lock().await;
-    let path = fs::resolve_in(&config.content_directory, name).map_err(|e| e.to_string())?;
-    drop(config);
-
-    let last_modified = std::fs::metadata(&path)
-        .and_then(|m: std::fs::Metadata| m.modified())
-        .ok()
-        .and_then(|t: std::time::SystemTime| {
-            t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok()
-        })
-        .map(|d: std::time::Duration| d.as_secs())
-        .unwrap_or(0);
-    let folder = name.split_once('/').map(|(dir, _)| dir.to_string());
-    let file_to_update = File {
-        path,
-        name: name.to_string(),
-        last_modified,
-        folder,
-    };
-
-    let result = fs::update_file(&file_to_update, content).map_err(|e| e.to_string());
-
-    let mut undo_tree = state.undotree.lock().await;
-    undo_tree.add_change(&file_to_update.name, content);
-    undo_tree
-        .save()
-        .map_err(|e| e.to_string())
-        .unwrap_or_else(|e| eprintln!("Failed to save undo tree: {}", e));
-    result
+    state.save_writing(&name, content).await
 }
 
 /// Deletes a writing by moving it to the trash, where it can be put back.
@@ -222,33 +182,11 @@ pub async fn rename_file(
 
 #[tauri::command]
 pub async fn read_file(name: String, state: State<'_, AppState>) -> Result<String, String> {
-    let mut undo_tree = state.undotree.lock().await;
-
-    if let Some(content) = undo_tree.current_content(&name) {
-        return Ok(content);
-    }
-
-    // Drop the lock on the undo_tree before acquiring the config lock
-    drop(undo_tree);
-
-    let config = state.config.lock().await;
-    let path = fs::resolve_in(&config.content_directory, &name).map_err(|e| e.to_string())?;
-    let last_modified = std::fs::metadata(&path)
-        .and_then(|m: std::fs::Metadata| m.modified())
-        .ok()
-        .and_then(|t: std::time::SystemTime| {
-            t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok()
-        })
-        .map(|d: std::time::Duration| d.as_secs())
-        .unwrap_or(0);
-    let folder = name.split_once('/').map(|(dir, _)| dir.to_string());
-    let file = File {
-        path,
-        name,
-        last_modified,
-        folder,
-    };
-    file.read_content().map_err(|e| e.to_string())
+    // A missing writing is the same I/O error it always was.
+    state
+        .read_writing(&name)
+        .await?
+        .ok_or_else(|| crate::error::FileError::Io(std::io::ErrorKind::NotFound.into()).to_string())
 }
 
 /// Batched version of `read_file`: resolves and reads many files in one IPC
@@ -478,15 +416,11 @@ pub async fn get_index_status(state: State<'_, AppState>) -> Result<IndexStatus,
 /// that changed since the last pass are read, so this is cheap to call. `force`
 /// re-reads every note; unchanged paragraphs are still not re-embedded.
 #[tauri::command]
-pub async fn reindex_notes(
-    force: Option<bool>,
-    handle: tauri::AppHandle,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
+pub async fn reindex_notes(force: Option<bool>, state: State<'_, AppState>) -> Result<(), String> {
     if !state.config.lock().await.ai_enabled {
         return Err("AI is disabled. Enable it in Settings before indexing notes.".to_string());
     }
-    state.indexer.request(&handle, force.unwrap_or(false));
+    state.indexer.request(&state, force.unwrap_or(false));
     Ok(())
 }
 
@@ -1246,7 +1180,6 @@ const CODEX_DRAFT_PASSAGES: usize = 20_000;
 pub async fn codex_draft(
     path: String,
     keys: Vec<String>,
-    handle: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<crate::codex::SheetDraft, String> {
     let (content_dir, ai_enabled) = {
@@ -1307,8 +1240,7 @@ pub async fn codex_draft(
     let want_summary = entity.summary.is_empty();
     let message = crate::codex::draft_message(&entity, &keys, &passages);
     let reply =
-        crate::workers::complete_once(&handle, crate::prompts::CODEX_DRAFT_PROMPT, &message)
-            .await?;
+        crate::workers::complete_once(&state, crate::prompts::CODEX_DRAFT_PROMPT, &message).await?;
     let draft: crate::codex::SheetDraft = providers::parse_json_reply(&reply).map_err(|_| {
         "The model's answer couldn't be read. Try again, or use a larger model.".to_string()
     })?;

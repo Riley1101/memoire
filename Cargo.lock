@@ -6144,14 +6144,35 @@ dependencies = [
 name = "memoire"
 version = "0.3.3"
 dependencies = [
+ "dirs 6.0.0",
+ "editor-core",
+ "fix-path-env",
+ "memoire-core",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-devtools",
+ "tauri-plugin-dialog",
+ "tauri-plugin-fs",
+ "tauri-plugin-log",
+ "tauri-plugin-opener",
+ "tauri-plugin-updater",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
+name = "memoire-core"
+version = "0.1.0"
+dependencies = [
  "aho-corasick",
  "chrono",
  "dashmap",
  "dirs 6.0.0",
  "docx-rs",
- "editor-core",
  "epub-builder",
- "fix-path-env",
  "futures-util",
  "git2",
  "hex",
@@ -6166,14 +6187,6 @@ dependencies = [
  "serde_yaml",
  "sha2 0.10.9",
  "surrealdb",
- "tauri",
- "tauri-build",
- "tauri-plugin-devtools",
- "tauri-plugin-dialog",
- "tauri-plugin-fs",
- "tauri-plugin-log",
- "tauri-plugin-opener",
- "tauri-plugin-updater",
  "tempfile",
  "thiserror 2.0.20",
  "tokio",

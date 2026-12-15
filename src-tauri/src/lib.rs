@@ -1,44 +1,28 @@
-mod chunker;
-mod codex;
+//! The Tauri shell: the webview's commands and window wiring over
+//! `memoire-core`, which holds everything the app actually does.
+
 mod commands;
-mod config;
-mod dropbox;
 mod editor;
-mod error;
-mod export;
 
-mod fs;
-mod git;
-mod import;
-mod indexer;
-mod memory;
-mod pdf;
-mod prompts;
-mod providers;
-mod responses;
-mod rtf;
-mod search;
-mod trash;
-mod undotree;
-mod utils;
-mod workers;
+// The backend's modules, under the names the commands already use.
+use memoire_core::{
+    codex, config, dropbox, error, export, fs, git, import, memory, prompts, providers, responses,
+    search, trash, undotree, utils, workers,
+};
 
-use config::{AppConfig, SyncProvider};
-use tauri::Manager;
-use tokio::sync::Mutex;
-use undotree::UndoTree;
-use workers::LlmEventService;
+use std::sync::Arc;
+use tauri::{Emitter, Manager};
 
-use crate::memory::Memory;
+/// The shared backend state, as every command receives it.
+type AppState = Arc<memoire_core::AppState>;
 
-pub struct AppState {
-    config: Mutex<AppConfig>,
-    /// Documents open in the Rust editor engine, one per writing.
-    editors: editor::Sessions,
-    undotree: Mutex<UndoTree>,
-    memory: Memory,
-    indexer: indexer::Indexer,
-    workers: LlmEventService,
+/// Delivers backend events to the webview under their existing names.
+struct WebviewEvents(tauri::AppHandle);
+
+impl memoire_core::EventSink for WebviewEvents {
+    fn emit(&self, event: &str, payload: serde_json::Value) {
+        let _ = self.0.emit(event, payload);
+    }
 }
 
 /// How long the exit path waits for the editor to write out unsaved text.
@@ -74,53 +58,11 @@ async fn flush_unsaved(app_handle: &tauri::AppHandle) {
     }
 }
 
-/// Pushes writing to the preferred remote when auto-push on exit is turned on.
-/// Runs when the main window closes, and before an update is installed.
+/// Writes out unsaved text, then runs the backend's on-exit sync. Runs when the
+/// main window closes, and before an update is installed.
 async fn run_exit_tasks(app_handle: &tauri::AppHandle) {
     flush_unsaved(app_handle).await;
-
-    let state = app_handle.state::<AppState>();
-    // Only the preferred storage pushes on exit, so closing
-    // the app never fans the same writing out to two remotes.
-    let (should_push, content_dir, dropbox_folder) = {
-        let config = state.config.lock().await;
-        let provider = config.sync_provider.clone();
-        (
-            provider == SyncProvider::Github
-                && config.auto_push_on_exit
-                && config.github_repo.is_some(),
-            config.content_directory.clone(),
-            (provider == SyncProvider::Dropbox && config.dropbox_auto_push_on_exit)
-                .then(|| config.dropbox_folder.clone())
-                .flatten(),
-        )
-    };
-
-    if should_push {
-        if let Ok(Some(token)) = git::load_token() {
-            if let Ok(user) = git::fetch_github_user(&token).await {
-                let author_name = user.name.unwrap_or_else(|| user.login.clone());
-                let author_email = format!("{}@users.noreply.github.com", user.login);
-                let message = format!(
-                    "Auto-sync on exit — {}",
-                    chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
-                );
-                let _ = git::commit_and_push(
-                    &content_dir,
-                    &message,
-                    &token,
-                    &author_name,
-                    &author_email,
-                );
-            }
-        }
-    }
-
-    if let Some(folder) = dropbox_folder {
-        if let Err(e) = dropbox::push(&content_dir, &folder).await {
-            eprintln!("Dropbox auto-push on exit failed: {e}");
-        }
-    }
+    app_handle.state::<AppState>().sync_on_exit().await;
 }
 
 /// Runs the on-exit sync ahead of installing an update. The frontend calls this
@@ -137,72 +79,12 @@ fn restart_app(app_handle: tauri::AppHandle) {
     app_handle.restart();
 }
 
-/// Everything `setup` needs that can fail before there is a window to report
-/// the failure in.
-struct Startup {
-    config: AppConfig,
-    undo_tree: UndoTree,
-    memory: Memory,
-    manifest: std::path::PathBuf,
-}
-
-/// Loads the config, version history and note database. Returns a message fit
-/// to show the user rather than panicking: a corrupt config or database used
-/// to kill the process with no window and no explanation.
-async fn load_startup() -> Result<Startup, String> {
-    let config_path = utils::get_app_dir()
-        .map_err(|e| format!("Could not find your application data folder: {e}"))?
-        .join("config.yaml");
-
-    let config_path_str = config_path.to_str().ok_or_else(|| {
-        format!(
-            "The config path {} is not valid UTF-8.",
-            config_path.display()
-        )
-    })?;
-
-    config::AppConfig::init_default_config(config_path_str)
-        .map_err(|e| format!("Could not create {}: {e}", config_path.display()))?;
-
-    let config = config::AppConfig::load(config_path_str)
-        .map_err(|e| format!("Could not read {}: {e}", config_path.display()))?;
-
-    let memory = Memory::new()
-        .await
-        .map_err(|e| format!("Could not open the note database: {e}"))?;
-
-    // History is the one piece we can do without: carry on, saying so.
-    let undo_tree = UndoTree::load(&config.undotree_dir).unwrap_or_else(|e| {
-        eprintln!(
-            "Could not open version history at {}: {e}. History will not be kept this session.",
-            config.undotree_dir.display()
-        );
-        UndoTree::new()
-    });
-
-    let manifest = utils::get_app_dir()
-        .map_err(|e| format!("Could not find your application data folder: {e}"))?
-        .join("db/index-manifest.json");
-
-    Ok(Startup {
-        config,
-        undo_tree,
-        memory,
-        manifest,
-    })
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub async fn run() {
-    let startup = load_startup().await;
+    let startup = memoire_core::load_startup().await;
 
     #[cfg(debug_assertions)]
     let devtools = tauri_plugin_devtools::init();
-
-    let watch_dir = startup
-        .as_ref()
-        .ok()
-        .map(|s| s.config.content_directory.clone());
 
     let mut startup = Some(startup);
 
@@ -240,41 +122,12 @@ pub async fn run() {
                 }
             };
 
-            let app_handle = app.handle().clone();
-            let app_state = AppState {
-                config: Mutex::new(startup.config),
-                editors: editor::Sessions::default(),
-                undotree: Mutex::new(startup.undo_tree),
-                memory: startup.memory,
-                indexer: indexer::Indexer::new(startup.manifest),
-                workers: LlmEventService::new(app_handle),
-            };
-            app.manage(app_state);
-
-            // Keeps the note index current when notes change on disk. The frontend
-            // asks for a first pass on startup.
-            if let Some(dir) = watch_dir.clone() {
-                match trash::purge_expired(&dir) {
-                    Ok(n) if n > 0 => {
-                        println!(
-                            "Removed {n} item(s) from the trash after {} days.",
-                            trash::RETENTION_DAYS
-                        )
-                    }
-                    Err(e) => eprintln!("Could not tidy the trash: {e}"),
-                    _ => {}
-                }
-            }
-
-            if let Some(watch_dir) = watch_dir.clone() {
-                if let Err(e) = app
-                    .state::<AppState>()
-                    .indexer
-                    .watch(app.handle(), &watch_dir)
-                {
-                    eprintln!("Could not watch {} for changes: {e}", watch_dir.display());
-                }
-            }
+            // Keeps the note index current when notes change on disk; the
+            // frontend asks for a first pass on startup.
+            let events = Arc::new(WebviewEvents(app.handle().clone()));
+            let state: AppState = memoire_core::AppState::start(startup, events);
+            app.manage(state);
+            app.manage(editor::Sessions::default());
 
             if let Some(window) = app.get_webview_window("main") {
                 let app_handle = app.handle().clone();
@@ -294,7 +147,6 @@ pub async fn run() {
                         tauri::async_runtime::spawn(async move {
                             // The push can take seconds on a slow network; let
                             // the window say so instead of just sitting there.
-                            use tauri::Emitter;
                             let _ = app_handle.emit("memoire://closing", ());
 
                             run_exit_tasks(&app_handle).await;

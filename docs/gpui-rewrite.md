@@ -20,9 +20,10 @@ Cargo.toml              workspace root (src-tauri, crates/*)
 rust-toolchain.toml     1.100: gpui 0.3 needs a newer std than 1.97
 crates/
   editor-core/          the engine, unchanged (moved from src-tauri/crates/)
-  memoire-core/         (Phase 0) backend with no Tauri in it
+  memoire-core/         backend with no Tauri in it: AppState, writings, history,
+                        codex, search, export, sync, indexer, AI workers
   memoire-gpui/         the new app
-src-tauri/              Tauri shell; becomes thin wrappers over memoire-core
+src-tauri/              Tauri shell: commands, editor wire format, window wiring
 src/                    Svelte UI, frozen as the behaviour reference
 ```
 
@@ -33,7 +34,7 @@ Run: `cargo run -p memoire-gpui -- path/to/writing.md`
 | Phase | Work | Gate |
 | --- | --- | --- |
 | Setup | Root workspace, `memoire-gpui` drawing an `editor-core` document read-only | done |
-| 0 | Extract `memoire-core`: fs, undotree, codex, search, export, git, dropbox, workers. `tauri::State` → plain `AppState`, `AppHandle.emit` → an event sink. Tauri app unchanged in behaviour | Tauri app builds and runs |
+| 0 | Extract `memoire-core`: fs, undotree, codex, search, export, git, dropbox, workers. `tauri::State` → plain `AppState`, `AppHandle.emit` → an event sink. Tauri app unchanged in behaviour | done |
 | 1 | **Editor spike**: caret, selection, typing, IME, undo, marks through `editor-core` commands; virtualised scrolling | go / no-go (below) |
 | 2 | Shell: window frame, sidebar, binder tree, library list/grid, ⌘K, theme tokens from `progress.md` | |
 | 3 | Editor features: find, outline, margin notes, link popover, Revise, slash menu, stats, history | |
@@ -48,6 +49,23 @@ All must hold, or the rewrite stops and the Tauri app loses nothing:
 2. A 100k-character document types and scrolls without visible lag.
 3. Spellcheck squiggles from a Rust dictionary (`spellbook` + Hunspell dictionaries).
 4. Copy and paste of Markdown and HTML (rich paste is a feature today).
+
+## The core seam (Phase 0)
+
+- A UI owns an `Arc<memoire_core::AppState>`, made by `load_startup()` then
+  `AppState::start(startup, events)`. `start` also tidies the trash and
+  watches the content directory for the indexer.
+- Background work reports through `EventSink::emit(event, json)`, with the
+  event names the Svelte app already listens for (`index-progress`, chat
+  stream events). Tauri forwards them to the webview; GPUI will turn them into
+  entity updates.
+- `read_writing` / `save_writing` are the one read and save path: version
+  history first, then disk; one write, one version, one watcher event.
+- `sync_on_exit` is the auto-push. Writing out unsaved text first is the UI's
+  job (the webview flush in Tauri).
+- Most Tauri commands still hold their own glue (lock config, call a module).
+  Move a command's body into `AppState` when the GPUI app first needs it,
+  rather than all at once.
 
 ## Known gaps and risks
 

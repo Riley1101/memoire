@@ -19,8 +19,8 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, Manager};
 
 /// Changes are gathered for this long before a pass starts, so an autosave
 /// or a pull that touches many files triggers one pass, not one per file.
@@ -215,35 +215,34 @@ impl Indexer {
     /// running; any number of requests made during a pass collapse into one
     /// more. Reports `index-progress`, then `index-complete` or `index-error`.
     /// `force` re-reads every note instead of trusting the manifest.
-    pub fn request(&self, handle: &AppHandle, force: bool) {
+    pub fn request(&self, app: &Arc<AppState>, force: bool) {
         if force {
             self.pending_force.store(true, Ordering::SeqCst);
         }
         self.pending_full.store(true, Ordering::SeqCst);
-        self.start(handle);
+        self.start(app);
     }
 
     /// Like `request`, but the pass only checks `paths` (notes under the content
     /// directory, which may since have been deleted), unless a full pass is also
     /// pending.
-    fn request_notes(&self, handle: &AppHandle, paths: HashSet<PathBuf>) {
+    fn request_notes(&self, app: &Arc<AppState>, paths: HashSet<PathBuf>) {
         self.pending_paths
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .extend(paths);
-        self.start(handle);
+        self.start(app);
     }
 
-    fn start(&self, handle: &AppHandle) {
+    fn start(&self, app: &Arc<AppState>) {
         // Set after the pass's inputs, so a pass that sees it sees them too.
         self.pending.store(true, Ordering::SeqCst);
         if self.running.swap(true, Ordering::SeqCst) {
             return;
         }
 
-        let handle = handle.clone();
-        tauri::async_runtime::spawn(async move {
-            let state = handle.state::<AppState>();
+        let state = app.clone();
+        app.runtime.spawn(async move {
             let indexer = &state.indexer;
             loop {
                 {
@@ -263,13 +262,14 @@ impl Indexer {
                         } else {
                             Scope::Notes(paths)
                         };
-                        match indexer.run_pass(&handle, scope).await {
+                        match indexer.run_pass(&state, scope).await {
                             Ok(Some(stats)) => {
-                                let _ = handle.emit("index-complete", stats);
+                                state.events.send("index-complete", &stats);
                             }
                             Ok(None) => {}
                             Err(message) => {
-                                let _ = handle
+                                state
+                                    .events
                                     .emit("index-error", serde_json::json!({ "message": message }));
                             }
                         }
@@ -289,12 +289,7 @@ impl Indexer {
     /// One pass over the content directory, or over just the notes in `scope`.
     /// Returns `None` when AI is off, or there is no OpenRouter key to embed
     /// with, and nothing was indexed.
-    async fn run_pass(
-        &self,
-        handle: &AppHandle,
-        scope: Scope,
-    ) -> Result<Option<IndexStats>, String> {
-        let state = handle.state::<AppState>();
+    async fn run_pass(&self, state: &AppState, scope: Scope) -> Result<Option<IndexStats>, String> {
         let content_dir = {
             let config = state.config.lock().await;
             if !config.ai_enabled {
@@ -395,7 +390,7 @@ impl Indexer {
 
         let total = changed.len();
         for (done, (file, mtime_ms, size)) in changed.into_iter().enumerate() {
-            let _ = handle.emit(
+            state.events.emit(
                 "index-progress",
                 serde_json::json!({ "done": done, "total": total, "current": file.name }),
             );
@@ -439,7 +434,7 @@ impl Indexer {
         }
 
         if total > 0 {
-            let _ = handle.emit(
+            state.events.emit(
                 "index-progress",
                 serde_json::json!({ "done": total, "total": total, "current": null }),
             );
@@ -465,25 +460,27 @@ impl Indexer {
 
     /// Watches `dir` recursively and requests a pass whenever notes in it
     /// change. Replaces any earlier watch.
-    pub fn watch(&self, handle: &AppHandle, dir: &Path) -> Result<(), String> {
+    pub fn watch(&self, app: &Arc<AppState>, dir: &Path) -> Result<(), String> {
         // FSEvents reports resolved paths (/private/var/... for /var/...).
         let root = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
         let events_root = root.clone();
-        let handle = handle.clone();
+        // Weak: the watcher lives inside the state it reports to.
+        let app: Weak<AppState> = Arc::downgrade(app);
         let mut debouncer = new_debouncer(WATCH_DEBOUNCE, move |result: DebounceEventResult| {
-            let indexer = &handle.state::<AppState>().indexer;
+            let Some(app) = app.upgrade() else { return };
+            let indexer = &app.indexer;
             match result {
                 Ok(events) => {
                     match classify_changes(&events_root, events.iter().map(|e| e.path.as_path())) {
                         WatchChange::Nothing => {}
-                        WatchChange::Notes(paths) => indexer.request_notes(&handle, paths),
-                        WatchChange::Everything => indexer.request(&handle, false),
+                        WatchChange::Notes(paths) => indexer.request_notes(&app, paths),
+                        WatchChange::Everything => indexer.request(&app, false),
                     }
                 }
                 // Events may have been lost, so check everything.
                 Err(e) => {
                     eprintln!("Note watcher error: {e}");
-                    indexer.request(&handle, false);
+                    indexer.request(&app, false);
                 }
             }
         })

@@ -774,6 +774,9 @@ struct CountRow {
 
 /// Trait for converting a NoteDocument into a DocumentContext using embeddings.
 /// This trait defines an asynchronous method to perform the conversion.
+// Implemented only for `Memory` and called only inside this workspace, so the
+// futures' `Send`-ness is checked where they are spawned.
+#[allow(async_fn_in_trait)]
 pub trait MemoryDocumentAnalysisExt {
     /// Searches the notes in `binder`, or every note when `None`.
     async fn search_documents(

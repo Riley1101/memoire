@@ -10,10 +10,10 @@ use super::prompts::{
 use super::providers;
 use super::responses::{AutoCompleteResponse, GrammarCheckResponse, IntentResponse};
 use super::utils::ChatMode;
+use crate::AppState;
 use dashmap::DashMap;
 use serde::Serialize;
-use std::sync::Arc;
-use tauri::{AppHandle, Emitter, Manager};
+use std::sync::{Arc, Weak};
 use tokio::sync::{mpsc, Semaphore};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -62,10 +62,10 @@ impl LlmEventService {
     /// Initializes the job queue, status map, and cancellation token map.
     /// Spawns a background task to process jobs from the queue with concurrency control.
     /// # Arguments
-    /// * `app_handle` - A handle to the Tauri application for emitting events.
+    /// * `app` - The state the service belongs to; weak, since the state owns it.
     /// # Returns
     /// A new instance of `LlmEventService`.
-    pub fn new(app_handle: AppHandle) -> Self {
+    pub fn new(app: Weak<AppState>) -> Self {
         let (sender, mut receiver) = mpsc::channel::<Job>(100);
         let statuses = Arc::new(DashMap::new());
         let cancellation_tokens = Arc::new(DashMap::new());
@@ -80,7 +80,8 @@ impl LlmEventService {
                 let statuses_clone = statuses_clone.clone();
                 let cancellation_tokens_clone = cancellation_tokens_clone.clone();
                 let permit = semaphore.clone().acquire_owned().await.unwrap();
-                let app_handle = app_handle.clone();
+                // The state is gone only while the app is shutting down.
+                let Some(app) = app.upgrade() else { break };
 
                 tokio::spawn(async move {
                     statuses_clone.insert(job.id, JobStatus::Running);
@@ -90,7 +91,7 @@ impl LlmEventService {
                             Err("Cancelled".to_string())
                         }
                         res = run_chat_worker(
-                            app_handle.clone(),
+                            &app,
                             job.message.clone(),
                             job.context.clone(),
                             job.cancellation_token.clone(),
@@ -110,9 +111,9 @@ impl LlmEventService {
                         Err(e) => {
                             if !job.cancellation_token.is_cancelled() {
                                 statuses_clone.insert(job.id, JobStatus::Failed(e.to_string()));
-                                let _ = app_handle.emit(
+                                app.events.send(
                                     ChatEvents::Error.as_str(),
-                                    serde_json::json!({ "message": e }),
+                                    &serde_json::json!({ "message": e }),
                                 );
                             }
                         }
@@ -134,22 +135,20 @@ impl LlmEventService {
 /// Worker function to process a chat message using the LLM model.
 /// It streams the response back to the application and handles cancellation.
 /// # Arguments
-/// * `app_handle` - A handle to the Tauri application for emitting events.
+/// * `state` - The app state; its event sink carries the stream.
 /// * `message` - The chat message to process.
 /// * `context` - Recent history and the open document, for `ChatMode::Normal`.
 /// * `cancellation_token` - A token to signal cancellation of the chat processing.
 /// # Returns
 /// A `Result` containing the final response string or an error message.
 async fn run_chat_worker(
-    app_handle: AppHandle,
+    state: &AppState,
     message: String,
     context: ChatContext,
     cancellation_token: CancellationToken,
     mode: ChatMode,
     edit_action: Option<EditAction>,
 ) -> Result<String, String> {
-    let state: tauri::State<crate::AppState> = app_handle.state();
-
     let response = String::new();
 
     if mode == ChatMode::Normal {
@@ -166,9 +165,7 @@ async fn run_chat_worker(
             sys_prompt
         };
 
-        app_handle
-            .emit(ChatEvents::Init.as_str(), "")
-            .map_err(|e| e.to_string())?;
+        state.events.send(ChatEvents::Init.as_str(), "");
 
         let document = context
             .document_content
@@ -208,17 +205,15 @@ async fn run_chat_worker(
             .filter(|_| !route.all_notes)
             .and_then(binder_of);
 
-        app_handle
-            .emit(
-                ChatEvents::Route.as_str(),
-                serde_json::json!({
-                    "intent": route.intent.as_str(),
-                    "query": &route.query,
-                    "documentTitle": document_title,
-                    "binder": binder,
-                }),
-            )
-            .ok();
+        state.events.send(
+            ChatEvents::Route.as_str(),
+            &serde_json::json!({
+                "intent": route.intent.as_str(),
+                "query": &route.query,
+                "documentTitle": document_title,
+                "binder": binder,
+            }),
+        );
 
         let user_message = match route.intent {
             Intent::SearchNotes => {
@@ -230,16 +225,14 @@ async fn run_chat_worker(
                         .await
                         .map_err(|e| e.to_string())?
                 };
-                app_handle
-                    .emit(
-                        ChatEvents::Sources.as_str(),
-                        serde_json::json!({
-                            "results": source_refs(&results),
-                            "passages": passage_refs(&results),
-                            "elapsedMs": started.elapsed().as_millis() as u64,
-                        }),
-                    )
-                    .ok();
+                state.events.send(
+                    ChatEvents::Sources.as_str(),
+                    &serde_json::json!({
+                        "results": source_refs(&results),
+                        "passages": passage_refs(&results),
+                        "elapsedMs": started.elapsed().as_millis() as u64,
+                    }),
+                );
                 build_rag_message(&results, &route.question)
             }
             Intent::CurrentDocument => match &document {
@@ -265,12 +258,10 @@ async fn run_chat_worker(
                 true,
             )
             .await;
-            app_handle
-                .emit(
-                    ChatEvents::Codex.as_str(),
-                    serde_json::json!({ "entities": codex_refs(&block) }),
-                )
-                .ok();
+            state.events.send(
+                ChatEvents::Codex.as_str(),
+                &serde_json::json!({ "entities": codex_refs(&block) }),
+            );
             if block.text.is_empty() {
                 user_message
             } else {
@@ -284,7 +275,7 @@ async fn run_chat_worker(
             history,
             user_message,
             &cancellation_token,
-            &app_handle,
+            state,
             ChatEvents::InProgress.as_str(),
             ChatEvents::Completed.as_str(),
         )
@@ -343,9 +334,7 @@ async fn run_chat_worker(
             format!("{}\n{CODEX_EDIT_NOTE}\n\n{prompt}", block.text)
         };
 
-        app_handle
-            .emit(ChatEvents::EditActionStart.as_str(), "")
-            .map_err(|e| e.to_string())?;
+        state.events.send(ChatEvents::EditActionStart.as_str(), "");
 
         stream_openrouter(
             &openrouter_model,
@@ -353,7 +342,7 @@ async fn run_chat_worker(
             Vec::new(),
             prompt,
             &cancellation_token,
-            &app_handle,
+            state,
             ChatEvents::EditActionInProgress.as_str(),
             ChatEvents::EditActionCompleted.as_str(),
         )
@@ -371,16 +360,14 @@ async fn run_chat_worker(
             }
         };
 
-        app_handle
-            .emit(
-                ChatEvents::GrammarCheck.as_str(),
-                GrammarCheckStreamInProgress {
-                    corrections: &result.corrections,
-                    explanation: &result.explanation,
-                },
-            )
-            .unwrap();
-        app_handle.emit(ChatEvents::Completed.as_str(), "").unwrap();
+        state.events.send(
+            ChatEvents::GrammarCheck.as_str(),
+            &GrammarCheckStreamInProgress {
+                corrections: &result.corrections,
+                explanation: &result.explanation,
+            },
+        );
+        state.events.send(ChatEvents::Completed.as_str(), "");
     } else {
         let model_name = openrouter_model_name(state.config.lock().await.openrouter_model.clone());
         let api_key = openrouter_api_key()?;
@@ -393,15 +380,13 @@ async fn run_chat_worker(
                 res.map_err(|e| e.to_string())?
             }
         };
-        app_handle
-            .emit(
-                ChatEvents::AutoComplete.as_str(),
-                AutoCompleteStreamInProgress {
-                    response: result.clone(),
-                },
-            )
-            .unwrap();
-        app_handle.emit(ChatEvents::Completed.as_str(), "").unwrap();
+        state.events.send(
+            ChatEvents::AutoComplete.as_str(),
+            &AutoCompleteStreamInProgress {
+                response: result.clone(),
+            },
+        );
+        state.events.send(ChatEvents::Completed.as_str(), "");
     }
 
     Ok(response)
@@ -792,11 +777,10 @@ fn passage_refs(results: &[SearchResult]) -> Vec<serde_json::Value> {
 
 /// One reply to one message, outside the chat: no streaming events, no history.
 pub async fn complete_once(
-    app_handle: &AppHandle,
+    state: &AppState,
     system_prompt: &str,
     message: &str,
 ) -> Result<String, String> {
-    let state: tauri::State<crate::AppState> = app_handle.state();
     let model_name = openrouter_model_name(state.config.lock().await.openrouter_model.clone());
     let api_key = openrouter_api_key()?;
     providers::chat_completion(&api_key, &model_name, system_prompt, message)
@@ -826,7 +810,7 @@ async fn stream_openrouter(
     history: Vec<ChatTurn>,
     message: String,
     cancellation_token: &CancellationToken,
-    app_handle: &AppHandle,
+    state: &AppState,
     in_progress_event: &'static str,
     completed_event: &'static str,
 ) -> Result<(), String> {
@@ -850,15 +834,14 @@ async fn stream_openrouter(
             chunk = rx.recv() => {
                 match chunk {
                     Some(Ok(token)) => {
-                        app_handle
-                            .emit(in_progress_event, ChatStreamInProgress { content: &token })
-                            .unwrap();
+                        state.events.send(in_progress_event,
+                &ChatStreamInProgress { content: &token });
                     }
                     Some(Err(e)) => {
                         return Err(e.to_string());
                     }
                     None => {
-                        app_handle.emit(completed_event, "").unwrap();
+                        state.events.send(completed_event, "");
                         break;
                     }
                 }

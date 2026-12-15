@@ -26,10 +26,10 @@
 
 pub mod wire;
 
-use crate::fs::File;
 use crate::AppState;
 use editor_core::Change;
 use editor_core::{markdown, Editor, EditorError};
+use memoire_core::fs::File;
 use std::collections::HashMap;
 use tauri::State;
 use tokio::sync::Mutex;
@@ -46,34 +46,16 @@ fn now_millis() -> Option<i64> {
         .map(|since| since.as_millis() as i64)
 }
 
-/// Reads a writing the way the rest of the app does: the version history wins
-/// when it has content for this name (a restored version the file doesn't have
-/// yet), otherwise the file on disk. A writing that doesn't exist yet — a draft
-/// whose name is decided but nothing written — opens empty.
-async fn read_source(state: &AppState, name: &str) -> Result<String, String> {
-    if let Some(content) = state.undotree.lock().await.current_content(name) {
-        return Ok(content);
-    }
-    let config = state.config.lock().await;
-    let path = config.content_directory.join(name);
-    drop(config);
-    if !path.exists() {
-        return Ok(String::new());
-    }
-    File::new(path, None)
-        .read_content()
-        .map_err(|e| e.to_string())
-}
-
 #[tauri::command]
 pub async fn editor_open(
     name: String,
     #[allow(unused_variables)] reload: Option<bool>,
     state: State<'_, AppState>,
+    sessions: State<'_, Sessions>,
 ) -> Result<WireState, String> {
     let reload = reload.unwrap_or(false);
     {
-        let sessions = state.editors.0.lock().await;
+        let sessions = sessions.0.lock().await;
         // Opening a document that is already open must not throw away edits
         // the writer hasn't saved; `reload` is the explicit way to do that.
         if let Some(editor) = sessions.get(&name) {
@@ -83,10 +65,12 @@ pub async fn editor_open(
         }
     }
 
-    let source = read_source(&state, &name).await?;
+    // A writing that doesn't exist yet — a draft whose name is decided but
+    // nothing written — opens empty.
+    let source = state.read_writing(&name).await?.unwrap_or_default();
     let editor = Editor::new(markdown::parse(name.as_str(), &source));
     let view = wire::state_view(&name, &editor);
-    state.editors.0.lock().await.insert(name, editor);
+    sessions.0.lock().await.insert(name, editor);
     Ok(view)
 }
 
@@ -98,11 +82,11 @@ pub async fn editor_open(
 pub async fn editor_open_text(
     name: String,
     text: String,
-    state: State<'_, AppState>,
+    sessions: State<'_, Sessions>,
 ) -> Result<WireState, String> {
     let editor = Editor::new(markdown::parse(name.as_str(), &text));
     let view = wire::state_view(&name, &editor);
-    state.editors.0.lock().await.insert(name, editor);
+    sessions.0.lock().await.insert(name, editor);
     Ok(view)
 }
 
@@ -118,9 +102,9 @@ pub async fn editor_apply(
     name: String,
     commands: Vec<WireCommand>,
     #[allow(unused_variables)] as_one_edit: Option<bool>,
-    state: State<'_, AppState>,
+    sessions: State<'_, Sessions>,
 ) -> Result<WireUpdate, String> {
-    let mut sessions = state.editors.0.lock().await;
+    let mut sessions = sessions.0.lock().await;
     let editor = sessions
         .get_mut(&name)
         .ok_or_else(|| format!("'{name}' is not open"))?;
@@ -153,8 +137,11 @@ pub async fn editor_apply(
 }
 
 #[tauri::command]
-pub async fn editor_state(name: String, state: State<'_, AppState>) -> Result<WireState, String> {
-    let sessions = state.editors.0.lock().await;
+pub async fn editor_state(
+    name: String,
+    sessions: State<'_, Sessions>,
+) -> Result<WireState, String> {
+    let sessions = sessions.0.lock().await;
     let editor = sessions
         .get(&name)
         .ok_or_else(|| format!("'{name}' is not open"))?;
@@ -171,9 +158,9 @@ pub async fn editor_state(name: String, state: State<'_, AppState>) -> Result<Wi
 #[tauri::command]
 pub async fn editor_copy(
     name: String,
-    state: State<'_, AppState>,
+    sessions: State<'_, Sessions>,
 ) -> Result<WireClipboard, String> {
-    let sessions = state.editors.0.lock().await;
+    let sessions = sessions.0.lock().await;
     let editor = sessions
         .get(&name)
         .ok_or_else(|| format!("'{name}' is not open"))?;
@@ -185,8 +172,11 @@ pub async fn editor_copy(
 }
 
 #[tauri::command]
-pub async fn editor_markdown(name: String, state: State<'_, AppState>) -> Result<String, String> {
-    let sessions = state.editors.0.lock().await;
+pub async fn editor_markdown(
+    name: String,
+    sessions: State<'_, Sessions>,
+) -> Result<String, String> {
+    let sessions = sessions.0.lock().await;
     let editor = sessions
         .get(&name)
         .ok_or_else(|| format!("'{name}' is not open"))?;
@@ -198,9 +188,10 @@ pub async fn editor_save(
     name: String,
     frontmatter: Option<String>,
     state: State<'_, AppState>,
+    sessions: State<'_, Sessions>,
 ) -> Result<File, String> {
     let markdown = {
-        let sessions = state.editors.0.lock().await;
+        let sessions = sessions.0.lock().await;
         let editor = sessions
             .get(&name)
             .ok_or_else(|| format!("'{name}' is not open"))?;
@@ -216,7 +207,7 @@ pub async fn editor_save(
     };
     // The same path `update_file` takes, so the version history, the file
     // watcher and the indexer see a save from here exactly as before.
-    crate::commands::save_writing(&state, &name, &markdown).await
+    state.save_writing(&name, &markdown).await
 }
 
 /// Moves a session to a new name: the writing's file was created (a draft's
@@ -226,9 +217,9 @@ pub async fn editor_save(
 pub async fn editor_rename(
     from: String,
     to: String,
-    state: State<'_, AppState>,
+    sessions: State<'_, Sessions>,
 ) -> Result<(), String> {
-    let mut sessions = state.editors.0.lock().await;
+    let mut sessions = sessions.0.lock().await;
     let editor = sessions
         .remove(&from)
         .ok_or_else(|| format!("'{from}' is not open"))?;
@@ -237,7 +228,7 @@ pub async fn editor_rename(
 }
 
 #[tauri::command]
-pub async fn editor_close(name: String, state: State<'_, AppState>) -> Result<(), String> {
-    state.editors.0.lock().await.remove(&name);
+pub async fn editor_close(name: String, sessions: State<'_, Sessions>) -> Result<(), String> {
+    sessions.0.lock().await.remove(&name);
     Ok(())
 }
