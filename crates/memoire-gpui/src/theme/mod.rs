@@ -15,9 +15,10 @@ pub const SERIF: &str = "Source Serif 4";
 pub const SANS: &str = "Public Sans";
 /// `--font-writer-heading` in Paper.
 pub const DISPLAY: &str = "Playfair Display";
-/// The face CSS's `-apple-system, BlinkMacSystemFont, …` lands on: the
-/// system's UI font on macOS; elsewhere WebKitGTK reaches the generic
-/// `system-ui`, which fontconfig names (GPUI's own generic sans differs).
+/// The interface face, `--font-ui` (`-apple-system, BlinkMacSystemFont,
+/// 'Public Sans', …`) as the webview resolves it: the system UI font on macOS;
+/// on Linux WebKitGTK asks fontconfig, which always answers, so Public Sans is
+/// never reached there either. GPUI's own generic sans differs, so ask too.
 pub fn system_ui() -> &'static str {
     static FAMILY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     FAMILY.get_or_init(|| {

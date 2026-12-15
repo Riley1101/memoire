@@ -8,6 +8,7 @@
 
 mod editor;
 mod icons;
+mod library;
 mod store;
 mod theme;
 mod ui;
@@ -106,7 +107,8 @@ fn main() {
                         editor
                     });
                     editor.focus_handle(cx).focus(window, cx);
-                    cx.new(|cx| writing::WritingScreen::new(editor, cx))
+                    let library = library::Library::load(content_dir.as_deref());
+                    cx.new(|cx| writing::WritingScreen::new(editor, library, cx))
                 },
             )
             .detach_and_log_err(cx);

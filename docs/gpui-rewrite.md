@@ -138,6 +138,21 @@ CSS uses 0.9em) and has no padding; no letter-spacing; no drop cap in Paper
 yet. Code blocks copy the web app's near-invisible light-mode text on purpose
 (`--tw-prose-pre-code` meant for a dark block).
 
+**Interface font.** `--font-ui` is `-apple-system, BlinkMacSystemFont,
+'Public Sans', …`, and the webview never gets past the first entry: macOS has
+it, and on Linux WebKitGTK asks fontconfig, which always answers (Liberation
+Sans here, measured to the pixel against the Tauri sidebar). So the chrome is
+set in the system UI face (`theme::system_ui()`), not Public Sans.
+
+**Library sidebar.** `library.rs` is the docked panel from
+`binder-sidebar.svelte`: home and search, the shared codex, binders with
+their colours (chosen, or hashed from the name as `binderColour` does) and
+counts, the trash and settings. The toolbar's library button toggles
+`libraryOpen` and shows pressed while the panel is docked (the web app left it
+unpressed, unlike the scene panel's). Still to come: the rows' navigation (the
+screens they open aren't ported), the binder context menu and new-binder
+field, the sync row, and the sheet below 1024px.
+
 **Still to come in this phase:** the 79 Lucide icons as SVG assets; a small
 component kit matching the shadcn primitives the UI uses (button, field,
 tooltip, popover, menu, dialog, sheet, toast, resizable panels); the window

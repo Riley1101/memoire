@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use crate::icons::{IconName, icon};
-use crate::theme::{Appearance, RADIUS_XL, SANS, Theme};
+use crate::theme::{self, Appearance, RADIUS_XL, Theme};
 
 /// `color-mix(in oklch, <color> N%, transparent)`: the colour at N% alpha.
 pub fn mix(color: Hsla, percent: f32) -> Hsla {
@@ -73,7 +73,7 @@ pub trait Chrome: Styled + Sized {
 
     /// `.meta`: small muted UI text, figures aligned.
     fn meta(self, theme: &Theme) -> Self {
-        self.font_family(SANS)
+        self.font_family(theme::system_ui())
             .text_size(px(12.))
             .text_color(theme.colors().muted_foreground)
     }
@@ -187,7 +187,7 @@ impl gpui::Render for Tooltip {
         let c = theme.colors();
         // inline-flex rounded-xl px-3 py-1.5 text-xs shadow-lg bg-foreground text-background
         div()
-            .font_family(SANS)
+            .font_family(theme::system_ui())
             .text_size(px(12.))
             .line_height(px(12. * 1.4))
             .px(px(12.))

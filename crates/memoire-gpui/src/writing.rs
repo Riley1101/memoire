@@ -10,8 +10,9 @@ use std::path::Path;
 
 use crate::editor::EditorView;
 use crate::icons::IconName;
+use crate::library::{self, Library};
 use crate::store::Store;
-use crate::theme::{self, SANS};
+use crate::theme;
 use crate::ui::{Chrome, capsule, tb_btn};
 
 /// Paper's byline, as md-editor builds it: the folder, then when the writing
@@ -52,13 +53,14 @@ fn shortcut(key: &str) -> String {
 
 pub struct WritingScreen {
     editor: Entity<EditorView>,
+    library: Library,
 }
 
 impl WritingScreen {
-    pub fn new(editor: Entity<EditorView>, cx: &mut Context<Self>) -> Self {
+    pub fn new(editor: Entity<EditorView>, library: Library, cx: &mut Context<Self>) -> Self {
         // The title and the word count follow the writing.
         cx.observe(&editor, |_, _, cx| cx.notify()).detach();
-        Self { editor }
+        Self { editor, library }
     }
 }
 
@@ -69,12 +71,18 @@ impl Focusable for WritingScreen {
 }
 
 impl Render for WritingScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme::theme(cx);
         let c = theme.colors();
         let l = theme.layout();
         let store = cx.global::<Store>();
         let outline_open = store.get("outlineOpen") == Some("true");
+        let library_open = store.get("libraryOpen") == Some("true");
+        // The panel docks from 1024px; narrower, the web app opens it as a
+        // sheet instead (not ported yet).
+        let docked = library_open && window.viewport_size().width >= px(1024.);
+        let sidebar = docked.then(|| library::sidebar(&self.library, &theme, store, shortcut("K")));
+        let screen = cx.entity().downgrade();
         let (name, words) = {
             let editor = self.editor.read(cx);
             (editor.name(), editor.word_count())
@@ -89,11 +97,22 @@ impl Render for WritingScreen {
             .items_center()
             .gap(px(12.))
             .h(px(l.toolbar_height))
-            .pl(px(20.))
+            // Beside the docked library the toolbar keeps its own padding.
+            .pl(px(if docked { l.toolbar_pad_left } else { 20. }))
             .pr(px(l.toolbar_pad_right))
             .child(
-                capsule(&theme)
-                    .child(tb_btn("library", IconName::PanelLeft, "Library").render(&theme)),
+                capsule(&theme).child(
+                    tb_btn("library", IconName::PanelLeft, "Library")
+                        .pressed(docked)
+                        .on_click(move |_, _, cx| {
+                            cx.update_global::<Store, _>(|store, _| {
+                                let open = store.get("libraryOpen") == Some("true");
+                                store.set("libraryOpen", (!open).to_string());
+                            });
+                            screen.update(cx, |_, cx| cx.notify()).ok();
+                        })
+                        .render(&theme),
+                ),
             )
             .child(
                 div()
@@ -188,9 +207,10 @@ impl Render for WritingScreen {
             .gap(px(12.))
             .p(px(12.))
             .bg(c.frame)
-            .font_family(SANS)
+            .font_family(theme::system_ui())
             .text_size(px(13.))
             .text_color(c.foreground)
+            .children(sidebar)
             .child(
                 div()
                     .lifted(&theme)

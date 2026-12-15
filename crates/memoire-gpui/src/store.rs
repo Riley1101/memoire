@@ -63,8 +63,6 @@ impl Store {
         self.values.get(key).map(String::as_str)
     }
 
-    // Used as screens that change settings are ported.
-    #[allow(dead_code)]
     pub fn set(&mut self, key: &str, value: impl Into<String>) {
         self.values.insert(key.to_string(), value.into());
         self.save();
