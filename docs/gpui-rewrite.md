@@ -35,7 +35,7 @@ Run: `cargo run -p memoire-gpui -- path/to/writing.md`
 | --- | --- | --- |
 | Setup | Root workspace, `memoire-gpui` drawing an `editor-core` document read-only | done |
 | 0 | Extract `memoire-core`: fs, undotree, codex, search, export, git, dropbox, workers. `tauri::State` → plain `AppState`, `AppHandle.emit` → an event sink. Tauri app unchanged in behaviour | done |
-| 1 | **Editor spike**: caret, selection, typing, IME, undo, marks through `editor-core` commands; virtualised scrolling | go / no-go (below) |
+| 1 | **Editor spike**: caret, selection, typing, IME, undo, marks through `editor-core` commands; virtualised scrolling | in progress (below) |
 | 2 | Shell: window frame, sidebar, binder tree, library list/grid, ⌘K, theme tokens from `progress.md` | |
 | 3 | Editor features: find, outline, margin notes, link popover, Revise, slash menu, stats, history | |
 | 4 | Codex, settings, import/export, AI chat, trash, sync | |
@@ -49,6 +49,39 @@ All must hold, or the rewrite stops and the Tauri app loses nothing:
 2. A 100k-character document types and scrolls without visible lag.
 3. Spellcheck squiggles from a Rust dictionary (`spellbook` + Hunspell dictionaries).
 4. Copy and paste of Markdown and HTML (rich paste is a feature today).
+
+## The editing surface (Phase 1, so far)
+
+`crates/memoire-gpui/src/editor/`:
+
+- `mod.rs` — `EditorView`. Each text block is GPUI's own `StyledText`; a
+  canvas under it paints the selection and caret and hands the block's
+  `TextLayout` back for hit-testing. Arrow keys, Home/End, word motion,
+  clicks, drag, double/triple click, Enter, Backspace by grapheme, ⌘B/⌘I,
+  Tab/⇧Tab in lists, copy/cut/paste as Markdown, undo/redo, ⌘S. Every edit is
+  an `editor-core` command, applied in process.
+- `input.rs` — the platform input handler. The input method sees the caret's
+  block; a composition lives in the view only, drawn underlined, and reaches
+  the engine as one `InsertText` when committed, so it never adds history.
+- `text.rs` — one display string per block with one `char` per engine offset,
+  and the conversions between engine chars, layout bytes and IME UTF-16.
+
+Measured so far:
+
+| Check | Result |
+| --- | --- |
+| Typing, Enter, End, selection, undo, save | Driven with `wtype` in a headless sway: correct, file round-trips (`**bold**`) |
+| 120k-character document | Edit → caret painted: median 7.2 ms, p95 9.3 ms (release). Whole document re-rendered per keystroke; virtualising with `gpui::list` is the next step |
+| IME logic | Tests drive the input handler: composition stays out of the document, commits as one undo step, replaces a selection, UTF-16 ranges across emoji |
+| IME on a real compositor | Not yet verified: headless sway never activates text-input for the app (it does enable it and send the cursor rectangle). Needs a manual check on Hyprland + fcitx5 and on macOS |
+| Bold / semibold | Fixed with static instances of Source Serif 4; bold italic still falls back to italic |
+
+Testing note: each `wtype` invocation creates a new virtual keyboard and its
+first key is dropped; drive a sequence in one invocation, starting with a
+throwaway key.
+
+Not yet: tables and images as editable views, spellcheck, HTML paste,
+virtualised rendering, caret blink.
 
 ## The core seam (Phase 0)
 
@@ -75,7 +108,7 @@ All must hold, or the rewrite stops and the Tauri app loses nothing:
 | Spellcheck | GPUI has none; `spellbook` + squiggle rendering |
 | Accessibility | gpui 0.3 ships AccessKit roles and actions (`examples/a11y.rs`); a text editor role still needs checking |
 | HTML clipboard | GPUI's clipboard is text and images; HTML reading needs checking per platform |
-| Fonts | Bundled fonts must be TTF/OTF (the web build ships woff2). **Variable-font weight is not applied on Linux**: Source Serif 4's variable TTF renders bold/semibold at regular weight. Ship static Bold/Semibold instances. Code blocks need a bundled mono face |
+| Fonts | Bundled fonts must be TTF/OTF (the web build ships woff2). GPUI does not apply a variable font's weight axis, so bold and semibold ship as static instances (made with `fonttools varLib.instancer`). Bold italic and a mono face for code are still missing |
 | Markdown in AI chat, code highlighting | gpui-component's markdown view; tree-sitter or syntect instead of shiki |
 | Widgets | gpui-component (1.0 on crates.io) covers dialogs, menus, select, inputs |
 | Glass / blur | `WindowBackgroundAppearance::Blurred`; compositor-dependent on Linux |

@@ -13,3 +13,7 @@ path = "src/main.rs"
 editor-core = { path = "../editor-core" }
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
+unicode-segmentation = "1.13"
+
+[dev-dependencies]
+gpui = { version = "0.3", features = ["test-support"] }
