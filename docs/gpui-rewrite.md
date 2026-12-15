@@ -118,9 +118,25 @@ macOS paths are covered; Windows (WebView2 keeps LevelDB) is a cutover task.
 **Fonts.** GPUI ignores a variable font's weight axis, so weights are static
 instances (`fonttools varLib.instancer`) with their name tables set to the
 real family. Public Sans' default instance calls itself "Public Sans Thin",
-which silently fell back to a system sans until renamed. Still to add:
-JetBrains Mono, Playfair Display (Paper headings), and a slanted Public Sans,
-since WebKit synthesises its italic and GPUI doesn't.
+which silently fell back to a system sans until renamed. Bundled now: Source
+Serif 400/500/600/700 and italic, Public Sans 400/600/700, Playfair Display
+400/600, JetBrains Mono 400. Still to add: a slanted Public Sans, since WebKit
+synthesises its italic and GPUI doesn't.
+
+**Prose.** `editor/prose.rs` is `.markdown`: the typography plugin's computed
+values (read in headless Chromium from the built CSS, per flavour and theme)
+as ems of the writing's size. Block margins collapse as CSS collapses them
+(`margins` in `editor/mod.rs`), so the vertical rhythm measures the same as
+the web editor to the pixel. Two things the cascade does that are easy to
+miss: `.font-writer` compiles to the serif in every flavour (`@theme inline`),
+and `ch` in `.writing-surface` comes from the system UI face, not Public Sans
+(Liberation Sans via fontconfig on Linux). Text CSS draws with `::before`,
+`::after` and `text-indent` (quote marks, the manuscript indent) is a
+`Decoration` around a block's text that the caret never enters. Known
+differences: inline code keeps the line's size (GPUI sets a line in one size,
+CSS uses 0.9em) and has no padding; no letter-spacing; no drop cap in Paper
+yet. Code blocks copy the web app's near-invisible light-mode text on purpose
+(`--tw-prose-pre-code` meant for a dark block).
 
 **Still to come in this phase:** the 79 Lucide icons as SVG assets; a small
 component kit matching the shadcn primitives the UI uses (button, field,
@@ -152,7 +168,7 @@ frame with the floating sidebar and paper on it.
 | Spellcheck | GPUI has none; `spellbook` + squiggle rendering |
 | Accessibility | gpui 0.3 ships AccessKit roles and actions (`examples/a11y.rs`); a text editor role still needs checking |
 | HTML clipboard | GPUI's clipboard is text and images; HTML reading needs checking per platform |
-| Fonts | Bundled fonts must be TTF/OTF (the web build ships woff2). GPUI does not apply a variable font's weight axis, so bold and semibold ship as static instances (made with `fonttools varLib.instancer`). Bold italic and a mono face for code are still missing |
+| Fonts | Bundled fonts must be TTF/OTF (the web build ships woff2). GPUI does not apply a variable font's weight axis, so bold and semibold ship as static instances (made with `fonttools varLib.instancer`). Bold italic is still missing |
 | Markdown in AI chat, code highlighting | gpui-component's markdown view; tree-sitter or syntect instead of shiki |
 | Widgets | gpui-component (1.0 on crates.io) covers dialogs, menus, select, inputs |
 | Glass / blur | `WindowBackgroundAppearance::Blurred`; compositor-dependent on Linux |

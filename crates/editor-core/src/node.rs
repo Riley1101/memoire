@@ -57,7 +57,7 @@ impl Block {
     /// A container keeps its children in several lists — a list one per item, a
     /// table one per cell — and a structural edit has to splice the one list
     /// the edited block actually sits in, not all the children at once.
-    fn child_lists(&self) -> Vec<&Vec<Block>> {
+    pub fn child_lists(&self) -> Vec<&Vec<Block>> {
         match &self.kind {
             BlockKind::Quote { blocks } => vec![blocks],
             BlockKind::List { items, .. } => items.iter().map(|item| &item.blocks).collect(),

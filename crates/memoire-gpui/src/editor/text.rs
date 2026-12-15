@@ -8,7 +8,6 @@
 //! input method's uncommitted text when a composition is in progress.
 
 use editor_core::{Block, BlockKind, Inline, MarkSet};
-use gpui::{FontStyle, FontWeight, HighlightStyle, StrikethroughStyle, UnderlineStyle, px, rgb};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -22,72 +21,85 @@ pub struct Composition {
     pub selected: Option<Range<usize>>,
 }
 
+/// What a run of a block's text is, for the view to style.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Span {
+    pub marks: MarkSet,
+    pub link: bool,
+    /// The input method's uncommitted text.
+    pub composing: bool,
+}
+
+/// Text drawn around a block's own, as CSS draws `::before`, `::after` and
+/// `text-indent`: shown, never in the document, and the caret can't enter it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Decoration {
+    pub before: &'static str,
+    pub after: &'static str,
+}
+
 /// One block's text as drawn.
 pub struct BlockDisplay {
     pub text: String,
-    /// Byte ranges into `text`.
-    pub highlights: Vec<(Range<usize>, HighlightStyle)>,
+    /// Byte ranges into `text`, covering all of it in order.
+    pub spans: Vec<(Range<usize>, Span)>,
     /// Where a composition sits, in chars of `text`: it starts at the engine
     /// offset it was typed at, and engine offsets after it shift by its length.
     pub composition: Option<Range<usize>>,
+    /// Chars of decoration before the block's own text.
+    before: usize,
+    /// The block's own length, in engine offsets.
+    len: usize,
 }
 
 impl BlockDisplay {
-    /// The block's text with `composition` spliced in at engine offset `at`.
-    /// `None` for a block that holds no text.
-    pub fn of(block: &Block, composition: Option<(usize, &Composition)>) -> Option<Self> {
-        let mut pieces: Vec<(String, HighlightStyle)> = Vec::new();
-        match &block.kind {
-            BlockKind::Paragraph { content } | BlockKind::Heading { content, .. } => {
-                for piece in content.pieces() {
-                    pieces.push(match piece {
-                        Inline::Text { text, marks, link } => {
-                            (text.clone(), highlight_for(*marks, link.is_some()))
-                        }
-                        // One char per atom, so offsets line up with the engine.
-                        Inline::HardBreak => ("\n".into(), HighlightStyle::default()),
-                        Inline::Image(_) | Inline::Html(_) => {
-                            ("\u{FFFC}".into(), HighlightStyle::default())
-                        }
-                    });
-                }
-            }
-            BlockKind::CodeBlock { code, .. } => pieces.push((code.clone(), Default::default())),
-            _ => return None,
-        }
-
+    /// The block's text with `composition` spliced in at engine offset `at`,
+    /// inside `decoration`. `None` for a block that holds no text.
+    pub fn of(
+        block: &Block,
+        composition: Option<(usize, &Composition)>,
+        decoration: Decoration,
+    ) -> Option<Self> {
+        let pieces = pieces(block)?;
         let mut display = BlockDisplay {
             text: String::new(),
-            highlights: Vec::new(),
+            spans: Vec::new(),
             composition: None,
+            before: decoration.before.chars().count(),
+            len: 0,
         };
-        let mut chars = 0;
+        display.push(decoration.before, Span::default());
         let mut splice = composition;
-        for (text, style) in pieces {
+        for (text, span) in pieces {
             let len = text.chars().count();
             match splice {
-                Some((at, comp)) if at <= chars + len => {
-                    let (before, after) = text.split_at(char_to_byte(&text, at - chars));
-                    display.push(before, style);
+                Some((at, comp)) if at <= display.len + len => {
+                    let (before, after) = text.split_at(char_to_byte(&text, at - display.len));
+                    display.push(before, span);
                     display.push_composition(comp);
-                    display.push(after, style);
+                    display.push(after, span);
                     splice = None;
                 }
-                _ => display.push(&text, style),
+                _ => display.push(&text, span),
             }
-            chars += len;
+            display.len += len;
         }
         if let Some((_, comp)) = splice {
             display.push_composition(comp);
         }
+        display.push(decoration.after, Span::default());
         Some(display)
     }
 
-    fn push(&mut self, text: &str, style: HighlightStyle) {
+    fn push(&mut self, text: &str, span: Span) {
+        if text.is_empty() {
+            return;
+        }
         let start = self.text.len();
         self.text.push_str(text);
-        if style != HighlightStyle::default() && !text.is_empty() {
-            self.highlights.push((start..self.text.len(), style));
+        match self.spans.last_mut() {
+            Some((range, last)) if *last == span => range.end = self.text.len(),
+            _ => self.spans.push((start..self.text.len(), span)),
         }
     }
 
@@ -95,12 +107,9 @@ impl BlockDisplay {
         let start = self.text.chars().count();
         self.push(
             &comp.text,
-            HighlightStyle {
-                underline: Some(UnderlineStyle {
-                    thickness: px(1.),
-                    ..Default::default()
-                }),
-                ..Default::default()
+            Span {
+                composing: true,
+                ..Span::default()
             },
         );
         self.composition = Some(start..start + comp.text.chars().count());
@@ -108,43 +117,54 @@ impl BlockDisplay {
 
     /// Display chars for an engine offset.
     pub fn display_offset(&self, engine: usize) -> usize {
+        let display = self.before + engine.min(self.len);
         match &self.composition {
-            Some(comp) if engine > comp.start => engine + comp.len(),
-            _ => engine,
-        }
-    }
-
-    /// The engine offset for display chars; inside a composition, its start.
-    pub fn engine_offset(&self, display: usize) -> usize {
-        match &self.composition {
-            Some(comp) if display >= comp.end => display - comp.len(),
-            Some(comp) if display > comp.start => comp.start,
+            Some(comp) if display > comp.start => display + comp.len(),
             _ => display,
         }
     }
+
+    /// The engine offset for display chars; inside a composition, its start;
+    /// in the decoration, the nearest end of the block's own text.
+    pub fn engine_offset(&self, display: usize) -> usize {
+        let display = match &self.composition {
+            Some(comp) if display >= comp.end => display - comp.len(),
+            Some(comp) if display > comp.start => comp.start,
+            _ => display,
+        };
+        display.saturating_sub(self.before).min(self.len)
+    }
 }
 
-fn highlight_for(marks: MarkSet, is_link: bool) -> HighlightStyle {
-    let mut style = HighlightStyle::default();
-    if marks.contains(MarkSet::BOLD) {
-        style.font_weight = Some(FontWeight::BOLD);
+/// A text block's text as the engine counts it: one char per offset.
+pub fn engine_text(block: &Block) -> Option<String> {
+    Some(pieces(block)?.into_iter().map(|(text, _)| text).collect())
+}
+
+fn pieces(block: &Block) -> Option<Vec<(String, Span)>> {
+    let mut pieces = Vec::new();
+    match &block.kind {
+        BlockKind::Paragraph { content } | BlockKind::Heading { content, .. } => {
+            for piece in content.pieces() {
+                pieces.push(match piece {
+                    Inline::Text { text, marks, link } => (
+                        text.clone(),
+                        Span {
+                            marks: *marks,
+                            link: link.is_some(),
+                            composing: false,
+                        },
+                    ),
+                    // One char per atom, so offsets line up with the engine.
+                    Inline::HardBreak => ("\n".into(), Span::default()),
+                    Inline::Image(_) | Inline::Html(_) => ("\u{FFFC}".into(), Span::default()),
+                });
+            }
+        }
+        BlockKind::CodeBlock { code, .. } => pieces.push((code.clone(), Span::default())),
+        _ => return None,
     }
-    if marks.contains(MarkSet::ITALIC) {
-        style.font_style = Some(FontStyle::Italic);
-    }
-    if marks.contains(MarkSet::CODE) {
-        style.background_color = Some(rgb(0xefe9e1).into());
-    }
-    if marks.contains(MarkSet::STRIKE) {
-        style.strikethrough = Some(StrikethroughStyle {
-            thickness: px(1.),
-            ..Default::default()
-        });
-    }
-    if is_link {
-        style.color = Some(rgb(0x7d5129).into());
-    }
-    style
+    Some(pieces)
 }
 
 /// Byte index of a char offset; past the end clamps to the end.
@@ -214,12 +234,12 @@ pub fn next_word(text: &str, chars: usize) -> usize {
         })
 }
 
-/// The word around `chars`, for a double click.
 /// Words as `countWords` counts them (`Intl.Segmenter`'s word-like segments).
 pub fn word_count(text: &str) -> usize {
     text.unicode_words().count()
 }
 
+/// The word around `chars`, for a double click.
 pub fn word_at(text: &str, chars: usize) -> Range<usize> {
     let byte = char_to_byte(text, chars);
     for (start, word) in text.split_word_bound_indices() {
@@ -262,10 +282,11 @@ mod tests {
             Inline::HardBreak,
             Inline::text("x"),
         ]);
-        let display = BlockDisplay::of(&block, None).unwrap();
+        let display = BlockDisplay::of(&block, None, Decoration::default()).unwrap();
         assert_eq!(display.text, "é bold\nx");
         assert_eq!(display.text.chars().count(), 8);
-        assert_eq!(display.highlights[0].0, 3..7);
+        assert_eq!(display.spans[1].0, 3..7);
+        assert_eq!(display.spans[1].1.marks, MarkSet::BOLD);
     }
 
     #[test]
@@ -275,7 +296,7 @@ mod tests {
             text: "にほ".into(),
             selected: None,
         };
-        let display = BlockDisplay::of(&block, Some((2, &comp))).unwrap();
+        let display = BlockDisplay::of(&block, Some((2, &comp)), Decoration::default()).unwrap();
         assert_eq!(display.text, "abにほcd");
         assert_eq!(display.composition, Some(2..4));
         assert_eq!(display.display_offset(2), 2);
@@ -292,14 +313,43 @@ mod tests {
         };
         let empty = paragraph(vec![]);
         assert_eq!(
-            BlockDisplay::of(&empty, Some((0, &comp))).unwrap().text,
+            BlockDisplay::of(&empty, Some((0, &comp)), Decoration::default())
+                .unwrap()
+                .text,
             "가"
         );
         let block = paragraph(vec![Inline::text("ab")]);
         assert_eq!(
-            BlockDisplay::of(&block, Some((2, &comp))).unwrap().text,
+            BlockDisplay::of(&block, Some((2, &comp)), Decoration::default())
+                .unwrap()
+                .text,
             "ab가"
         );
+    }
+
+    #[test]
+    fn decoration_is_drawn_but_never_entered() {
+        let block = paragraph(vec![Inline::text("abc")]);
+        let quoted = Decoration {
+            before: "“",
+            after: "”",
+        };
+        let display = BlockDisplay::of(&block, None, quoted).unwrap();
+        assert_eq!(display.text, "“abc”");
+        assert_eq!(display.display_offset(0), 1);
+        assert_eq!(display.display_offset(3), 4);
+        assert_eq!(display.engine_offset(0), 0);
+        assert_eq!(display.engine_offset(5), 3);
+        let comp = Composition {
+            text: "に".into(),
+            selected: None,
+        };
+        let display = BlockDisplay::of(&block, Some((1, &comp)), quoted).unwrap();
+        assert_eq!(display.text, "“aにbc”");
+        assert_eq!(display.composition, Some(2..3));
+        assert_eq!(display.display_offset(2), 4);
+        assert_eq!(display.engine_offset(4), 2);
+        assert_eq!(display.engine_offset(3), 1);
     }
 
     #[test]

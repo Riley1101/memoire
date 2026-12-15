@@ -90,10 +90,13 @@ impl EntityInputHandler for EditorView {
             }
             _ if selection.anchor.block == selection.head.block => {
                 let (a, h) = (selection.anchor.offset, selection.head.offset);
-                a.min(h)..a.max(h)
+                display.display_offset(a.min(h))..display.display_offset(a.max(h))
             }
             // A selection across blocks: the input method only sees this block.
-            _ => selection.head.offset..selection.head.offset,
+            _ => {
+                let head = display.display_offset(selection.head.offset);
+                head..head
+            }
         };
         Some(UTF16Selection {
             range: self.utf16_of(chars),

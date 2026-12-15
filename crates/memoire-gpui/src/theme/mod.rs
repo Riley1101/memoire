@@ -15,6 +15,27 @@ pub const SERIF: &str = "Source Serif 4";
 pub const SANS: &str = "Public Sans";
 /// `--font-writer-heading` in Paper.
 pub const DISPLAY: &str = "Playfair Display";
+/// The face CSS's `-apple-system, BlinkMacSystemFont, …` lands on: the
+/// system's UI font on macOS; elsewhere WebKitGTK reaches the generic
+/// `system-ui`, which fontconfig names (GPUI's own generic sans differs).
+pub fn system_ui() -> &'static str {
+    static FAMILY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    FAMILY.get_or_init(|| {
+        if cfg!(target_os = "macos") {
+            return ".SystemUIFont".into();
+        }
+        std::process::Command::new("fc-match")
+            .args(["-f", "%{family[0]}", "system-ui"])
+            .output()
+            .ok()
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .filter(|family| !family.is_empty())
+            .unwrap_or_else(|| "sans-serif".into())
+    })
+}
+
+/// `--font-mono`: code.
+pub const MONO: &str = "JetBrains Mono";
 
 /// Tailwind's `rounded-xl`, a fixed step in app.css.
 pub const RADIUS_XL: f32 = 12.;
@@ -80,6 +101,9 @@ pub struct Theme {
     pub density: Density,
     /// The writing's text size in px (`fontSize`; ⌘+ and ⌘− change it).
     pub font_size: f32,
+    /// Paragraphs set as a printed page: first-line indent, no gap between
+    /// them (`writing.paragraphStyle` "indented"; "spaced" otherwise).
+    pub indented: bool,
 }
 
 impl Default for Theme {
@@ -90,6 +114,7 @@ impl Default for Theme {
             flavour: Flavour::default(),
             density: Density::default(),
             font_size: 20.,
+            indented: false,
         }
     }
 }
@@ -133,12 +158,18 @@ impl Theme {
                 Density::Default => 20.,
                 Density::Compact => 16.,
             });
+        // The writing preferences are one JSON object (writing.svelte.js).
+        let indented = store
+            .get("writing")
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .is_some_and(|writing| writing["paragraphStyle"] == "indented");
         Self {
             appearance,
             palette,
             flavour,
             density,
             font_size,
+            indented,
         }
     }
 
@@ -161,6 +192,8 @@ impl Theme {
                 "technical" => self.flavour = Flavour::Technical,
                 "compact" => self.density = Density::Compact,
                 "spacious" => self.density = Density::Default,
+                "indented" => self.indented = true,
+                "spaced" => self.indented = false,
                 other => eprintln!("MEMOIRE_THEME: ignoring {other:?}"),
             }
         }

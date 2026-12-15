@@ -30,6 +30,7 @@ fn load_fonts(cx: &App) {
         Cow::Borrowed(include_bytes!("../assets/fonts/source-serif4-italic.ttf").as_slice()),
         // Static instances of the variable font: GPUI doesn't apply a variable
         // font's weight axis, so bold and semibold need faces of their own.
+        Cow::Borrowed(include_bytes!("../assets/fonts/source-serif4-medium.ttf").as_slice()),
         Cow::Borrowed(include_bytes!("../assets/fonts/source-serif4-semibold.ttf").as_slice()),
         Cow::Borrowed(include_bytes!("../assets/fonts/source-serif4-bold.ttf").as_slice()),
         // Public Sans ships one variable upright face; these are its 400, 600
@@ -37,8 +38,12 @@ fn load_fonts(cx: &App) {
         Cow::Borrowed(include_bytes!("../assets/fonts/public-sans-regular.ttf").as_slice()),
         Cow::Borrowed(include_bytes!("../assets/fonts/public-sans-semibold.ttf").as_slice()),
         Cow::Borrowed(include_bytes!("../assets/fonts/public-sans-bold.ttf").as_slice()),
-        // Paper's headings (`--font-writer-heading`), at the 600 they're set in.
+        // Paper's title and headings (`--font-writer-heading`): h1 and h2 at
+        // 400, the title, h3 and h4 at 600.
+        Cow::Borrowed(include_bytes!("../assets/fonts/playfair-display-regular.ttf").as_slice()),
         Cow::Borrowed(include_bytes!("../assets/fonts/playfair-display-semibold.ttf").as_slice()),
+        // `--font-mono`: code, at 400.
+        Cow::Borrowed(include_bytes!("../assets/fonts/jetbrains-mono-regular.ttf").as_slice()),
     ];
     if let Err(error) = cx.text_system().add_fonts(fonts) {
         eprintln!("memoire-gpui: failed to load bundled fonts: {error:#}");

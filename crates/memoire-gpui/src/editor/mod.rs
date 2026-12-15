@@ -6,6 +6,7 @@
 //! uncommitted text. Every edit is an engine command, applied directly.
 
 mod input;
+mod prose;
 mod text;
 
 use editor_core::{
@@ -14,16 +15,18 @@ use editor_core::{
 };
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, Entity,
-    FocusHandle, Focusable, FontWeight, Hsla, KeyBinding, ListAlignment, ListOffset, ListState,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, StyledText,
-    TextLayout, Window, actions, canvas, div, fill, font, list, point, prelude::*, px, rgb, size,
+    FocusHandle, Focusable, FontStyle, FontWeight, Hsla, KeyBinding, ListAlignment, ListOffset,
+    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
+    StrikethroughStyle, StyledText, TextLayout, TextRun, TextStyle, UnderlineStyle, Window,
+    actions, canvas, div, fill, font, list, point, prelude::*, px, size,
 };
+use prose::Prose;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
-use text::{BlockDisplay, Composition};
+use text::{BlockDisplay, Composition, Decoration, Span};
 
 use crate::theme::{self, Flavour, Theme};
 
@@ -179,6 +182,11 @@ pub struct EditorView {
     wide: bool,
     /// The word count and the revision it was taken at.
     words: Cell<Option<(u64, usize)>>,
+    /// What the theme decorates: quote marks (not in Paper) and manuscript
+    /// indents. Set each frame, so a theme change rebuilds `decorations`.
+    decorate: Cell<Decorate>,
+    /// Each decorated block's decoration, at a revision and `decorate`.
+    decorations: RefCell<Option<(u64, Decorate, Decorations)>>,
     /// The first and last item the list laid out last frame, overdraw included.
     drawn: Rc<Cell<Option<(usize, usize)>>>,
     saved_revision: u64,
@@ -209,6 +217,8 @@ impl EditorView {
             reveal_caret: false,
             reveal_frames: 0,
             words: Cell::new(None),
+            decorate: Cell::new((true, false)),
+            decorations: RefCell::new(None),
             byline: String::new(),
             wide: true,
             drawn: Rc::default(),
@@ -346,15 +356,69 @@ impl EditorView {
             .as_ref()
             .filter(|_| head.block == id)
             .map(|c| (head.offset, c));
-        BlockDisplay::of(self.block(id)?, composition)
+        let decoration = self.decorations().get(&id).copied().unwrap_or_default();
+        BlockDisplay::of(self.block(id)?, composition, decoration)
     }
 
     /// The block's engine text: one char per offset.
     fn engine_text(&self, id: BlockId) -> String {
         self.block(id)
-            .and_then(|b| BlockDisplay::of(b, None))
-            .map(|d| d.text)
+            .and_then(text::engine_text)
             .unwrap_or_default()
+    }
+
+    /// Text CSS draws around blocks: the typography plugin's curly quotes
+    /// around a blockquote's first and last paragraphs, and a manuscript
+    /// paragraph's indent, except after a heading or at the start.
+    fn decorations(&self) -> Decorations {
+        let key = self.decorate.get();
+        let revision = self.editor.revision();
+        if let Some((at, with, map)) = &*self.decorations.borrow()
+            && *at == revision
+            && *with == key
+        {
+            return map.clone();
+        }
+        let (quotes, indented) = key;
+        let mut map = HashMap::new();
+        fn walk(blocks: &[Block], quotes: bool, map: &mut HashMap<BlockId, Decoration>) {
+            for block in blocks {
+                if let BlockKind::Quote { blocks: inner } = &block.kind
+                    && quotes
+                {
+                    let mut paragraphs = inner
+                        .iter()
+                        .filter(|b| matches!(b.kind, BlockKind::Paragraph { .. }));
+                    if let Some(first) = paragraphs.next() {
+                        map.entry(first.id).or_default().before = "\u{201C}";
+                    }
+                    if let Some(last) = inner
+                        .iter()
+                        .rev()
+                        .find(|b| matches!(b.kind, BlockKind::Paragraph { .. }))
+                    {
+                        map.entry(last.id).or_default().after = "\u{201D}";
+                    }
+                }
+                for list in block.child_lists() {
+                    walk(list, quotes, map);
+                }
+            }
+        }
+        let blocks = self.editor.document().blocks();
+        walk(blocks, quotes, &mut map);
+        if indented {
+            for pair in blocks.windows(2) {
+                if matches!(pair[1].kind, BlockKind::Paragraph { .. })
+                    && !matches!(pair[0].kind, BlockKind::Heading { .. })
+                {
+                    map.entry(pair[1].id).or_default().before = prose::INDENT;
+                }
+            }
+        }
+        let map = Rc::new(map);
+        *self.decorations.borrow_mut() = Some((revision, key, map.clone()));
+        map
     }
 
     // ----- caret movement -------------------------------------------------
@@ -871,8 +935,8 @@ impl EditorView {
             .absolute()
             .top_0()
             .left_0()
-            .text_size(px(frame.font_size))
-            .line_height(px(frame.font_size * frame.leading))
+            .text_size(px(frame.prose.size))
+            .line_height(px(frame.prose.size * frame.prose.leading))
             .text_color(color)
             .child(PLACEHOLDER);
         if paper {
@@ -881,49 +945,112 @@ impl EditorView {
         div()
             .relative()
             .child(hint)
-            .child(self.render_block(block, frame))
+            .child(self.render_block(block, frame, Around::body(&frame.prose)))
             .into_any_element()
     }
 
-    fn render_block(&self, block: &Block, frame: &Frame) -> AnyElement {
+    /// A block and its children, set as `.markdown` sets them. Its own
+    /// margins aren't drawn: whatever holds it collapses them with its
+    /// neighbours' (see [`margins`]).
+    fn render_block(&self, block: &Block, frame: &Frame, around: Around) -> AnyElement {
+        let prose = &frame.prose;
+        let em = around.size;
         match &block.kind {
             BlockKind::Paragraph { .. } => self
-                .editable(
-                    block,
-                    frame,
-                    frame.font_size,
-                    frame.font_size * frame.leading,
-                )
+                .editable(block, frame, around.text(em * prose.leading))
                 .into_any_element(),
             BlockKind::Heading { level, .. } => {
-                let size = match level {
-                    1 => 32.,
-                    2 => 26.,
-                    3 => 22.,
-                    _ => 19.,
+                let heading = prose.heading(*level);
+                let size = em * heading.scale;
+                let look = Look {
+                    size,
+                    line_height: size * heading.line_height,
+                    family: heading.family,
+                    weight: heading.weight,
+                    color: heading.color,
+                    ..around.text(0.)
+                };
+                self.editable(block, frame, look).into_any_element()
+            }
+            BlockKind::CodeBlock { .. } => {
+                let pre = em * prose::PRE_SCALE;
+                // The text is `pre > code`: inline code inside the block,
+                // with inline code's tint behind every line.
+                let look = Look {
+                    size: pre * prose.code_scale,
+                    line_height: pre * prose::PRE_LEADING,
+                    family: theme::MONO,
+                    weight: FontWeight::NORMAL,
+                    italic: false,
+                    color: prose.pre_text,
+                    code: true,
                 };
                 div()
-                    .pt(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.editable(block, frame, size, size * 1.3))
+                    .p(px(pre * prose::PRE_PAD))
+                    .rounded(px(prose::PRE_RADIUS))
+                    .border_1()
+                    .border_color(prose.pre_border)
+                    .bg(prose.pre_bg)
+                    .child(self.editable(block, frame, look))
                     .into_any_element()
             }
-            BlockKind::CodeBlock { .. } => div()
-                .p(px(12.))
-                .rounded(px(8.))
-                .bg(rgb(0xefe9e1))
-                .child(self.editable(block, frame, 14., 21.))
-                .into_any_element(),
-            BlockKind::Quote { blocks } => div()
-                .pl(px(16.))
-                .border_l_2()
-                .border_color(rgb(0xc9b8a3))
-                .text_color(rgb(0x6b5f55))
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .children(blocks.iter().map(|b| self.render_block(b, frame)))
-                .into_any_element(),
+            BlockKind::Quote { blocks } => {
+                let quote = &prose.quote;
+                let size = em * quote.scale;
+                let inner = Around {
+                    size,
+                    color: quote.color,
+                    italic: quote.italic,
+                    weight: FontWeight::MEDIUM,
+                };
+                let paper = prose.paper();
+                // Paper's quote drops its paragraphs' outer margins.
+                let (top, bottom, body) = self.stack(blocks, frame, inner, Nest::Quote);
+                let is_paragraph = |b: Option<&Block>| {
+                    b.is_some_and(|b| matches!(b.kind, BlockKind::Paragraph { .. }))
+                };
+                let top = if paper && is_paragraph(blocks.first()) {
+                    0.
+                } else {
+                    top
+                };
+                let bottom = if paper && is_paragraph(blocks.last()) {
+                    0.
+                } else {
+                    bottom
+                };
+                let mut el = div()
+                    .relative()
+                    .py(px(size * quote.pad_y))
+                    .pl(px(size * quote.pad_left))
+                    .child(div().pt(px(top)).pb(px(bottom)).child(body));
+                if let Some((width, color)) = quote.rule {
+                    el = el.border_l(px(width)).border_color(color);
+                }
+                if let Some(bg) = quote.background {
+                    el = el.bg(bg);
+                }
+                if paper {
+                    // `blockquote::before`: a large opening quote hung in the
+                    // margin, 2.5em with `line-height: 0`, so centred on its
+                    // `top: 0.3em`.
+                    let mark = size * 2.5;
+                    el = el.child(
+                        div()
+                            .absolute()
+                            .left(px(-0.6 * mark))
+                            .top(px(0.3 * mark - mark / 2.))
+                            .font_family(theme::DISPLAY)
+                            .font_weight(FontWeight::NORMAL)
+                            .not_italic()
+                            .text_size(px(mark))
+                            .line_height(px(mark))
+                            .text_color(prose.ornament.opacity(0.7))
+                            .child("\u{201C}"),
+                    );
+                }
+                el.into_any_element()
+            }
             BlockKind::List {
                 ordered,
                 start,
@@ -931,63 +1058,109 @@ impl EditorView {
                 ..
             } => {
                 let first = start.unwrap_or(1);
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .children(items.iter().enumerate().map(|(index, item)| {
-                        let marker = match (item.checked, ordered) {
-                            (Some(true), _) => "☑".to_string(),
-                            (Some(false), _) => "☐".to_string(),
-                            (None, true) => format!("{}.", first + index as u64),
-                            (None, false) => "•".to_string(),
-                        };
+                let mut column = div().flex().flex_col().pl(px(em * prose::LIST_INDENT));
+                let mut previous: Option<f32> = None;
+                for (index, item) in items.iter().enumerate() {
+                    // An item's margins collapse with its neighbours'; the
+                    // first's and last's with the list's (see `margins`).
+                    let (top, bottom, body) = self.stack(&item.blocks, frame, around, Nest::Item);
+                    let top = top.max(em * prose::ITEM_GAP);
+                    let gap = previous.map_or(0., |p: f32| p.max(top));
+                    previous = Some(bottom.max(em * prose::ITEM_GAP));
+                    let line = em * prose.leading;
+                    let marker = match item.checked {
+                        Some(checked) => checkbox(checked, em, prose),
+                        None if *ordered => div()
+                            .text_color(prose.counter)
+                            .font_weight(FontWeight::NORMAL)
+                            .not_italic()
+                            .child(format!("{}.", first + index as u64))
+                            .into_any_element(),
+                        // The browser's disc: a 0.35em dot a little above the
+                        // line's middle, 0.75em clear of the item.
+                        None => div()
+                            .mr(px(em * 0.5))
+                            .mb(px(em * 0.2))
+                            .size(px(em * 0.35))
+                            .rounded_full()
+                            .bg(prose.bullet)
+                            .into_any_element(),
+                    };
+                    // `::marker`, outside: right-aligned against the item, a
+                    // space's width clear of it.
+                    let marker = div()
+                        .absolute()
+                        .top_0()
+                        .left(px(-em * prose::LIST_INDENT))
+                        .w(px(em * prose::LIST_INDENT))
+                        .h(px(line))
+                        .pr(px(em * 0.25))
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .text_size(px(em))
+                        .line_height(px(line))
+                        .child(marker);
+                    column = column.child(
                         div()
-                            .flex()
-                            .gap(px(10.))
-                            .child(div().w(px(22.)).flex_none().child(marker))
-                            .child(
-                                div().flex_1().flex().flex_col().gap(px(6.)).children(
-                                    item.blocks.iter().map(|b| self.render_block(b, frame)),
-                                ),
-                            )
-                    }))
-                    .into_any_element()
+                            .mt(px(gap))
+                            .relative()
+                            .pl(px(em * prose::ITEM_PAD))
+                            .child(marker)
+                            .child(body),
+                    );
+                }
+                column.into_any_element()
             }
-            BlockKind::ThematicBreak => div()
-                .my(px(12.))
-                .h(px(1.))
-                .bg(rgb(0xd8cdbf))
-                .into_any_element(),
-            // Tables, images and raw HTML get real views later in the spike.
+            BlockKind::ThematicBreak => div().h(px(1.)).bg(prose.rule).into_any_element(),
+            // Tables, images and raw HTML get real views later.
             other => div()
-                .text_color(rgb(0x9a8d80))
+                .text_color(prose.counter)
                 .child(format!("[{}]", other.name()))
                 .into_any_element(),
         }
+    }
+
+    /// Sibling blocks, their margins collapsed between them. Returns the
+    /// first one's top margin and the last one's bottom margin, which collapse
+    /// with whatever holds them.
+    fn stack(
+        &self,
+        blocks: &[Block],
+        frame: &Frame,
+        around: Around,
+        nest: Nest,
+    ) -> (f32, f32, gpui::Div) {
+        let mut column = div().flex().flex_col();
+        let mut first = 0.;
+        let mut previous: Option<f32> = None;
+        for block in blocks {
+            let (top, bottom) = margins(block, &frame.prose, around.size, nest);
+            match previous {
+                None => first = top,
+                Some(p) => column = column.child(div().h(px(p.max(top)))),
+            }
+            previous = Some(bottom);
+            column = column.child(self.render_block(block, frame, around));
+        }
+        (first, previous.unwrap_or(0.), column)
     }
 
     /// A block of text the caret can go in: the shaped text, with a canvas
     /// under it for the selection and caret. The canvas also hands the block's
     /// layout back for hit-testing, and in the caret's block registers the
     /// platform input handler there, so the IME candidate window follows it.
-    fn editable(
-        &self,
-        block: &Block,
-        frame: &Frame,
-        font_size: f32,
-        line_height: f32,
-    ) -> impl IntoElement {
+    fn editable(&self, block: &Block, frame: &Frame, look: Look) -> impl IntoElement {
         let display = self.display_of(block.id).expect("a text block");
-        let styled =
-            StyledText::new(display.text.clone()).with_highlights(display.highlights.clone());
-        let layout = styled.layout().clone();
-
         let selected = frame.selected_in(block.id, self.engine_text(block.id).chars().count());
         let selected_bytes = selected.map(|range| {
             text::char_to_byte(&display.text, display.display_offset(range.start))
                 ..text::char_to_byte(&display.text, display.display_offset(range.end))
         });
+        let runs = runs(&display, &look, &frame.prose, selected_bytes.clone());
+        let styled = StyledText::new(display.text.clone()).with_runs(runs);
+        let layout = styled.layout().clone();
+        let (font_size, line_height) = (look.size, look.line_height);
         let has_caret = frame.head.block == block.id;
         let caret_byte = has_caret.then(|| {
             let mut chars = display.display_offset(frame.head.offset);
@@ -1008,7 +1181,8 @@ impl EditorView {
         let focused = frame.focused;
         let reveal = frame.reveal_caret && has_caret;
         let list_state = self.list.clone();
-        let colors = frame.colors;
+        let selection = frame.prose.selection;
+        let caret_color = frame.caret;
 
         div()
             .relative()
@@ -1023,7 +1197,7 @@ impl EditorView {
                         let line_height = layout.line_height();
                         if let Some(range) = selected_bytes {
                             for rect in range_rects(&layout, range, bounds, line_height) {
-                                window.paint_quad(fill(rect, colors.selection));
+                                window.paint_quad(fill(rect, selection));
                             }
                         }
                         let Some(byte) = caret_byte else { return };
@@ -1038,7 +1212,7 @@ impl EditorView {
                             size(px(1.5), line_height),
                         );
                         if focused {
-                            window.paint_quad(fill(caret, colors.primary));
+                            window.paint_quad(fill(caret, caret_color));
                         }
                         if reveal {
                             reveal_in(&list_state, caret, window);
@@ -1063,10 +1237,8 @@ struct Frame {
     start: (usize, Position),
     end: (usize, Position),
     order: HashMap<BlockId, usize>,
-    colors: &'static theme::Colors,
-    /// The writing's text size and line height, as `--writer-prose-leading`.
-    font_size: f32,
-    leading: f32,
+    prose: Prose,
+    caret: Hsla,
 }
 
 impl Frame {
@@ -1148,20 +1320,23 @@ impl Render for EditorView {
             start: (index(start), start),
             end: (index(end), end),
             order,
-            colors: theme.colors(),
-            font_size: theme.font_size,
-            leading: theme.layout().writer_prose_leading,
+            prose: Prose::new(&theme),
+            caret: theme.colors().primary.into(),
         });
+        self.decorate
+            .set((theme.flavour != Flavour::Paper, theme.indented));
+        let body = frame.prose.body;
         let entity = cx.entity();
         let drawn = self.drawn.clone();
         let colors = theme.colors();
         let layout = theme.layout();
-        // `.writing-surface`: min(54rem, 100ch + 2 × padding) wide, centred;
-        // `ch` is a "0" of the UI font at the root's text-sm.
+        // `.writing-surface`: min(54rem, 100ch + 2 × padding) wide, centred.
+        // `ch` is a "0" at 13px of `--font-ui`'s first available face, the
+        // system's, not the Public Sans web font behind it.
         let ch = window
             .text_system()
             .ch_width(
-                window.text_system().resolve_font(&font(theme::SANS)),
+                window.text_system().resolve_font(&font(theme::system_ui())),
                 px(13.),
             )
             .unwrap_or(px(7.));
@@ -1191,12 +1366,25 @@ impl Render for EditorView {
             } else if ix >= footer_ix {
                 view.render_footer(&theme, viewport)
             } else {
-                let block = &blocks[ix - HEADER];
-                if blocks.len() == 1 && view.engine_text(block.id).is_empty() {
+                let i = ix - HEADER;
+                let block = &blocks[i];
+                // Margins collapse between neighbours; the first's and the
+                // last's stay, inside the editor's padding.
+                let prose = &frame.prose;
+                let at = |i: usize| margins(&blocks[i], prose, prose.size, Nest::Top);
+                let (top, bottom) = at(i);
+                let top = if i == 0 { top } else { at(i - 1).1.max(top) };
+                let bottom = if i + 1 == blocks.len() { bottom } else { 0. };
+                let body = if blocks.len() == 1 && view.engine_text(block.id).is_empty() {
                     view.render_placeholder(block, &frame, &theme)
                 } else {
-                    view.render_block(block, &frame)
-                }
+                    view.render_block(block, &frame, Around::body(prose))
+                };
+                div()
+                    .pt(px(top))
+                    .pb(px(bottom))
+                    .child(body)
+                    .into_any_element()
             };
             // The column the writing is set in; the list itself spans the
             // paper so the wheel scrolls from anywhere.
@@ -1206,9 +1394,6 @@ impl Render for EditorView {
                 .px(px(layout.writer_padding_x))
                 .bg(colors.writer_surface_bg)
                 .child(content);
-            if ix > 0 && ix < footer_ix {
-                page = page.pb(px(14.));
-            }
             // Paper's page is one card in CSS; drawn here a piece per item:
             // its rim down both sides, its top on the first item, its bottom
             // and drop shadow on the last.
@@ -1277,14 +1462,236 @@ impl Render for EditorView {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .cursor(CursorStyle::IBeam)
             .size_full()
-            .text_color(colors.reading_foreground)
-            .font_family(if layout.writer_serif {
-                theme::SERIF
-            } else {
-                theme::SANS
-            })
+            // `.font-writer` compiles to the serif in every flavour (the
+            // `@theme inline` value, not the flavour's `--font-writer`).
+            .text_color(body)
+            .font_family(theme::SERIF)
             .child(blocks)
     }
+}
+
+/// Whether quotes get curly quote marks, and paragraphs a manuscript indent.
+type Decorate = (bool, bool);
+
+/// Each decorated block's decoration.
+type Decorations = Rc<HashMap<BlockId, Decoration>>;
+
+/// Where a block sits, for the rules that depend on it.
+#[derive(Clone, Copy, PartialEq)]
+enum Nest {
+    /// Directly in the editor (`.ProseMirror > p`).
+    Top,
+    Quote,
+    /// In a list item (`li > p` has no margins).
+    Item,
+}
+
+/// What text inherits from the blocks around it.
+#[derive(Clone, Copy)]
+struct Around {
+    size: f32,
+    color: Hsla,
+    italic: bool,
+    weight: FontWeight,
+}
+
+impl Around {
+    fn body(prose: &Prose) -> Self {
+        Self {
+            size: prose.size,
+            color: prose.body,
+            italic: false,
+            weight: FontWeight::NORMAL,
+        }
+    }
+
+    fn text(&self, line_height: f32) -> Look {
+        Look {
+            size: self.size,
+            line_height,
+            family: theme::SERIF,
+            weight: self.weight,
+            italic: self.italic,
+            color: self.color,
+            code: false,
+        }
+    }
+}
+
+/// How one text block's text is set.
+struct Look {
+    size: f32,
+    line_height: f32,
+    family: &'static str,
+    weight: FontWeight,
+    italic: bool,
+    color: Hsla,
+    /// A code block: all of it is inline code.
+    code: bool,
+}
+
+/// A block's top and bottom margins in px, its children's collapsed into
+/// them where CSS collapses them (no padding or border between).
+fn margins(block: &Block, prose: &Prose, em: f32, nest: Nest) -> (f32, f32) {
+    let both = |m: f32| (m, m);
+    match &block.kind {
+        BlockKind::Paragraph { .. } => match nest {
+            Nest::Item => (0., 0.),
+            Nest::Top if prose.indented => (0., 0.),
+            _ => both(em * prose::PARAGRAPH_GAP),
+        },
+        BlockKind::Heading { level, .. } => {
+            let heading = prose.heading(*level);
+            let size = em * heading.scale;
+            (size * heading.top, size * heading.bottom)
+        }
+        BlockKind::CodeBlock { .. } => both(em * prose::PRE_SCALE * prose::PRE_GAP),
+        BlockKind::Quote { .. } => both(em * prose.quote.scale * prose::QUOTE_GAP),
+        BlockKind::List { items, .. } => {
+            let item = |blocks: &[Block], first: bool| {
+                let edge = if first { blocks.first() } else { blocks.last() };
+                let inner = edge.map_or(0., |b| {
+                    let (top, bottom) = margins(b, prose, em, Nest::Item);
+                    if first { top } else { bottom }
+                });
+                inner.max(em * prose::ITEM_GAP)
+            };
+            let list = em * prose::LIST_GAP;
+            (
+                items
+                    .first()
+                    .map_or(list, |i| list.max(item(&i.blocks, true))),
+                items
+                    .last()
+                    .map_or(list, |i| list.max(item(&i.blocks, false))),
+            )
+        }
+        BlockKind::ThematicBreak => both(em * prose::RULE_GAP),
+        _ => both(em * prose::PARAGRAPH_GAP),
+    }
+}
+
+/// The text runs for a block: its spans styled as `.markdown` styles them,
+/// and the selection in the selection's text colour.
+fn runs(
+    display: &BlockDisplay,
+    look: &Look,
+    prose: &Prose,
+    selected: Option<Range<usize>>,
+) -> Vec<TextRun> {
+    let base = TextStyle {
+        color: look.color,
+        font_family: look.family.into(),
+        font_size: px(look.size).into(),
+        line_height: px(look.line_height).into(),
+        font_weight: look.weight,
+        font_style: if look.italic {
+            FontStyle::Italic
+        } else {
+            FontStyle::Normal
+        },
+        ..TextStyle::default()
+    };
+    let mut runs = Vec::new();
+    for (range, span) in &display.spans {
+        let mut style = styled(&base, *span, look, prose);
+        // Split the run where the selection starts and ends.
+        let mut cuts = vec![range.start, range.end];
+        if let Some(sel) = &selected {
+            cuts.extend(
+                [sel.start, sel.end]
+                    .into_iter()
+                    .filter(|c| range.contains(c)),
+            );
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        for piece in cuts.windows(2) {
+            let inside = selected
+                .as_ref()
+                .is_some_and(|sel| sel.start <= piece[0] && piece[1] <= sel.end);
+            let color = style.color;
+            if inside {
+                style.color = prose.selection_text;
+            }
+            runs.push(style.to_run(piece[1] - piece[0]));
+            style.color = color;
+        }
+    }
+    runs
+}
+
+fn styled(base: &TextStyle, span: Span, look: &Look, prose: &Prose) -> TextStyle {
+    let mut style = base.clone();
+    if span.marks.contains(MarkSet::BOLD) {
+        style.font_weight = FontWeight::SEMIBOLD;
+        style.color = prose.strong;
+    }
+    if span.marks.contains(MarkSet::ITALIC) {
+        style.font_style = FontStyle::Italic;
+    }
+    if span.marks.contains(MarkSet::STRIKE) {
+        style.strikethrough = Some(StrikethroughStyle {
+            thickness: px(1.),
+            color: Some(style.color),
+        });
+    }
+    if span.link {
+        style.color = prose.link;
+        style.font_weight = FontWeight::MEDIUM;
+        style.underline = Some(UnderlineStyle {
+            thickness: px(1.),
+            color: Some(prose.link_line),
+            wavy: false,
+        });
+    }
+    // GPUI sets a line in one size, so inline code keeps the text's size
+    // where CSS shrinks it to 0.9em.
+    if look.code || span.marks.contains(MarkSet::CODE) {
+        style.font_family = theme::MONO.into();
+        style.font_weight = FontWeight::NORMAL;
+        style.background_color = Some(prose.code_bg);
+        if !look.code {
+            style.color = prose.strong;
+        }
+    }
+    if span.composing {
+        style.underline = Some(UnderlineStyle {
+            thickness: px(1.),
+            color: Some(style.color),
+            wavy: false,
+        });
+    }
+    style
+}
+
+/// A task item's box (`.markdown input[type='checkbox']`).
+fn checkbox(checked: bool, em: f32, prose: &Prose) -> AnyElement {
+    let side = em;
+    let mut tick = div()
+        .size(px(side))
+        .rounded(px(0.25 * em))
+        .border(px(1.5))
+        .flex()
+        .items_center()
+        .justify_center();
+    if checked {
+        tick = tick
+            .bg(prose.checked)
+            .border_color(prose.checked)
+            .text_color(prose.checkmark)
+            .text_size(px(0.75 * em))
+            .line_height(px(side))
+            .child("✓");
+    } else {
+        tick = tick.border_color(prose.checkbox);
+    }
+    div()
+        .h_full()
+        .flex()
+        .items_center()
+        .child(tick)
+        .into_any_element()
 }
 
 impl Focusable for EditorView {
