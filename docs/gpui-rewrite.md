@@ -35,11 +35,18 @@ Run: `cargo run -p memoire-gpui -- path/to/writing.md`
 | --- | --- | --- |
 | Setup | Root workspace, `memoire-gpui` drawing an `editor-core` document read-only | done |
 | 0 | Extract `memoire-core`: fs, undotree, codex, search, export, git, dropbox, workers. `tauri::State` → plain `AppState`, `AppHandle.emit` → an event sink. Tauri app unchanged in behaviour | done |
-| 1 | **Editor spike**: caret, selection, typing, IME, undo, marks through `editor-core` commands; virtualised scrolling | in progress (below) |
-| 2 | Shell: window frame, sidebar, binder tree, library list/grid, ⌘K, theme tokens from `progress.md` | |
-| 3 | Editor features: find, outline, margin notes, link popover, Revise, slash menu, stats, history | |
-| 4 | Codex, settings, import/export, AI chat, trash, sync | |
-| 5 | Packaging, updater, logging; parity against the `progress.md` inventory; last Tauri update ships the GPUI app | |
+| 1 | **Editor spike**: caret, selection, typing, IME, undo, marks through `editor-core` commands; virtualised scrolling | done; IME confirmed on Hyprland |
+| 2 | **Foundations for an identical UI**: design tokens generated from `app.css`, `localStorage` carried over, bundled fonts, icons, component kit, window frame | in progress (below) |
+| 3 | **Writing screen** (`[lexical]`), the screen used all day: paper surface per flavour, title and byline, Markdown styles, autosave and version history through `memoire-core`, toolbar and command bar, find, outline, stats and goals, scene info, focus mode, smart punctuation and auto-pair, spellcheck, link popover, slash menu, history, backlinks, margin notes, codex mentions | |
+| 4 | **Home and library** (`/`): binder sidebar and tree with drag and drop, cards and timeline, recents, new-writing and move pickers, trash | |
+| 5 | **Overlays**: ⌘K, project search, shortcuts, import and export dialogs, toasts, the closing screen | |
+| 6 | **Other screens**: settings, binders, codex | |
+| 7 | **AI**: assistant, chat, Revise, grammar, all on OpenRouter | |
+| 8 | **Cutover**: packaging, updater, macOS frame and menus, Windows settings import (WebView2), then the last Tauri update ships this app and Tauri and Svelte go | |
+
+Each screen is ported against screenshots of the Tauri app side by side, in
+every flavour, light and dark. A screen is done when the two can't be told
+apart, not when it works.
 
 ### Phase 1 go / no-go
 
@@ -87,6 +94,38 @@ throwaway key. Below `-d 40` key repeats get lost under load.
 
 Not yet: tables and images as editable views, spellcheck, HTML paste,
 caret blink, autoscroll while drag-selecting.
+
+## Foundations (Phase 2)
+
+**Tokens.** `crates/memoire-gpui/src/theme/tokens.rs` is generated from the
+Svelte app's own compiled CSS by `scripts/gpui-tokens/run.sh`. Headless
+Chromium resolves the cascade for every class combination the layout puts on
+its root (light/dark × 7 palettes × 4 flavours, and 2 densities for lengths).
+Colours are then resolved by `color.py` to the CSS Color 4 spec, because
+Chromium paints an oklch `color-mix` with a powerless hue (anything mixed with
+`white` or `transparent`) as hue 0, which is pink. The two agree on all 5,782
+values where Chromium isn't affected. Rerun the script after changing the CSS;
+the tokens can't drift while both apps exist.
+
+**Settings and history.** The Svelte app keeps far more than the theme in
+`localStorage`: the daily word log, goals, binder colours, panel widths, the
+last writing, export settings. `store.rs` keeps the same keys with the same
+JSON values in `~/.memorie/ui-state.json`, so each ported screen reads what its
+Svelte counterpart read. It imports WebKit's database whenever that is newer,
+so while both apps are in use whichever ran last wins. Linux (WebKitGTK) and
+macOS paths are covered; Windows (WebView2 keeps LevelDB) is a cutover task.
+
+**Fonts.** GPUI ignores a variable font's weight axis, so weights are static
+instances (`fonttools varLib.instancer`) with their name tables set to the
+real family. Public Sans' default instance calls itself "Public Sans Thin",
+which silently fell back to a system sans until renamed. Still to add:
+JetBrains Mono, Playfair Display (Paper headings), and a slanted Public Sans,
+since WebKit synthesises its italic and GPUI doesn't.
+
+**Still to come in this phase:** the 79 Lucide icons as SVG assets; a small
+component kit matching the shadcn primitives the UI uses (button, field,
+tooltip, popover, menu, dialog, sheet, toast, resizable panels); the window
+frame with the floating sidebar and paper on it.
 
 ## The core seam (Phase 0)
 

@@ -7,6 +7,8 @@
 //! Run: `cargo run -p memoire-gpui -- path/to/writing.md` (⌘/Ctrl-S saves).
 
 mod editor;
+mod store;
+mod theme;
 
 use editor::EditorView;
 use gpui::{App, AppContext, Bounds, Focusable, TaskExt, WindowBounds, WindowOptions, px, size};
@@ -27,6 +29,11 @@ fn load_fonts(cx: &App) {
         // font's weight axis, so bold and semibold need faces of their own.
         Cow::Borrowed(include_bytes!("../assets/fonts/source-serif4-semibold.ttf").as_slice()),
         Cow::Borrowed(include_bytes!("../assets/fonts/source-serif4-bold.ttf").as_slice()),
+        // Public Sans ships one variable upright face; these are its 400, 600
+        // and 700 instances. The web app has no italic either (WebKit slants it).
+        Cow::Borrowed(include_bytes!("../assets/fonts/public-sans-regular.ttf").as_slice()),
+        Cow::Borrowed(include_bytes!("../assets/fonts/public-sans-semibold.ttf").as_slice()),
+        Cow::Borrowed(include_bytes!("../assets/fonts/public-sans-bold.ttf").as_slice()),
     ];
     if let Err(error) = cx.text_system().add_fonts(fonts) {
         eprintln!("memoire-gpui: failed to load bundled fonts: {error:#}");
@@ -49,6 +56,9 @@ fn main() {
 
     application().run(move |cx: &mut App| {
         load_fonts(cx);
+        let store = store::Store::load();
+        cx.set_global(theme::Theme::from_store(&store, cx.window_appearance()));
+        cx.set_global(store);
         editor::bind_keys(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

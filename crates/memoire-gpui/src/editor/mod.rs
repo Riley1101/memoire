@@ -16,7 +16,7 @@ use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, Entity,
     FocusHandle, Focusable, FontWeight, KeyBinding, ListAlignment, ListOffset, ListState,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, StyledText,
-    TextLayout, Window, actions, canvas, div, fill, list, point, prelude::*, px, rgb, rgba, size,
+    TextLayout, Window, actions, canvas, div, fill, list, point, prelude::*, px, rgb, size,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -25,8 +25,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use text::{BlockDisplay, Composition};
 
-/// The serif the writing is set in; loaded from the binary in `main`.
-const WRITING_FONT: &str = "Source Serif 4";
+use crate::theme;
 
 actions!(
     editor,
@@ -715,7 +714,14 @@ impl EditorView {
 
     fn render_block(&self, block: &Block, frame: &Frame) -> AnyElement {
         match &block.kind {
-            BlockKind::Paragraph { .. } => self.editable(block, frame, 18., 29.).into_any_element(),
+            BlockKind::Paragraph { .. } => self
+                .editable(
+                    block,
+                    frame,
+                    frame.font_size,
+                    frame.font_size * frame.leading,
+                )
+                .into_any_element(),
             BlockKind::Heading { level, .. } => {
                 let size = match level {
                     1 => 32.,
@@ -829,6 +835,7 @@ impl EditorView {
         let focused = frame.focused;
         let reveal = frame.reveal_caret && has_caret;
         let list_state = self.list.clone();
+        let colors = frame.colors;
 
         div()
             .relative()
@@ -843,7 +850,7 @@ impl EditorView {
                         let line_height = layout.line_height();
                         if let Some(range) = selected_bytes {
                             for rect in range_rects(&layout, range, bounds, line_height) {
-                                window.paint_quad(fill(rect, rgba(0x7d512940)));
+                                window.paint_quad(fill(rect, colors.selection));
                             }
                         }
                         let Some(byte) = caret_byte else { return };
@@ -858,7 +865,7 @@ impl EditorView {
                             size(px(1.5), line_height),
                         );
                         if focused {
-                            window.paint_quad(fill(caret, rgb(0x7d5129)));
+                            window.paint_quad(fill(caret, colors.primary));
                         }
                         if reveal {
                             reveal_in(&list_state, caret, window);
@@ -883,6 +890,10 @@ struct Frame {
     start: (usize, Position),
     end: (usize, Position),
     order: HashMap<BlockId, usize>,
+    colors: &'static theme::Colors,
+    /// The writing's text size and line height, as `--writer-prose-leading`.
+    font_size: f32,
+    leading: f32,
 }
 
 impl Frame {
@@ -955,6 +966,7 @@ impl Render for EditorView {
             .collect();
         let (start, end) = selection.ordered(document);
         let index = |p: Position| order.get(&p.block).copied().unwrap_or(0);
+        let theme = theme::theme(cx);
         let frame = Rc::new(Frame {
             entity: cx.entity(),
             focused: self.focus.is_focused(window),
@@ -963,6 +975,9 @@ impl Render for EditorView {
             start: (index(start), start),
             end: (index(end), end),
             order,
+            colors: theme.colors(),
+            font_size: theme.font_size,
+            leading: theme.layout().writer_prose_leading,
         });
         let entity = cx.entity();
         let drawn = self.drawn.clone();
@@ -996,6 +1011,8 @@ impl Render for EditorView {
         .pt(px(64.))
         .pb(px(64.));
 
+        let colors = theme.colors();
+        let layout = theme.layout();
         div()
             .id("editor")
             .key_context("Editor")
@@ -1039,9 +1056,13 @@ impl Render for EditorView {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .cursor(CursorStyle::IBeam)
             .size_full()
-            .bg(rgb(0xfbf8f3))
-            .text_color(rgb(0x2b2622))
-            .font_family(WRITING_FONT)
+            .bg(colors.paper)
+            .text_color(colors.reading_foreground)
+            .font_family(if layout.writer_serif {
+                theme::SERIF
+            } else {
+                theme::SANS
+            })
             .child(blocks)
     }
 }
