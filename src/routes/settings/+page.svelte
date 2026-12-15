@@ -369,7 +369,7 @@
               <div class="inset-row">
                 {@render label(
                   'Rust editor (experimental)',
-                  'Type into the Rust document engine instead of the current editor. Same files, same version history. Margin notes, Revise and the link popover are not there yet, and a new writing starts in the current editor until its first save.'
+                  'Type into the Rust document engine instead of the current editor. Same files, same version history, the same features.'
                 )}
                 {@render toggle(
                   writingState.rustEditor,
