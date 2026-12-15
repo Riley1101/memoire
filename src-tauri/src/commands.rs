@@ -3,9 +3,8 @@ use super::memory::{MemoryDocumentAnalysisExt, NoteDocument};
 use super::responses::Response;
 use super::workers::{Job, JobStatus};
 use super::AppState;
-use crate::llm::{download_model_to_cache, ModelStatus, ModelType, SupportedModel};
 use crate::memory::TextChunk;
-use crate::providers::{self, OpenRouterModel, ProviderKind};
+use crate::providers::{self, OpenRouterModel};
 use crate::utils::{ChatContext, ChatMode, EditAction};
 use tauri::State;
 use tokio_util::sync::CancellationToken;
@@ -403,66 +402,6 @@ pub async fn get_file_history(
     Ok(undo_tree.get_history(&name).map(Into::into))
 }
 
-#[tauri::command]
-pub async fn check_models(state: State<'_, AppState>) -> Result<Vec<ModelStatus>, String> {
-    let model = state.model.lock().await;
-    Ok(model.check_models().await)
-}
-
-#[tauri::command]
-pub async fn get_supported_models(
-    state: State<'_, AppState>,
-) -> Result<Vec<SupportedModel>, String> {
-    let model = state.model.lock().await;
-    Ok(model.get_supported_models().await)
-}
-
-#[tauri::command]
-pub async fn download_model(
-    model_id: String,
-    handle: tauri::AppHandle,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    if !state.config.lock().await.ai_enabled {
-        return Err("AI is disabled. Enable it in Settings before downloading models.".to_string());
-    }
-    let cache_dir = super::utils::get_app_dir()
-        .map_err(|e| e.to_string())?
-        .join("models");
-    download_model_to_cache(&model_id, cache_dir, handle)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn load_models(
-    handle: tauri::AppHandle,
-    state: State<'_, AppState>,
-) -> Result<String, String> {
-    let model_id = {
-        let config = state.config.lock().await;
-        if !config.ai_enabled {
-            return Err("AI is disabled. Enable it in Settings before loading models.".to_string());
-        }
-        config
-            .default_llm_model_id
-            .as_deref()
-            .unwrap_or("qwen_2_5_1_5b_instruct")
-            .to_string()
-    };
-    let mut model = state.model.lock().await;
-    let _gpu = crate::gpu::lock().await;
-    model
-        .download_or_load_model_by_id(&model_id, ModelType::Chat, handle.clone())
-        .await
-        .map_err(|e| e.to_string())?;
-    model
-        .download_or_load_model_by_id(&model_id, ModelType::AutoComplete, handle)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok("Model loaded successfully.".to_string())
-}
-
 // TODO! add job type for chat vs autocomplete
 #[tauri::command]
 pub async fn run_chat(
@@ -628,23 +567,6 @@ pub async fn get_document_context(
 pub async fn get_config(state: State<'_, AppState>) -> Result<super::config::AppConfig, String> {
     let config = state.config.lock().await;
     Ok(config.clone())
-}
-
-#[tauri::command]
-pub async fn set_default_llm_model(
-    model_id: String,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    let config_path = super::utils::get_app_dir()
-        .map_err(|e| e.to_string())?
-        .join("config.yaml");
-    let config_path_str = config_path
-        .to_str()
-        .ok_or_else(|| "Config path not UTF-8".to_string())?;
-    let mut config = state.config.lock().await;
-    config.default_llm_model_id = Some(model_id);
-    config.save(config_path_str).map_err(|e| e.to_string())?;
-    Ok(())
 }
 
 #[tauri::command]
@@ -822,26 +744,8 @@ pub async fn set_ai_enabled(enabled: bool, state: State<'_, AppState>) -> Result
 }
 
 /**
- *  AI Provider Commands (local vs OpenRouter)
+ *  OpenRouter Commands
  */
-
-#[tauri::command]
-pub async fn set_ai_provider(
-    provider: ProviderKind,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    let config_path = super::utils::get_app_dir()
-        .map_err(|e| e.to_string())?
-        .join("config.yaml");
-    let config_path_str = config_path
-        .to_str()
-        .ok_or_else(|| "Config path not UTF-8".to_string())?;
-
-    let mut config = state.config.lock().await;
-    config.provider = provider;
-    config.save(config_path_str).map_err(|e| e.to_string())?;
-    Ok(())
-}
 
 #[tauri::command]
 pub async fn set_openrouter_model(
@@ -1333,9 +1237,8 @@ pub async fn codex_mentions(
         .map_err(|e| e.to_string())
 }
 
-/// Room for story passages when drafting a sheet: small local models get less.
-const CODEX_DRAFT_PASSAGES_LOCAL: usize = 5_000;
-const CODEX_DRAFT_PASSAGES_REMOTE: usize = 20_000;
+/// Room for story passages when drafting a sheet.
+const CODEX_DRAFT_PASSAGES: usize = 20_000;
 
 /// Suggestions for an entry's empty fields (`keys`) and, if it has none, its
 /// summary, drawn from the binder's writings that mention it. Nothing is saved.
@@ -1346,13 +1249,9 @@ pub async fn codex_draft(
     handle: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<crate::codex::SheetDraft, String> {
-    let (content_dir, ai_enabled, provider) = {
+    let (content_dir, ai_enabled) = {
         let config = state.config.lock().await;
-        (
-            config.content_directory.clone(),
-            config.ai_enabled,
-            config.provider.clone(),
-        )
+        (config.content_directory.clone(), config.ai_enabled)
     };
     if !ai_enabled {
         return Err("AI is disabled. Enable it in Settings first.".to_string());
@@ -1397,11 +1296,7 @@ pub async fn codex_draft(
         .collect();
     writings.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let budget = match provider {
-        ProviderKind::Local => CODEX_DRAFT_PASSAGES_LOCAL,
-        ProviderKind::OpenRouter => CODEX_DRAFT_PASSAGES_REMOTE,
-    };
-    let passages = crate::codex::gather_passages(&entity, &writings, budget);
+    let passages = crate::codex::gather_passages(&entity, &writings, CODEX_DRAFT_PASSAGES);
     if passages.is_empty() {
         return Err(format!(
             "No writing mentions “{}” yet, so there's nothing to draw on.",

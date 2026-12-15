@@ -1,18 +1,14 @@
 <script>
   import { editorState } from '$lib/runes/editor.svelte.js';
   import { appState, DENSITY_FONT_SIZE } from '$lib/runes/app.svelte.js';
-  import { llmManager } from '$lib/runes/llm.svelte.js';
   import { writingState } from '$lib/runes/writing.svelte.js';
   import EditorStats from '$lib/components/editor-stats.svelte';
   import { editorViewCtx } from '@milkdown/kit/core';
-  import * as Dialog from '$lib/components/ui/dialog/index.js';
-  import { Button } from '$lib/components/ui/button/index.js';
   import { isMod, shortcut } from '$lib/keyboard.svelte.js';
   import { reviseState } from '$lib/runes/revise.svelte.js';
   import { stopRevise } from '$lib/components/plugins/revise.js';
   import {
     editorSession,
-    aiSetup,
     editorCommands,
     runEditorCommand,
   } from '$lib/editor-commands.svelte.js';
@@ -151,30 +147,3 @@
     </button>
   </div>
 </div>
-
-<Dialog.Root bind:open={aiSetup.open}>
-  <Dialog.Content class="sm:max-w-[420px]" portalProps={{}}>
-    <Dialog.Header class="">
-      <Dialog.Title class="text-title font-semibold">Set up local AI</Dialog.Title>
-      <Dialog.Description class="text-sm text-muted-foreground pt-1">
-        Memoire runs AI entirely on your machine. The first time it needs to download a
-        language model (about 1.5 GB). Nothing you write leaves this device.
-      </Dialog.Description>
-    </Dialog.Header>
-    <Dialog.Footer class="mt-4 flex gap-2">
-      <Button variant="ghost" class="flex-1" onclick={() => (aiSetup.open = false)}>
-        Not now
-      </Button>
-      <Button
-        class="flex-1"
-        onclick={() => {
-          aiSetup.open = false;
-          llmManager.loadModels();
-        }}
-      >
-        Download model
-      </Button>
-    </Dialog.Footer>
-  </Dialog.Content>
-</Dialog.Root>
-

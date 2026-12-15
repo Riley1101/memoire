@@ -30,11 +30,7 @@
   let isBusy = $derived(llmManager.isLoading);
   let copiedIndex = $state(/** @type {number | null} */ (null));
 
-  let aiReady = $derived(
-    configManager.config?.provider === "openrouter"
-      ? configManager.hasOpenRouterApiKey
-      : llmManager.modelsLoaded
-  );
+  let aiReady = $derived(configManager.hasOpenRouterApiKey);
 
   let hasDocument = $derived(memoryManager.document !== null);
 
@@ -111,9 +107,7 @@
       <div class="space-y-1">
         <h3 class="font-writer text-[22px] leading-tight font-normal">Your writing assistant</h3>
         <p class="text-sm text-muted-foreground max-w-xs">
-          {configManager.config?.provider === "openrouter"
-            ? "Answers via OpenRouter. Note search stays on this device."
-            : "Runs entirely on this device."}
+          Answers and note search run through OpenRouter.
         </p>
       </div>
 
@@ -164,13 +158,7 @@
         </p>
       {:else}
         <p class="text-xs text-muted-foreground">
-          {#if configManager.config?.provider === "openrouter"}
-            No OpenRouter API key set. Add one in Settings → AI.
-          {:else if llmManager.isLoadModelsInProgress}
-            Loading model… {llmManager.loadingProgress}%
-          {:else}
-            No AI model loaded yet. Use the sparkle button in the command bar to set one up.
-          {/if}
+          No OpenRouter API key set. Add one in Settings → AI.
         </p>
       {/if}
     </div>

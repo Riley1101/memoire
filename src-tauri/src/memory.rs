@@ -1,14 +1,11 @@
 use super::chunker::{chunk_markdown, Chunk};
-use super::reranker::Reranker;
-use super::{error::MemoryError, utils};
+use super::error::{MemoryError, ProviderError};
+use super::{providers, utils};
 use chrono::Utc;
-use kalosm::language::ModelLoadingProgress;
-use rbert::{Bert, EmbedderExt};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use surrealdb::engine::local::{Db, SurrealKv};
 use surrealdb::types::{RecordId, SurrealValue};
 use surrealdb::Surreal;
@@ -22,10 +19,10 @@ const CHUNK_TABLE: &str = "chunk";
 /// Bumped whenever what gets embedded for a chunk changes, or the database is replaced.
 /// It is mixed into the chunk hash, so existing chunks stop matching and are re-embedded
 /// on the next index pass, and the indexer re-reads every note when it changes.
-pub const EMBED_VERSION: &str = "v4-surrealdb3";
+pub const EMBED_VERSION: &str = "v5-openrouter";
 
-/// Chunks embedded per forward pass while indexing.
-const EMBED_BATCH: usize = 32;
+/// Chunks embedded per request while indexing.
+const EMBED_BATCH: usize = 64;
 
 /// Chunks scoring below this cosine similarity are never considered a match.
 const MIN_SIMILARITY: f32 = 0.3;
@@ -84,21 +81,14 @@ pub fn pretty_title(name: &str) -> String {
 // -------------------------------------------------------
 
 /// Represents the memory management system for RAG using SurrealDB.
-/// This struct contains the database connection, document table,
-/// and optional embedding model.
+/// Passages and queries are embedded, and search results reranked, through OpenRouter.
 pub struct Memory {
     pub db: Surreal<Db>,
-    /// Loaded on first use (see `embedder`), so opening the app doesn't wait on
-    /// loading, or on first run downloading, the model.
-    embedding_model: tokio::sync::OnceCell<Bert>,
-    /// False in tests, which run without a model.
-    load_embedder: bool,
+    /// False in tests, which run offline: nothing is embedded or reranked.
+    remote: bool,
     /// Set once the HNSW index exists. Without it the nearest-neighbour operator
     /// quietly returns nothing, so searches must scan instead.
     pub vector_index: AtomicBool,
-    /// Loaded on first use; `None` inside if it couldn't be (offline on first
-    /// run, say), in which case searches keep their fused order.
-    pub reranker: tokio::sync::OnceCell<Option<Arc<Reranker>>>,
 }
 
 /// Implements the Memory struct for managing RAG memory using SurrealDB.
@@ -107,7 +97,7 @@ impl Memory {
     /// Establishes a connection to the SurrealDB database and prepares the document table.
     ///
     /// This function initializes a local SurrealDB instance and sets the namespace.
-    /// The embedding model is not loaded here; see `embedder`.
+    /// The vector index is set up on the first embedding; see `ensure_vector_index`.
     pub async fn new() -> Result<Self, MemoryError> {
         // TODO! Make the path configurable via app settings
         let app_dir = utils::get_app_dir()?;
@@ -124,15 +114,20 @@ impl Memory {
         db.use_ns("embeddings_ns").use_db("embeddings").await?;
         ensure_tables(&db).await?;
 
+        // Local models were removed; their downloads are dead weight.
+        let models_dir = app_dir.join("models");
+        if models_dir.exists() {
+            if let Err(e) = std::fs::remove_dir_all(&models_dir) {
+                eprintln!("Could not remove the old local models: {e}");
+            }
+        }
         let memory = Memory {
             db,
-            embedding_model: tokio::sync::OnceCell::new(),
-            load_embedder: true,
+            remote: true,
             vector_index: AtomicBool::new(false),
-            reranker: tokio::sync::OnceCell::new(),
         };
-        // The vector index needs the model's output size, so it is set up once the
-        // model loads. Search still works without the indexes (by scanning), so a
+        // The vector index needs the embeddings' length, so it is set up with the
+        // first one. Search still works without the indexes (by scanning), so a
         // failure here is logged rather than keeping the app from starting.
         if let Err(e) = memory.ensure_indexes(None).await {
             eprintln!("Could not set up search indexes: {e}");
@@ -140,47 +135,20 @@ impl Memory {
         Ok(memory)
     }
 
-    /// The embedding model, loading (and on first run downloading) it if needed,
-    /// then setting up the vector index for its output size. A failed load is
-    /// retried on the next call. The app warms this up at startup when AI is on.
-    pub async fn embedder(&self) -> Result<&Bert, MemoryError> {
-        if !self.load_embedder {
-            return Err(MemoryError::ModelNotLoaded);
+    /// Sets up the vector index for embeddings of `dimension`, once per run.
+    async fn ensure_vector_index(&self, dimension: usize) {
+        if dimension == 0 || self.vector_index.load(Ordering::SeqCst) {
+            return;
         }
-        self.embedding_model
-            .get_or_try_init(|| async {
-                let (model, dimension) = {
-                    let _gpu = crate::gpu::lock().await;
-                    // TODO! Make the model configurable via app settings
-                    let model = Bert::builder()
-                        .build_with_loading_handler(|progress| match &progress {
-                            ModelLoadingProgress::Downloading {
-                                source,
-                                progress: file_loading_progress,
-                            } => {
-                                let elapsed =
-                                    file_loading_progress.start_time.elapsed().as_secs_f32();
-                                let progress = (progress.progress() * 100.0) as u32;
-                                println!("Downloading file {source} {progress}% ({elapsed}s)");
-                            }
-                            ModelLoadingProgress::Loading { progress } => {
-                                let progress = (progress * 100.0) as u32;
-                                println!("Loading model {progress}%");
-                            }
-                        })
-                        .await?;
-                    let dimension = match model.embed("dimension probe").await {
-                        Ok(v) if !v.vector().is_empty() => Some(v.vector().len()),
-                        _ => None,
-                    };
-                    (model, dimension)
-                };
-                if let Err(e) = self.ensure_indexes(dimension).await {
-                    eprintln!("Could not set up search indexes: {e}");
-                }
-                Ok(model)
-            })
-            .await
+        if let Err(e) = self.ensure_indexes(Some(dimension)).await {
+            eprintln!("Could not set up search indexes: {e}");
+        }
+    }
+
+    fn api_key() -> Result<String, MemoryError> {
+        Ok(providers::load_api_key()
+            .map_err(MemoryError::from)?
+            .ok_or(ProviderError::MissingApiKey)?)
     }
 
     pub async fn find_text_chunk_by_id(
@@ -229,110 +197,82 @@ impl Memory {
         }
     }
 
-    /// Embeds a search query. bge-small-en-v1.5 was trained with this instruction in
-    /// front of short queries (and nothing in front of passages); rbert's preset for
-    /// it doesn't set one, so it is added here. Passages are embedded with
-    /// `generate_embedding`, so changing this never requires re-indexing.
+    /// Embeds a search query.
     pub async fn generate_query_embedding(&self, query: &str) -> Result<Vec<f32>, MemoryError> {
-        self.generate_embedding(&format!("{BGE_QUERY_PREFIX}{query}"))
-            .await
+        self.generate_embeddings(vec![query.to_string()])
+            .await?
+            .pop()
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| ProviderError::Api("no embedding returned".to_string()).into())
     }
 
-    /// The reranker, loading (and on first run downloading) it if needed. The
-    /// app warms this up at startup so the first search doesn't wait on it.
-    pub async fn reranker(&self) -> Option<Arc<Reranker>> {
-        self.reranker
-            .get_or_init(|| async {
-                let _gpu = crate::gpu::lock().await;
-                match Reranker::load().await {
-                    Ok(reranker) => Some(Arc::new(reranker)),
-                    Err(e) => {
-                        eprintln!("Reranker unavailable, keeping search order: {e}");
-                        None
-                    }
-                }
-            })
-            .await
-            .clone()
-    }
-
-    /// Reorders `results` by the cross-encoder's judgement of how well each answers
-    /// `query` and keeps the best `limit`. Without a reranker, or if it fails, the
-    /// incoming order is kept.
+    /// Reorders `results` by how well each answers `query` and keeps the best
+    /// `limit`. If reranking fails, the incoming order is kept.
     async fn rerank(
         &self,
         query: &str,
         mut results: Vec<SearchResult>,
         limit: usize,
     ) -> Vec<SearchResult> {
-        if results.len() > 1 {
-            if let Some(reranker) = self.reranker().await {
-                // The reranker sees where a passage sits, as the embedding did.
-                let passages: Vec<String> = results
-                    .iter()
-                    .map(|r| {
-                        let mut place = pretty_title(&r.title);
-                        if !r.section.is_empty() {
-                            place.push_str(SECTION_SEP);
-                            place.push_str(&r.section);
-                        }
-                        format!("{place}\n{}", r.content)
-                    })
-                    .collect();
-                let query = query.to_string();
-                let started = std::time::Instant::now();
-                let _gpu = crate::gpu::lock().await;
-                let scored =
-                    tokio::task::spawn_blocking(move || reranker.score(&query, &passages)).await;
-                match scored {
-                    Ok(Ok(scores)) if scores.len() == results.len() => {
-                        for (result, score) in results.iter_mut().zip(scores) {
-                            result.rerank_score = Some(score);
-                        }
-                        results.sort_by(|a, b| {
-                            b.rerank_score
-                                .unwrap_or(f32::MIN)
-                                .total_cmp(&a.rerank_score.unwrap_or(f32::MIN))
-                        });
-                        println!(
-                            ">> Reranked {} passages in {:?}",
-                            results.len(),
-                            started.elapsed()
-                        );
+        if self.remote && results.len() > 1 {
+            // The reranker sees where a passage sits, as the embedding did.
+            let passages: Vec<String> = results
+                .iter()
+                .map(|r| {
+                    let mut place = pretty_title(&r.title);
+                    if !r.section.is_empty() {
+                        place.push_str(SECTION_SEP);
+                        place.push_str(&r.section);
                     }
-                    Ok(Ok(_)) => eprintln!("Reranker returned the wrong number of scores"),
-                    Ok(Err(e)) => eprintln!("Reranking failed, keeping search order: {e}"),
-                    Err(e) => eprintln!("Reranking failed, keeping search order: {e}"),
+                    format!("{place}\n{}", r.content)
+                })
+                .collect();
+            let started = std::time::Instant::now();
+            let scored = match Self::api_key() {
+                Ok(key) => providers::rerank(&key, query, &passages)
+                    .await
+                    .map_err(MemoryError::from),
+                Err(e) => Err(e),
+            };
+            match scored {
+                Ok(scores) => {
+                    for (result, score) in results.iter_mut().zip(scores) {
+                        result.rerank_score = Some(score);
+                    }
+                    results.sort_by(|a, b| {
+                        b.rerank_score
+                            .unwrap_or(f32::MIN)
+                            .total_cmp(&a.rerank_score.unwrap_or(f32::MIN))
+                    });
+                    println!(
+                        ">> Reranked {} passages in {:?}",
+                        results.len(),
+                        started.elapsed()
+                    );
                 }
+                Err(e) => eprintln!("Reranking failed, keeping search order: {e}"),
             }
         }
         results.truncate(limit);
         results
     }
 
-    /// Helper function to generate an embedding vector for a given text
-    pub async fn generate_embedding(&self, text: &str) -> Result<Vec<f32>, MemoryError> {
-        let model = self.embedder().await?;
-        let _gpu = crate::gpu::lock().await;
-        Ok(model.embed(text).await?.vector().to_vec())
-    }
-
-    /// Embeds `texts` in batches, returning vectors in the same order. Much faster
-    /// than one `generate_embedding` per text, since each batch is one forward
-    /// pass. The GPU is released between batches so a chat can get in.
+    /// Embeds `texts`, returning vectors in the same order, a batch per request.
+    /// Returns nothing in tests, which run offline.
     pub async fn generate_embeddings(
         &self,
         texts: Vec<String>,
     ) -> Result<Vec<Vec<f32>>, MemoryError> {
-        if texts.is_empty() {
+        if texts.is_empty() || !self.remote {
             return Ok(Vec::new());
         }
-        let model = self.embedder().await?;
+        let key = Self::api_key()?;
         let mut vectors = Vec::with_capacity(texts.len());
         for batch in texts.chunks(EMBED_BATCH) {
-            let _gpu = crate::gpu::lock().await;
-            let embeddings = model.embed_batch(batch.iter()).await?;
-            vectors.extend(embeddings.into_iter().map(|e| e.vector().to_vec()));
+            vectors.extend(providers::embed(&key, batch).await?);
+        }
+        if let Some(first) = vectors.first() {
+            self.ensure_vector_index(first.len()).await;
         }
         Ok(vectors)
     }
@@ -606,9 +546,6 @@ async fn ensure_tables(db: &Surreal<Db>) -> Result<(), MemoryError> {
     Ok(())
 }
 
-/// Query instruction for bge-small-en-v1.5; see `generate_query_embedding`.
-const BGE_QUERY_PREFIX: &str = "Represent this sentence for searching relevant passages: ";
-
 /// Candidates handed to the reranker per search.
 const RERANK_POOL: usize = 16;
 
@@ -795,7 +732,7 @@ pub struct SearchResult {
     pub end_line: usize,
     /// Which searches found it: `FOUND_BY_MEANING`, `FOUND_BY_KEYWORDS`, or both.
     pub found_by: u8,
-    /// The reranker's logit when it ran: above 0 usually means the passage answers.
+    /// The reranker's relevance, 0 to 1, when it ran.
     pub rerank_score: Option<f32>,
 }
 
@@ -970,17 +907,9 @@ impl MemoryDocumentAnalysisExt for Memory {
             .iter()
             .map(|(_, segment, ..)| embed_input(&title, segment))
             .collect();
-        let embeddings = match self.generate_embeddings(inputs).await {
-            Ok(vectors) => vectors,
-            Err(e) => {
-                eprintln!(
-                    "Failed to generate embeddings for '{}': {e}",
-                    embedding_document.title
-                );
-                Vec::new()
-            }
-        };
-        let mut embeddings = embeddings.into_iter();
+        // A failure leaves the note as it was, so the next pass retries it rather
+        // than storing passages that search can never find by meaning.
+        let mut embeddings = self.generate_embeddings(inputs).await?.into_iter();
         let created_at = Utc::now().timestamp();
         let created: Vec<TextChunk> = new_chunks
             .into_iter()
@@ -1114,10 +1043,8 @@ mod memory_tests {
         ensure_tables(&db).await.unwrap();
         Memory {
             db,
-            embedding_model: tokio::sync::OnceCell::new(),
-            load_embedder: false,
+            remote: false,
             vector_index: AtomicBool::new(false),
-            reranker: tokio::sync::OnceCell::new_with(Some(None)),
         }
     }
 
@@ -1491,54 +1418,6 @@ mod memory_tests {
         assert_eq!(keyword_terms(&"word ".repeat(3)), vec!["word"]);
         let many: String = (0..20).map(|i| format!("term{i} ")).collect();
         assert_eq!(keyword_terms(&many).len(), MAX_QUERY_TERMS);
-    }
-
-    /// Two models embedding at once. Without `gpu::lock` this aborts the process
-    /// on Apple Silicon (Metal); with it they take turns. Downloads bge-small on
-    /// first run: `cargo test --release -- --ignored models_can_run_side_by_side`.
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore]
-    async fn models_can_run_side_by_side() {
-        let text = "She walked along the harbour wall. ".repeat(20);
-        let mut jobs = Vec::new();
-        for _ in 0..2 {
-            let model = Bert::builder().build().await.unwrap();
-            let text = text.clone();
-            jobs.push(tokio::spawn(async move {
-                for _ in 0..40 {
-                    let _gpu = crate::gpu::lock().await;
-                    model.embed(&text).await.unwrap();
-                }
-            }));
-        }
-        for job in jobs {
-            job.await.unwrap();
-        }
-    }
-
-    /// Embedding speed on this machine; downloads bge-small on first run.
-    /// Meaningful only in release: `cargo test --release -- --ignored embedder_speed`.
-    #[tokio::test]
-    #[ignore]
-    async fn embedder_speed() {
-        // Holds the GPU throughout, as app code does, so it can run beside the other tests.
-        let _gpu = crate::gpu::lock().await;
-        let model = Bert::builder().build().await.unwrap();
-        let passage = "She walked along the harbour wall, counting the boats. ".repeat(18);
-        model.embed("warm up").await.unwrap();
-
-        let started = std::time::Instant::now();
-        model.embed("where did she walk?").await.unwrap();
-        println!("1 query in {:?}", started.elapsed());
-
-        let batch: Vec<String> = (0..32)
-            .map(|i| format!("Novel › Part {i}\n{passage}"))
-            .collect();
-        let started = std::time::Instant::now();
-        for text in &batch {
-            model.embed(text).await.unwrap();
-        }
-        println!("32 full passages in {:?}", started.elapsed());
     }
 
     #[test]

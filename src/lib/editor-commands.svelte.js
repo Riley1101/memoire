@@ -20,7 +20,6 @@ import BracketsIcon from '@lucide/svelte/icons/parentheses';
 import { appState } from '$lib/runes/app.svelte.js';
 import { editorState } from '$lib/runes/editor.svelte.js';
 import { writingState } from '$lib/runes/writing.svelte.js';
-import { llmManager } from '$lib/runes/llm.svelte.js';
 import { configManager } from '$lib/runes/config.svelte.js';
 import { memoryManager } from '$lib/runes/memory.svelte.js';
 import { publish } from '$lib/runes/sync.svelte.js';
@@ -42,9 +41,6 @@ export const editorSession = $state({
   fileName: null,
   isDraft: false,
 });
-
-/** "Set up local AI" dialog, opened when the assistant is asked for before a model is ready. */
-export const aiSetup = $state({ open: false });
 
 /**
  * @typedef {Object} EditorCommand
@@ -283,28 +279,11 @@ function focusEditor() {
   editorState.focusEditor?.();
 }
 
-/**
- * Opens the assistant, or walks the writer through what it still needs:
- * an OpenRouter key, loading a downloaded model, or downloading one.
- */
+/** Opens the assistant, or sends the writer to Settings for an OpenRouter key. */
 export function openAssistant() {
-  if (llmManager.isLoadModelsInProgress || llmManager.downloadingModelId) return;
-  const provider = configManager.config?.provider ?? 'local';
-  if (provider === 'openrouter') {
-    if (!configManager.hasOpenRouterApiKey) {
-      goto(resolve('/settings'));
-      toast.info('Add your OpenRouter API key', 'Settings → AI → OpenRouter');
-    } else {
-      appState.toggleAiChat(!appState.ui.isChatOpen);
-    }
-    return;
-  }
-  if (!llmManager.modelsLoaded) {
-    if (llmManager.modelStatuses.some((m) => m.downloaded)) {
-      llmManager.loadModels();
-    } else {
-      aiSetup.open = true;
-    }
+  if (!configManager.hasOpenRouterApiKey) {
+    goto(resolve('/settings'));
+    toast.info('Add your OpenRouter API key', 'Settings → AI → OpenRouter');
     return;
   }
   appState.toggleAiChat(!appState.ui.isChatOpen);

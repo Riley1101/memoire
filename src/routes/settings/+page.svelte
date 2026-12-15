@@ -85,14 +85,9 @@
     configManager.getConfig().then(() => {
       if (configManager.config?.ai_enabled) {
         memoryManager.setup();
-        if (configManager.config?.provider === 'openrouter') {
-          configManager.checkOpenRouterApiKey().then(() => {
-            if (configManager.hasOpenRouterApiKey) configManager.fetchOpenRouterModels();
-          });
-        } else {
-          llmManager.checkModels();
-          llmManager.fetchSupportedModels();
-        }
+        configManager.checkOpenRouterApiKey().then(() => {
+          if (configManager.hasOpenRouterApiKey) configManager.fetchOpenRouterModels();
+        });
       }
     });
     gitManager.checkSession().then(() => {
@@ -109,27 +104,11 @@
     const enabling = !(configManager.config?.ai_enabled ?? false);
     await configManager.setAiEnabled(enabling);
     if (enabling) {
+      await llmManager.setup();
       await memoryManager.setup();
       memoryManager.reindexNotes();
-      if (configManager.config?.provider === 'openrouter') {
-        await configManager.checkOpenRouterApiKey();
-        if (configManager.hasOpenRouterApiKey) await configManager.fetchOpenRouterModels();
-      } else {
-        await llmManager.setupModels();
-        await llmManager.fetchSupportedModels();
-      }
-    }
-  }
-
-  async function handleSelectProvider(provider) {
-    if (configManager.config?.provider === provider) return;
-    await configManager.setAiProvider(provider);
-    if (provider === 'openrouter') {
       await configManager.checkOpenRouterApiKey();
       if (configManager.hasOpenRouterApiKey) await configManager.fetchOpenRouterModels();
-    } else {
-      await llmManager.setupModels();
-      await llmManager.fetchSupportedModels();
     }
   }
 
@@ -137,6 +116,8 @@
     if (!openRouterKeyInput.trim()) return;
     await configManager.setOpenRouterApiKey(openRouterKeyInput.trim());
     openRouterKeyInput = '';
+    // Notes can't be embedded without a key, so indexing waited for one.
+    memoryManager.reindexNotes();
     await configManager.fetchOpenRouterModels();
   }
 
@@ -511,7 +492,7 @@
               <div class="inset-row">
                 {@render label(
                   'Enable AI',
-                  'Turns on AI chat, autocomplete, and model downloads. Off by default so Memoire starts as a plain writing app.'
+                  'Turns on AI chat, autocomplete, grammar checks, and note search through OpenRouter. Off by default so Memoire starts as a plain writing app.'
                 )}
                 {@render toggle(
                   configManager.config?.ai_enabled ?? false,
@@ -519,164 +500,81 @@
                   'Enable AI'
                 )}
               </div>
-              {#if configManager.config?.ai_enabled}
-                <div class="inset-row">
-                  {@render label(
-                    'Provider',
-                    'Whether chat, autocomplete, and grammar checks run on this machine or through OpenRouter. Note search always stays local.'
-                  )}
-                  <div class="seg flex shrink-0 gap-0.5 rounded-full bg-fill p-0.5">
-                    {#each [['local', 'Local'], ['openrouter', 'OpenRouter']] as [id, name] (id)}
-                      <button
-                        type="button"
-                        aria-pressed={(configManager.config?.provider ?? 'local') === id}
-                        class="h-6 px-3 text-xs font-medium text-muted-foreground"
-                        onclick={() => handleSelectProvider(id)}
-                      >
-                        {name}
-                      </button>
-                    {/each}
-                  </div>
-                </div>
-              {/if}
             </div>
 
             {#if configManager.config?.ai_enabled}
-              {#if configManager.config?.provider === 'openrouter'}
-                <h2 class="group-head">OpenRouter</h2>
-                <div class="inset-group">
-                  {#if configManager.hasOpenRouterApiKey}
-                    <div class="inset-row">
-                      {@render label('API key', 'Saved on this machine.')}
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onclick={() => configManager.clearOpenRouterApiKey()}
+              <h2 class="group-head">OpenRouter</h2>
+              <div class="inset-group">
+                {#if configManager.hasOpenRouterApiKey}
+                  <div class="inset-row">
+                    {@render label('API key', 'Saved on this machine.')}
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onclick={() => configManager.clearOpenRouterApiKey()}
+                    >
+                      Remove key
+                    </Button>
+                  </div>
+                  <div class="inset-row">
+                    {#if configManager.isLoadingOpenRouterModels}
+                      {@render label('Model')}
+                      <span class="meta flex items-center gap-2"
+                        >{@render spinner()} Loading models…</span
                       >
-                        Remove key
+                    {:else if configManager.openRouterModels.length > 0}
+                      {@render label('Model', undefined, 'settings-openrouter-model')}
+                      <select
+                        id="settings-openrouter-model"
+                        class="{FIELD} w-56 max-w-[50%]"
+                        value={configManager.config?.openrouter_model ??
+                          'meta-llama/llama-3.1-8b-instruct:free'}
+                        onchange={(e) => configManager.setOpenRouterModel(e.currentTarget.value)}
+                      >
+                        {#each configManager.openRouterModels as m (m.id)}
+                          <option value={m.id}>{m.name}</option>
+                        {/each}
+                      </select>
+                    {:else}
+                      {@render label(
+                        'Model',
+                        configManager.config?.openrouter_model ??
+                          'meta-llama/llama-3.1-8b-instruct:free'
+                      )}
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onclick={() => configManager.fetchOpenRouterModels()}
+                      >
+                        Load model list
+                      </Button>
+                    {/if}
+                  </div>
+                {:else}
+                  <div class="inset-row flex-col items-stretch gap-2">
+                    {@render label(
+                      'API key',
+                      'Enter an OpenRouter API key to use chat, autocomplete, grammar checks, and note search.'
+                    )}
+                    <div class="flex gap-2">
+                      <input
+                        type="password"
+                        aria-label="OpenRouter API key"
+                        class="{FIELD} flex-1"
+                        placeholder="sk-or-..."
+                        bind:value={openRouterKeyInput}
+                      />
+                      <Button
+                        size="sm"
+                        onclick={handleSaveOpenRouterKey}
+                        disabled={!openRouterKeyInput.trim()}
+                      >
+                        Save
                       </Button>
                     </div>
-                    <div class="inset-row">
-                      {#if configManager.isLoadingOpenRouterModels}
-                        {@render label('Model')}
-                        <span class="meta flex items-center gap-2"
-                          >{@render spinner()} Loading models…</span
-                        >
-                      {:else if configManager.openRouterModels.length > 0}
-                        {@render label('Model', undefined, 'settings-openrouter-model')}
-                        <select
-                          id="settings-openrouter-model"
-                          class="{FIELD} w-56 max-w-[50%]"
-                          value={configManager.config?.openrouter_model ??
-                            'meta-llama/llama-3.1-8b-instruct:free'}
-                          onchange={(e) => configManager.setOpenRouterModel(e.currentTarget.value)}
-                        >
-                          {#each configManager.openRouterModels as m (m.id)}
-                            <option value={m.id}>{m.name}</option>
-                          {/each}
-                        </select>
-                      {:else}
-                        {@render label(
-                          'Model',
-                          configManager.config?.openrouter_model ??
-                            'meta-llama/llama-3.1-8b-instruct:free'
-                        )}
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          onclick={() => configManager.fetchOpenRouterModels()}
-                        >
-                          Load model list
-                        </Button>
-                      {/if}
-                    </div>
-                  {:else}
-                    <div class="inset-row flex-col items-stretch gap-2">
-                      {@render label(
-                        'API key',
-                        'Enter an OpenRouter API key to use remote models for chat, autocomplete, and grammar checks.'
-                      )}
-                      <div class="flex gap-2">
-                        <input
-                          type="password"
-                          aria-label="OpenRouter API key"
-                          class="{FIELD} flex-1"
-                          placeholder="sk-or-..."
-                          bind:value={openRouterKeyInput}
-                        />
-                        <Button
-                          size="sm"
-                          onclick={handleSaveOpenRouterKey}
-                          disabled={!openRouterKeyInput.trim()}
-                        >
-                          Save
-                        </Button>
-                      </div>
-                    </div>
-                  {/if}
-                </div>
-              {/if}
-
-              {#if (configManager.config?.provider ?? 'local') === 'local'}
-                {@const defaultId =
-                  configManager.config?.default_llm_model_id ?? 'qwen_2_5_1_5b_instruct'}
-                <h2 class="group-head">Local models</h2>
-                {#if llmManager.error}
-                  <div class="{NOTICE} mb-2 bg-destructive/10 text-destructive">
-                    {llmManager.error}
                   </div>
                 {/if}
-                <div class="inset-group">
-                  {#if llmManager.supportedModels.length > 0}
-                    {#each llmManager.supportedModels as model (model.id)}
-                      <div class="inset-row">
-                        <div class="flex-1 min-w-0">
-                          <p class="truncate">{model.name}</p>
-                          <p class="meta mt-0.5 capitalize">{model.model_type}</p>
-                        </div>
-                        {#if model.downloaded}
-                          {#if model.id === defaultId}
-                            <span class="meta flex items-center gap-1">
-                              <CheckIcon strokeWidth={2} class="size-3.5 text-primary" />
-                              Default
-                            </span>
-                          {:else}
-                            <span class="meta">Downloaded</span>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onclick={() => configManager.setDefaultLlmModel(model.id)}
-                            >
-                              Set as default
-                            </Button>
-                          {/if}
-                        {:else}
-                          {@const isDownloading = llmManager.downloadingModelId === model.id}
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            onclick={() => llmManager.downloadModel(model.id)}
-                            disabled={isDownloading || !!llmManager.downloadingModelId}
-                          >
-                            {#if isDownloading}
-                              {@render spinner()}
-                              Downloading {llmManager.loadingProgress}%
-                            {:else}
-                              Download
-                            {/if}
-                          </Button>
-                        {/if}
-                      </div>
-                    {/each}
-                  {:else}
-                    <div class="inset-row meta">{@render spinner()} Loading supported models…</div>
-                  {/if}
-                </div>
-                <p class="meta mt-2 mx-3">
-                  Models are stored in your app directory. Only downloaded models can be set as
-                  default.
-                </p>
-              {/if}
+              </div>
 
               <h2 class="group-head">Note search</h2>
               <div class="inset-group">
@@ -695,9 +593,9 @@
                       {/if}
                     </p>
                     <p class="meta mt-0.5 leading-snug">
-                      Notes are indexed on this device so the assistant can search them. Saved
-                      changes are picked up automatically; reindex after importing notes from
-                      elsewhere.
+                      Passages are embedded through OpenRouter and the index is kept on this
+                      device so the assistant can search them. Saved changes are picked up
+                      automatically; reindex after importing notes from elsewhere.
                     </p>
                     {#if memoryManager.indexProgress?.total}
                       <div class="mt-2 h-1 w-full rounded-full bg-fill overflow-hidden">

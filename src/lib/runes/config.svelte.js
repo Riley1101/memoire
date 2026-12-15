@@ -5,13 +5,10 @@ class ConfigManager {
    * @type {{
    *   content_directory: string,
    *   undotree_dir: string,
-   *   default_llm_model: string,
-   *   default_llm_model_id?: string | null,
    *   system_prompt?: string | null,
    *   github_repo?: string | null,
    *   auto_push_on_exit?: boolean,
    *   ai_enabled?: boolean,
-   *   provider?: 'local' | 'openrouter',
    *   openrouter_model?: string | null,
    *   dropbox_folder?: string | null,
    *   dropbox_auto_push_on_exit?: boolean,
@@ -47,17 +44,6 @@ class ConfigManager {
       this.error = err;
     } finally {
       this.isLoading = false;
-    }
-  }
-
-  /** Set the default LLM model by id (e.g. 'qwen_2_5_1_5b_instruct'). */
-  async setDefaultLlmModel(modelId) {
-    try {
-      await invoke('set_default_llm_model', { modelId });
-      await this.getConfig();
-    } catch (err) {
-      console.error('Failed to set default model:', err);
-      this.error = err;
     }
   }
 
@@ -105,24 +91,13 @@ class ConfigManager {
     }
   }
 
-  /** Toggle local AI (model download/load/chat). Disabled by default. */
+  /** Toggle the assistant (chat, autocomplete, note search via OpenRouter). Disabled by default. */
   async setAiEnabled(enabled) {
     try {
       await invoke('set_ai_enabled', { enabled });
       await this.getConfig();
     } catch (err) {
       console.error('Failed to set AI enabled:', err);
-      this.error = err;
-    }
-  }
-
-  /** Switch which backend serves chat/autocomplete/grammar. RAG search stays local always. */
-  async setAiProvider(provider) {
-    try {
-      await invoke('set_ai_provider', { provider });
-      await this.getConfig();
-    } catch (err) {
-      console.error('Failed to set AI provider:', err);
       this.error = err;
     }
   }

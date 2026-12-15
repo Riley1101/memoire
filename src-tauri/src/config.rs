@@ -1,5 +1,4 @@
 use super::error::ConfigurationError;
-use super::providers::ProviderKind;
 use super::utils;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -21,10 +20,6 @@ pub enum SyncProvider {
 pub struct AppConfig {
     pub content_directory: PathBuf,
     pub undotree_dir: PathBuf,
-    pub default_llm_model: PathBuf,
-    /// Selected model preset id (e.g. "qwen_2_5_1_5b_instruct"). Used when loading chat/autocomplete.
-    #[serde(default)]
-    pub default_llm_model_id: Option<String>,
     #[serde(default)]
     pub system_prompt: Option<String>,
     /// "owner/repo" of the GitHub repository writing is pushed to.
@@ -33,16 +28,12 @@ pub struct AppConfig {
     /// If true, commit & push any pending changes to GitHub when the app is closed.
     #[serde(default)]
     pub auto_push_on_exit: bool,
-    /// If true, local AI (model download/load/chat) is enabled. Disabled by default so the app
-    /// starts as a plain writing app.
+    /// If true, the assistant (chat, autocomplete, grammar, note search) is on. Disabled by
+    /// default so the app starts as a plain writing app. Everything runs through OpenRouter.
     #[serde(default)]
     pub ai_enabled: bool,
-    /// Which backend serves chat/autocomplete/grammar. RAG search/embeddings stay local
-    /// regardless of this setting.
-    #[serde(default)]
-    pub provider: ProviderKind,
-    /// Selected OpenRouter model id (e.g. "anthropic/claude-sonnet-4"), used when
-    /// `provider` is `OpenRouter`. The API key itself is stored in the OS keyring, not here.
+    /// Selected OpenRouter chat model id (e.g. "anthropic/claude-sonnet-4"). The API key
+    /// itself is stored in the OS keyring, not here.
     #[serde(default)]
     pub openrouter_model: Option<String>,
     /// Dropbox folder writing is synced to, e.g. "/Memoire". The refresh token
@@ -65,13 +56,10 @@ impl AppConfig {
         Ok(AppConfig {
             content_directory: app_dir.join("content"),
             undotree_dir: app_dir.join("history"),
-            default_llm_model: app_dir.join("models").join("default_model.gguf"),
-            default_llm_model_id: Some("qwen_2_5_1_5b_instruct".to_string()),
             system_prompt: None,
             github_repo: None,
             auto_push_on_exit: false,
             ai_enabled: false,
-            provider: ProviderKind::Local,
             openrouter_model: None,
             dropbox_folder: None,
             dropbox_auto_push_on_exit: false,
@@ -123,12 +111,6 @@ impl AppConfig {
             }
         }
 
-        if let Some(parent) = config.default_llm_model.parent() {
-            if !parent.exists() {
-                fs::create_dir_all(parent)?;
-            }
-        }
-
         Ok(config)
     }
 
@@ -150,10 +132,9 @@ mod config_tests {
         let dir = tempdir().unwrap();
         let config_path = dir.path().join("config.yaml");
         let yaml_content = format!(
-            "content_directory: {:?}\nundotree_dir: {:?}\ndefault_llm_model: {:?}\n{extra}",
+            "content_directory: {:?}\nundotree_dir: {:?}\n{extra}",
             dir.path().join("content"),
             dir.path().join("history"),
-            dir.path().join("default_llm_model"),
         );
         fs::write(&config_path, yaml_content).unwrap();
         AppConfig::load(config_path.to_str().unwrap()).unwrap()
@@ -182,11 +163,10 @@ mod config_tests {
         let config_path = dir.path().join("config.yaml");
         let content_dir = dir.path().join("content");
         let undotree_path = dir.path().join("history");
-        let default_llm_model = dir.path().join("default_llm_model");
-
+        // Keys left by the removed local models must still load.
         let yaml_content = format!(
-            "content_directory: {:?}\nundotree_dir: {:?}\ndefault_llm_model: {:?}",
-            content_dir, undotree_path, default_llm_model
+            "content_directory: {:?}\nundotree_dir: {:?}\ndefault_llm_model: /old/model.gguf\ndefault_llm_model_id: qwen_2_5_1_5b_instruct\nprovider: local",
+            content_dir, undotree_path
         );
 
         fs::write(&config_path, yaml_content).unwrap();
@@ -218,9 +198,6 @@ mod config_tests {
                 let config = AppConfig::load(temp_config_str).unwrap();
                 assert!(config.content_directory.ends_with("content"));
                 assert!(config.undotree_dir.ends_with("history"));
-                assert!(config
-                    .default_llm_model
-                    .ends_with("models/default_model.gguf"));
 
                 AppConfig::init_default_config(temp_config_str).unwrap();
                 assert!(temp_config_path.exists());

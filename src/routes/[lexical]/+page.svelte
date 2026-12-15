@@ -81,7 +81,7 @@
     return () => clearInterval(timer);
   });
 
-  // Grammar chunks are only meaningful with local AI on; wait for config to arrive.
+  // Grammar chunks are only meaningful with AI on; wait for config to arrive.
   $effect(() => {
     if (configManager.config?.ai_enabled && !isDraft) syncGrammarChecks(fileName);
   });

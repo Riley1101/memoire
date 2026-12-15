@@ -9,15 +9,12 @@ mod export;
 
 mod fs;
 mod git;
-mod gpu;
 mod import;
 mod indexer;
-mod llm;
 mod memory;
 mod pdf;
 mod prompts;
 mod providers;
-mod reranker;
 mod responses;
 mod rtf;
 mod search;
@@ -32,7 +29,6 @@ use tokio::sync::Mutex;
 use undotree::UndoTree;
 use workers::LlmEventService;
 
-use crate::llm::Model;
 use crate::memory::Memory;
 
 pub struct AppState {
@@ -40,7 +36,6 @@ pub struct AppState {
     /// Documents open in the Rust editor engine, one per writing.
     editors: editor::Sessions,
     undotree: Mutex<UndoTree>,
-    model: Mutex<Model>,
     memory: Memory,
     indexer: indexer::Indexer,
     workers: LlmEventService,
@@ -147,7 +142,6 @@ fn restart_app(app_handle: tauri::AppHandle) {
 struct Startup {
     config: AppConfig,
     undo_tree: UndoTree,
-    model: Model,
     memory: Memory,
     manifest: std::path::PathBuf,
 }
@@ -190,12 +184,9 @@ async fn load_startup() -> Result<Startup, String> {
         .map_err(|e| format!("Could not find your application data folder: {e}"))?
         .join("db/index-manifest.json");
 
-    let model = Model::new(config.default_llm_model.clone());
-
     Ok(Startup {
         config,
         undo_tree,
-        model,
         memory,
         manifest,
     })
@@ -254,32 +245,11 @@ pub async fn run() {
                 config: Mutex::new(startup.config),
                 editors: editor::Sessions::default(),
                 undotree: Mutex::new(startup.undo_tree),
-                model: Mutex::new(startup.model),
                 memory: startup.memory,
                 indexer: indexer::Indexer::new(startup.manifest),
                 workers: LlmEventService::new(app_handle),
             };
             app.manage(app_state);
-
-            // Load (and on first run download) the embedding model and reranker in the
-            // background, so neither delays the window nor the first notes search.
-            // Nothing else holds the config lock yet during setup.
-            let ai_enabled = app
-                .state::<AppState>()
-                .config
-                .try_lock()
-                .map(|config| config.ai_enabled)
-                .unwrap_or(false);
-            if ai_enabled {
-                let handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    let memory = &handle.state::<AppState>().memory;
-                    if let Err(e) = memory.embedder().await {
-                        eprintln!("Could not load the embedding model: {e}");
-                    }
-                    memory.reranker().await;
-                });
-            }
 
             // Keeps the note index current when notes change on disk. The frontend
             // asks for a first pass on startup.
@@ -365,10 +335,6 @@ pub async fn run() {
             commands::restore_from_trash,
             commands::purge_from_trash,
             commands::empty_trash,
-            commands::check_models,
-            commands::get_supported_models,
-            commands::download_model,
-            commands::load_models,
             commands::run_chat,
             commands::cancel_chat,
             commands::read_file,
@@ -380,7 +346,6 @@ pub async fn run() {
             commands::reindex_notes,
             commands::get_index_status,
             commands::get_config,
-            commands::set_default_llm_model,
             commands::set_system_prompt,
             commands::goto_file_version,
             commands::get_file_version,
@@ -394,7 +359,6 @@ pub async fn run() {
             commands::git_set_repo,
             commands::set_auto_push_on_exit,
             commands::set_ai_enabled,
-            commands::set_ai_provider,
             commands::set_openrouter_model,
             commands::set_openrouter_api_key,
             commands::has_openrouter_api_key,

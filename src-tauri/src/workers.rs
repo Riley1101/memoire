@@ -7,11 +7,10 @@ use super::prompts::{
     DOCUMENT_CHAT_PROMPT, EDIT_ACTION_BASE_PROMPT, GRAMMAR_CHECK_PROMPT, INSERTION_GUARDRAILS,
     INTENT_CLASSIFICATION_PROMPT, NORMAL_CHAT_PROMPT, RAG_CHAT_PROMPT, TEXT_COMPLETION,
 };
-use super::providers::{self, ProviderKind};
+use super::providers;
 use super::responses::{AutoCompleteResponse, GrammarCheckResponse, IntentResponse};
 use super::utils::ChatMode;
 use dashmap::DashMap;
-use futures::StreamExt;
 use serde::Serialize;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
@@ -51,13 +50,12 @@ const HISTORY_TURN_CHARS: usize = 1_200;
 /// The router only needs enough conversation to resolve "it"/"she"/"that one".
 const CLASSIFIER_HISTORY_TURNS: usize = 4;
 const CLASSIFIER_TURN_CHARS: usize = 300;
-/// Keeps a long open document from blowing past small local models' context windows.
+/// Keeps a long open document from blowing past the model's context window.
 const MAX_DOCUMENT_CHARS: usize = 16_000;
 /// Tells the model what the codex block in front of an edit is for.
 const CODEX_EDIT_NOTE: &str = "Use the codex only to keep names and facts consistent. Don't add details from it that the text doesn't already have.";
-/// Room for codex sheets in one reply; see `codex_budget`.
-const CODEX_BUDGET_LOCAL: usize = 2_500;
-const CODEX_BUDGET_REMOTE: usize = 8_000;
+/// Characters of codex sheets one reply can carry.
+const CODEX_BUDGET: usize = 8_000;
 
 impl LlmEventService {
     /// Creates a new LLM event service.
@@ -91,15 +89,14 @@ impl LlmEventService {
                             statuses_clone.insert(job.id, JobStatus::Cancelled);
                             Err("Cancelled".to_string())
                         }
-                        // One job at a time on the GPU; see `gpu`.
-                        res = crate::gpu::exclusive(run_chat_worker(
+                        res = run_chat_worker(
                             app_handle.clone(),
                             job.message.clone(),
                             job.context.clone(),
                             job.cancellation_token.clone(),
                             job.mode.clone(),
                             job.edit_action.clone(),
-                            )) => {
+                        ) => {
                             res
                         }
                     };
@@ -153,20 +150,13 @@ async fn run_chat_worker(
 ) -> Result<String, String> {
     let state: tauri::State<crate::AppState> = app_handle.state();
 
-    let mut model = state.model.lock().await;
-
     let response = String::new();
 
     if mode == ChatMode::Normal {
-        let (sys_prompt, model_id, provider, openrouter_model) = {
+        let (sys_prompt, openrouter_model) = {
             let config = state.config.lock().await;
             (
                 config.system_prompt.clone().unwrap_or_default(),
-                config
-                    .default_llm_model_id
-                    .clone()
-                    .unwrap_or_else(|| "qwen_2_5_1_5b_instruct".to_string()),
-                config.provider.clone(),
                 config.openrouter_model.clone(),
             )
         };
@@ -205,15 +195,11 @@ async fn run_chat_worker(
             .unwrap_or(false);
 
         let route = route_message(
-            &mut model,
-            &model_id,
-            &provider,
             &openrouter_model,
             &message,
             document_title,
             has_index,
             &history,
-            &app_handle,
         )
         .await;
 
@@ -275,7 +261,7 @@ async fn run_chat_worker(
                 &history,
                 document.as_ref().map(|(_, content)| content.as_str()),
                 &context,
-                codex_budget(&provider),
+                CODEX_BUDGET,
                 true,
             )
             .await;
@@ -292,54 +278,17 @@ async fn run_chat_worker(
             }
         };
 
-        match provider {
-            ProviderKind::Local => {
-                let mut chat_session = model
-                    .run_chat(&model_id, &sys_prompt, app_handle.clone())
-                    .await
-                    .map_err(|e| e.to_string())?;
-
-                // TODO! Add sampler
-                let mut stream = chat_session.add_message(with_transcript(&history, &user_message));
-
-                loop {
-                    tokio::select! {
-                        _ = cancellation_token.cancelled() => {
-                            return Err("Chat cancelled".to_string());
-                        }
-                        token = stream.next() => {
-                            match token {
-                                Some(token) => {
-                                    app_handle
-                                        .emit(
-                                            ChatEvents::InProgress.as_str(),
-                                            ChatStreamInProgress { content: &token },
-                                        )
-                                        .unwrap();
-                                }
-                                None => {
-                                    app_handle.emit(ChatEvents::Completed.as_str(), "").unwrap();
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            ProviderKind::OpenRouter => {
-                stream_openrouter(
-                    &openrouter_model,
-                    &sys_prompt,
-                    history,
-                    user_message,
-                    &cancellation_token,
-                    &app_handle,
-                    ChatEvents::InProgress.as_str(),
-                    ChatEvents::Completed.as_str(),
-                )
-                .await?;
-            }
-        }
+        stream_openrouter(
+            &openrouter_model,
+            &sys_prompt,
+            history,
+            user_message,
+            &cancellation_token,
+            &app_handle,
+            ChatEvents::InProgress.as_str(),
+            ChatEvents::Completed.as_str(),
+        )
+        .await?;
     } else if mode == ChatMode::EditAction {
         let edit_action = if let Some(action) = edit_action {
             action
@@ -363,14 +312,9 @@ async fn run_chat_worker(
             .collect::<Vec<_>>()
             .join("\n");
 
-        let (model_id, provider, openrouter_model, content_dir) = {
+        let (openrouter_model, content_dir) = {
             let config = state.config.lock().await;
             (
-                config
-                    .default_llm_model_id
-                    .clone()
-                    .unwrap_or_else(|| "qwen_2_5_1_5b_instruct".to_string()),
-                config.provider.clone(),
                 config.openrouter_model.clone(),
                 config.content_directory.clone(),
             )
@@ -389,7 +333,7 @@ async fn run_chat_worker(
             &[],
             None,
             &context,
-            codex_budget(&provider) / 2,
+            CODEX_BUDGET / 2,
             false,
         )
         .await;
@@ -403,94 +347,27 @@ async fn run_chat_worker(
             .emit(ChatEvents::EditActionStart.as_str(), "")
             .map_err(|e| e.to_string())?;
 
-        match provider {
-            ProviderKind::Local => {
-                let mut chat_session = model
-                    .run_chat(&model_id, "", app_handle.clone())
-                    .await
-                    .map_err(|e| e.to_string())?;
-
-                let mut stream = chat_session.add_message(prompt);
-
-                loop {
-                    tokio::select! {
-                        _ = cancellation_token.cancelled() => {
-                            return Err("Chat cancelled".to_string());
-                        }
-                        token = stream.next() => {
-                            match token {
-                                Some(token) => {
-                                    app_handle
-                                        .emit(
-                                            ChatEvents::EditActionInProgress.as_str(),
-                                            ChatStreamInProgress { content: &token },
-                                        )
-                                        .unwrap();
-                                }
-                                None => {
-                                    app_handle.emit(ChatEvents::EditActionCompleted.as_str(), "").unwrap();
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            ProviderKind::OpenRouter => {
-                stream_openrouter(
-                    &openrouter_model,
-                    "",
-                    Vec::new(),
-                    prompt,
-                    &cancellation_token,
-                    &app_handle,
-                    ChatEvents::EditActionInProgress.as_str(),
-                    ChatEvents::EditActionCompleted.as_str(),
-                )
-                .await?;
-            }
-        }
+        stream_openrouter(
+            &openrouter_model,
+            "",
+            Vec::new(),
+            prompt,
+            &cancellation_token,
+            &app_handle,
+            ChatEvents::EditActionInProgress.as_str(),
+            ChatEvents::EditActionCompleted.as_str(),
+        )
+        .await?;
     } else if mode == ChatMode::Grammar {
-        let (model_id, provider, openrouter_model) = {
-            let config = state.config.lock().await;
-            (
-                config
-                    .default_llm_model_id
-                    .clone()
-                    .unwrap_or_else(|| "qwen_2_5_1_5b_instruct".to_string()),
-                config.provider.clone(),
-                config.openrouter_model.clone(),
-            )
-        };
+        let model_name = openrouter_model_name(state.config.lock().await.openrouter_model.clone());
+        let api_key = openrouter_api_key()?;
 
-        let result = match provider {
-            ProviderKind::Local => {
-                let grammar_check_session = model
-                    .run_grammar_check(&model_id, app_handle.clone())
-                    .await
-                    .map_err(|e| e.to_string())?;
-
-                tokio::select! {
-                    _ = cancellation_token.cancelled() => {
-                        return Err("Grammar check cancelled".to_string());
-                    }
-                    res = grammar_check_session(&message) => {
-                        res.map_err(|e| e.to_string())?
-                    }
-                }
+        let result = tokio::select! {
+            _ = cancellation_token.cancelled() => {
+                return Err("Grammar check cancelled".to_string());
             }
-            ProviderKind::OpenRouter => {
-                let api_key = openrouter_api_key()?;
-                let model_name = openrouter_model
-                    .unwrap_or_else(|| providers::DEFAULT_OPENROUTER_MODEL.to_string());
-                tokio::select! {
-                    _ = cancellation_token.cancelled() => {
-                        return Err("Grammar check cancelled".to_string());
-                    }
-                    res = providers::chat_completion_json::<GrammarCheckResponse>(&api_key, &model_name, GRAMMAR_CHECK_PROMPT, &message) => {
-                        res.map_err(|e| e.to_string())?
-                    }
-                }
+            res = providers::chat_completion_json::<GrammarCheckResponse>(&api_key, &model_name, GRAMMAR_CHECK_PROMPT, &message) => {
+                res.map_err(|e| e.to_string())?
             }
         };
 
@@ -505,39 +382,15 @@ async fn run_chat_worker(
             .unwrap();
         app_handle.emit(ChatEvents::Completed.as_str(), "").unwrap();
     } else {
-        let (model_id, provider, openrouter_model) = {
-            let config = state.config.lock().await;
-            (
-                config
-                    .default_llm_model_id
-                    .clone()
-                    .unwrap_or_else(|| "qwen_2_5_1_5b_instruct".to_string()),
-                config.provider.clone(),
-                config.openrouter_model.clone(),
-            )
-        };
+        let model_name = openrouter_model_name(state.config.lock().await.openrouter_model.clone());
+        let api_key = openrouter_api_key()?;
 
-        let result = match provider {
-            ProviderKind::Local => {
-                let chat_session = model
-                    .run_autocomplete(&model_id, app_handle.clone())
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let stream = chat_session(&message);
-                stream.await.map_err(|e| e.to_string())?
+        let result = tokio::select! {
+            _ = cancellation_token.cancelled() => {
+                return Err("Autocomplete cancelled".to_string());
             }
-            ProviderKind::OpenRouter => {
-                let api_key = openrouter_api_key()?;
-                let model_name = openrouter_model
-                    .unwrap_or_else(|| providers::DEFAULT_OPENROUTER_MODEL.to_string());
-                tokio::select! {
-                    _ = cancellation_token.cancelled() => {
-                        return Err("Autocomplete cancelled".to_string());
-                    }
-                    res = providers::chat_completion_json::<AutoCompleteResponse>(&api_key, &model_name, TEXT_COMPLETION, &message) => {
-                        res.map_err(|e| e.to_string())?
-                    }
-                }
+            res = providers::chat_completion_json::<AutoCompleteResponse>(&api_key, &model_name, TEXT_COMPLETION, &message) => {
+                res.map_err(|e| e.to_string())?
             }
         };
         app_handle
@@ -598,15 +451,11 @@ struct Route {
 /// Never fails: a broken classification falls back to a plain chat reply.
 #[allow(clippy::too_many_arguments)]
 async fn route_message(
-    model: &mut crate::llm::Model,
-    model_id: &str,
-    provider: &ProviderKind,
     openrouter_model: &Option<String>,
     message: &str,
     document_title: Option<&str>,
     has_index: bool,
     history: &[ChatTurn],
-    app_handle: &AppHandle,
 ) -> Route {
     let message = message.trim();
     let has_document = document_title.is_some();
@@ -641,27 +490,16 @@ async fn route_message(
     }
 
     let input = classifier_input(message, document_title, history);
-    let classified: Result<IntentResponse, String> = match provider {
-        ProviderKind::Local => match model.classify_intent(model_id, app_handle.clone()).await {
-            Ok(session) => session(&input).await.map_err(|e| e.to_string()),
-            Err(e) => Err(e.to_string()),
-        },
-        ProviderKind::OpenRouter => match providers::load_api_key() {
-            Ok(Some(api_key)) => {
-                let model_name = openrouter_model
-                    .clone()
-                    .unwrap_or_else(|| providers::DEFAULT_OPENROUTER_MODEL.to_string());
-                providers::chat_completion_json::<IntentResponse>(
-                    &api_key,
-                    &model_name,
-                    INTENT_CLASSIFICATION_PROMPT,
-                    &input,
-                )
-                .await
-                .map_err(|e| e.to_string())
-            }
-            _ => Err("No OpenRouter API key set".to_string()),
-        },
+    let classified: Result<IntentResponse, String> = match openrouter_api_key() {
+        Ok(api_key) => providers::chat_completion_json::<IntentResponse>(
+            &api_key,
+            &openrouter_model_name(openrouter_model.clone()),
+            INTENT_CLASSIFICATION_PROMPT,
+            &input,
+        )
+        .await
+        .map_err(|e| e.to_string()),
+        Err(e) => Err(e),
     };
 
     let (intent, query) = match classified {
@@ -767,7 +605,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
-/// The exact input format the router sees; `llm::classify_intent`'s examples mirror it.
+/// The exact input format the router sees.
 fn classifier_input(message: &str, document_title: Option<&str>, history: &[ChatTurn]) -> String {
     let document = document_title
         .map(|title| format!("\"{}\"", pretty_title(title)))
@@ -809,20 +647,6 @@ fn recent_history(history: &[ChatTurn]) -> Vec<ChatTurn> {
             content: truncate_chars(turn.content.trim(), HISTORY_TURN_CHARS),
         })
         .collect()
-}
-
-/// Local models get a single fresh chat per reply, so prior turns ride along as a
-/// transcript. OpenRouter receives them as real messages instead.
-fn with_transcript(history: &[ChatTurn], message: &str) -> String {
-    if history.is_empty() {
-        return message.to_string();
-    }
-    let transcript = history
-        .iter()
-        .map(|turn| format!("{}: {}", role_label(&turn.role), turn.content))
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    format!("<conversation_so_far>\n{transcript}\n</conversation_so_far>\n\n{message}")
 }
 
 fn build_rag_message(results: &[SearchResult], question: &str) -> String {
@@ -869,15 +693,6 @@ fn build_document_message(title: &str, content: &str, question: &str) -> String 
         .replace("{title}", &pretty_title(title))
         .replace("{question}", question)
         .replace("{document}", &document)
-}
-
-/// Characters of codex sheets a reply can carry. Local models have small context
-/// windows, so they get room for about two full sheets and a few summaries.
-fn codex_budget(provider: &ProviderKind) -> usize {
-    match provider {
-        ProviderKind::Local => CODEX_BUDGET_LOCAL,
-        ProviderKind::OpenRouter => CODEX_BUDGET_REMOTE,
-    }
 }
 
 /// The codex entries relevant to this reply, described for the model. Never
@@ -976,47 +791,22 @@ fn passage_refs(results: &[SearchResult]) -> Vec<serde_json::Value> {
 }
 
 /// One reply to one message, outside the chat: no streaming events, no history.
-/// Waits for the model if a chat reply is using it.
 pub async fn complete_once(
     app_handle: &AppHandle,
     system_prompt: &str,
     message: &str,
 ) -> Result<String, String> {
     let state: tauri::State<crate::AppState> = app_handle.state();
-    let (model_id, provider, openrouter_model) = {
-        let config = state.config.lock().await;
-        (
-            config
-                .default_llm_model_id
-                .clone()
-                .unwrap_or_else(|| "qwen_2_5_1_5b_instruct".to_string()),
-            config.provider.clone(),
-            config.openrouter_model.clone(),
-        )
-    };
-    match provider {
-        ProviderKind::Local => {
-            let mut model = state.model.lock().await;
-            let mut chat = model
-                .run_chat(&model_id, system_prompt, app_handle.clone())
-                .await
-                .map_err(|e| e.to_string())?;
-            let mut stream = chat.add_message(message.to_string());
-            let mut reply = String::new();
-            while let Some(token) = stream.next().await {
-                reply.push_str(&token);
-            }
-            Ok(reply)
-        }
-        ProviderKind::OpenRouter => {
-            let api_key = openrouter_api_key()?;
-            let model_name =
-                openrouter_model.unwrap_or_else(|| providers::DEFAULT_OPENROUTER_MODEL.to_string());
-            providers::chat_completion(&api_key, &model_name, system_prompt, message)
-                .await
-                .map_err(|e| e.to_string())
-        }
-    }
+    let model_name = openrouter_model_name(state.config.lock().await.openrouter_model.clone());
+    let api_key = openrouter_api_key()?;
+    providers::chat_completion(&api_key, &model_name, system_prompt, message)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The chosen OpenRouter model, or the default until one is picked.
+fn openrouter_model_name(chosen: Option<String>) -> String {
+    chosen.unwrap_or_else(|| providers::DEFAULT_OPENROUTER_MODEL.to_string())
 }
 
 /// Loads the OpenRouter API key from the OS keyring, mapping a missing key to a
@@ -1028,8 +818,7 @@ fn openrouter_api_key() -> Result<String, String> {
 }
 
 /// Streams an OpenRouter chat completion, emitting `in_progress_event` for each chunk
-/// as it arrives and `completed_event` once the stream ends. Mirrors the local Kalosm
-/// streaming loop so the frontend sees the same event shape from either provider.
+/// as it arrives and `completed_event` once the stream ends.
 #[allow(clippy::too_many_arguments)]
 async fn stream_openrouter(
     openrouter_model: &Option<String>,
@@ -1042,9 +831,7 @@ async fn stream_openrouter(
     completed_event: &'static str,
 ) -> Result<(), String> {
     let api_key = openrouter_api_key()?;
-    let model_name = openrouter_model
-        .clone()
-        .unwrap_or_else(|| providers::DEFAULT_OPENROUTER_MODEL.to_string());
+    let model_name = openrouter_model_name(openrouter_model.clone());
 
     let mut rx = providers::stream_chat_completion(
         api_key,
@@ -1155,26 +942,6 @@ pub struct AutoCompleteStreamInProgress {
 pub struct GrammarCheckStreamInProgress<'a> {
     pub corrections: &'a str,
     pub explanation: &'a str,
-}
-
-/// Events emitted during the model loading lifecycle.
-/// Includes downloading, loading, loaded, and error events.
-pub enum ModelEvents {
-    Downloading,
-    Loading,
-    Loaded,
-    Error,
-}
-
-impl ModelEvents {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            ModelEvents::Downloading => "model-downloading",
-            ModelEvents::Loading => "model-loading",
-            ModelEvents::Loaded => "model-loaded",
-            ModelEvents::Error => "model-error",
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1436,15 +1203,5 @@ mod routing_tests {
         assert!(message.contains("The user has the document \"Draft\" open"));
         assert!(message.contains("[Document truncated"));
         assert!(!message.contains(&"a".repeat(MAX_DOCUMENT_CHARS + 1)));
-    }
-
-    #[test]
-    fn transcript_is_only_added_when_there_is_history() {
-        assert_eq!(with_transcript(&[], "hello"), "hello");
-        let with = with_transcript(&[turn("user", "hi"), turn("assistant", "hey")], "next");
-        assert_eq!(
-            with,
-            "<conversation_so_far>\nUser: hi\n\nAssistant: hey\n</conversation_so_far>\n\nnext"
-        );
     }
 }

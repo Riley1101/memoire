@@ -27,14 +27,7 @@ editor-core = { path = "crates/editor-core" }
 dashmap = "6.1.0"
 dirs = "6.0.0"
 
-futures = "0.3.31"
 futures-util = "0.3.31"
-
-kalosm = { version = "0.4.0", features = ["language", "llama", "bert"] }
-kalosm-common = "0.4.0"
-kalosm-llama = "0.4.3"
-kalosm-sample = "0.4.1"
-rbert = "0.4.0"
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -74,26 +67,6 @@ typst-pdf = "0.15"
 typst-kit = { version = "0.15", default-features = false, features = ["embedded-fonts", "scan-fonts"] }
 typst-layout = "0.15"
 notify-debouncer-mini = "0.7.0"
-candle-core = "0.8.4"
-candle-nn = "0.8.4"
-candle-transformers = "0.8.4"
-kalosm-model-types = "0.4.0"
-tokenizers = { version = "0.21", default-features = false }
-
-# Model acceleration. Apple Silicon runs models on the GPU through Metal; Intel
-# Macs stay on the CPU but use Apple's Accelerate BLAS for the matrix math. Other
-# targets are unaffected (edition 2021 resolves target-specific features per
-# target) and run on the plain CPU backend.
-[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
-kalosm = { version = "0.4.0", features = ["metal"] }
-candle-core = { version = "0.8.4", features = ["metal"] }
-candle-nn = { version = "0.8.4", features = ["metal"] }
-candle-transformers = { version = "0.8.4", features = ["metal"] }
-
-[target.'cfg(all(target_os = "macos", target_arch = "x86_64"))'.dependencies]
-candle-core = { version = "0.8.4", features = ["accelerate"] }
-candle-nn = { version = "0.8.4", features = ["accelerate"] }
-candle-transformers = { version = "0.8.4", features = ["accelerate"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2.13"

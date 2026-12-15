@@ -1,6 +1,3 @@
-use kalosm_common::CacheError;
-use kalosm_llama::LlamaSourceError;
-use rbert::{BertError, BertLoadingError};
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -40,24 +37,6 @@ pub enum ConfigurationError {
 }
 
 #[derive(Error, Debug)]
-pub enum LlamaError {
-    #[error("Llama source error: error loading model")]
-    LlamaSource(#[from] LlamaSourceError),
-
-    #[error("Model download/cache error: {0}")]
-    Cache(#[from] CacheError),
-
-    #[error("Llama chat error: {0}")]
-    LlamaChat(String),
-
-    #[error("Unknown model id: {0}")]
-    UnknownModel(String),
-
-    #[error("Error getting ModelPath path: {0}")]
-    FilePathError(#[from] FileError),
-}
-
-#[derive(Error, Debug)]
 pub enum MemoryError {
     #[error("SurrealDB error: {0}")]
     SurrealDB(#[from] surrealdb::Error),
@@ -65,23 +44,11 @@ pub enum MemoryError {
     #[error("Error getting DB path: {0}")]
     FilePathError(#[from] FileError),
 
-    #[error("Embedding model: Bert error: {0}")]
-    BertModelError(#[from] BertError),
-
-    #[error("Embedding model: Bert Loading Error : {0}")]
-    BertModelLoadingError(#[from] BertLoadingError),
-
-    #[error("Embedding model not loaded")]
-    ModelNotLoaded,
+    #[error("Embedding error: {0}")]
+    Embedding(#[from] ProviderError),
 
     #[error("Update error: Document Update or Insert Error: {0}")]
     DocumentUpdateInsertError(String),
-}
-
-#[derive(Error, Debug)]
-pub enum ChatError {
-    #[error("Chat error: {0}")]
-    Chat(#[from] LlamaError),
 }
 
 #[derive(Error, Debug)]

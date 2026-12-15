@@ -287,7 +287,8 @@ impl Indexer {
     }
 
     /// One pass over the content directory, or over just the notes in `scope`.
-    /// Returns `None` when AI is off and nothing was indexed.
+    /// Returns `None` when AI is off, or there is no OpenRouter key to embed
+    /// with, and nothing was indexed.
     async fn run_pass(
         &self,
         handle: &AppHandle,
@@ -301,6 +302,9 @@ impl Indexer {
             }
             config.content_directory.clone()
         };
+        if !matches!(crate::providers::load_api_key(), Ok(Some(_))) {
+            return Ok(None);
+        }
         let memory = &state.memory;
 
         let mut manifest = self.manifest.lock().await;

@@ -33,15 +33,14 @@
   }
 
   /**
-   * The reranker's verdict in words. Its scores are logits: above 0 the passage
-   * most likely answers the question, well below it probably doesn't.
+   * The reranker's verdict in words. Its scores are relevance from 0 to 1.
    * @param {number | null} score
    */
   function verdict(score) {
     if (score === null || score === undefined) return null;
-    if (score >= 3) return "answers it";
-    if (score >= 0) return "likely relevant";
-    if (score >= -5) return "loosely related";
+    if (score >= 0.6) return "answers it";
+    if (score >= 0.25) return "likely relevant";
+    if (score >= 0.05) return "loosely related";
     return "weak match";
   }
 </script>
@@ -99,7 +98,7 @@
               <span class="line-clamp-2 pl-4 text-muted-foreground">{passage.excerpt}</span>
               <span class="pl-4 text-meta text-muted-foreground">
                 by {passage.foundBy.join(" + ") || "search"}
-                · {Math.round(passage.similarity * 100)}% similar{#if judged}<span title="Reranker score {passage.rerankScore.toFixed(1)}"> · {judged}</span>{/if}
+                · {Math.round(passage.similarity * 100)}% similar{#if judged}<span title="Reranker score {passage.rerankScore.toFixed(2)}"> · {judged}</span>{/if}
               </span>
             </button>
           </li>

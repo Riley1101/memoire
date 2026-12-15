@@ -6,22 +6,19 @@ use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use tokio::sync::mpsc;
 
-/// Which backend serves chat/autocomplete/grammar requests. RAG embeddings and search
-/// always stay local (Kalosm/rbert) regardless of this setting.
-#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum ProviderKind {
-    #[default]
-    Local,
-    OpenRouter,
-}
-
 const KEYRING_SERVICE: &str = "memoire";
 const KEYRING_USER: &str = "openrouter_api_key";
 const OPENROUTER_API_BASE: &str = "https://openrouter.ai/api/v1";
 
 /// Default model used until the user picks one in Settings.
 pub const DEFAULT_OPENROUTER_MODEL: &str = "meta-llama/llama-3.1-8b-instruct:free";
+
+/// Embeds note passages and search queries. Changing it means re-embedding every
+/// note: bump `memory::EMBED_VERSION` with it.
+const EMBEDDING_MODEL: &str = "openai/text-embedding-3-small";
+
+/// Reorders a search's candidates by how well each answers the query.
+const RERANK_MODEL: &str = "cohere/rerank-v3.5";
 
 /// What the keyring holds, as far as this run knows: `None` means "not read
 /// yet", `Some(None)` means "read, and there is no key".
@@ -76,6 +73,97 @@ pub fn clear_api_key() -> Result<(), ProviderError> {
 pub struct OpenRouterModel {
     pub id: String,
     pub name: String,
+}
+
+/// Turns a non-2xx response into an `Api` error carrying its body.
+async fn check_status(res: reqwest::Response) -> Result<reqwest::Response, ProviderError> {
+    if res.status().is_success() {
+        return Ok(res);
+    }
+    let status = res.status();
+    let body = res.text().await.unwrap_or_default();
+    Err(ProviderError::Api(format!("{status}: {body}")))
+}
+
+#[derive(Deserialize)]
+struct EmbeddingResponse {
+    data: Vec<EmbeddingItem>,
+}
+
+#[derive(Deserialize)]
+struct EmbeddingItem {
+    embedding: Vec<f32>,
+    index: usize,
+}
+
+/// Embeds `texts` in one request, returning one vector per text in the same order.
+pub async fn embed(api_key: &str, texts: &[String]) -> Result<Vec<Vec<f32>>, ProviderError> {
+    let res = reqwest::Client::new()
+        .post(format!("{OPENROUTER_API_BASE}/embeddings"))
+        .header("Authorization", format!("Bearer {api_key}"))
+        .json(&serde_json::json!({
+            "model": EMBEDDING_MODEL,
+            "input": texts,
+            "encoding_format": "float",
+        }))
+        .send()
+        .await?;
+    let res: EmbeddingResponse = check_status(res).await?.json().await?;
+    if res.data.len() != texts.len() {
+        return Err(ProviderError::Api(format!(
+            "expected {} embeddings, got {}",
+            texts.len(),
+            res.data.len()
+        )));
+    }
+    let mut vectors = vec![Vec::new(); texts.len()];
+    for item in res.data {
+        let slot = vectors.get_mut(item.index).ok_or_else(|| {
+            ProviderError::Api(format!("embedding index {} out of range", item.index))
+        })?;
+        *slot = item.embedding;
+    }
+    Ok(vectors)
+}
+
+#[derive(Deserialize)]
+struct RerankResponse {
+    results: Vec<RerankItem>,
+}
+
+#[derive(Deserialize)]
+struct RerankItem {
+    index: usize,
+    relevance_score: f32,
+}
+
+/// Scores how well each of `documents` answers `query`, 0 to 1, in the order given.
+pub async fn rerank(
+    api_key: &str,
+    query: &str,
+    documents: &[String],
+) -> Result<Vec<f32>, ProviderError> {
+    let res = reqwest::Client::new()
+        .post(format!("{OPENROUTER_API_BASE}/rerank"))
+        .header("Authorization", format!("Bearer {api_key}"))
+        .json(&serde_json::json!({
+            "model": RERANK_MODEL,
+            "query": query,
+            "documents": documents,
+        }))
+        .send()
+        .await?;
+    let res: RerankResponse = check_status(res).await?.json().await?;
+    let mut scores = vec![None; documents.len()];
+    for item in res.results {
+        if let Some(slot) = scores.get_mut(item.index) {
+            *slot = Some(item.relevance_score);
+        }
+    }
+    scores
+        .into_iter()
+        .collect::<Option<Vec<f32>>>()
+        .ok_or_else(|| ProviderError::Api("rerank left documents unscored".to_string()))
 }
 
 /// Fetches the list of models available on OpenRouter.
@@ -269,8 +357,7 @@ fn strip_code_fence(text: &str) -> &str {
 }
 
 /// Like `chat_completion`, but asks the model to reply with a JSON object matching `T`
-/// and parses it. Used for grammar-check / autocomplete / routing, where local models use
-/// Kalosm's typed structured generation instead.
+/// and parses it. Used for grammar-check / autocomplete / routing.
 pub async fn chat_completion_json<T: for<'de> Deserialize<'de>>(
     api_key: &str,
     model: &str,

@@ -83,7 +83,7 @@ const HISTORY_MESSAGES = 6;
  * @property {number} startLine
  * @property {number} endLine
  * @property {number} similarity - Cosine similarity to the question, 0–1.
- * @property {number | null} rerankScore - Reranker logit; above 0 usually answers the question.
+ * @property {number | null} rerankScore - Reranker relevance, 0–1, when it ran.
  * @property {string[]} foundBy - `"meaning"` and/or `"keywords"`.
  * @property {string} excerpt
  */
@@ -112,18 +112,6 @@ export class LlmManager {
   /** @type boolean - indicates if edit action is in progress **/
   editActionInProgress = $state(false);
 
-  /** @type boolean - indicates if models are loaded **/
-  modelsLoaded = $state(false);
-
-  /** @type number - model loading progress **/
-  loadingProgress = $state(0);
-
-  /** @type string | null - model loading status **/
-  loadingStatus = $state(null);
-
-  /** @type boolean - indicates if load_models command is running **/
-  isLoadModelsInProgress = $state(false);
-
   /** @type Message[] - array of messages **/
   messages = $state([]);
 
@@ -136,40 +124,13 @@ export class LlmManager {
   /** @type {Function[]} - array of unlisten functions **/
   unlisteners = $state([]);
 
-  /** @type {Array<{name: string, downloaded: boolean}>} - model status list **/
-  modelStatuses = $state([]);
-
-  /** @type {Array<{id: string, name: string, model_type: string, downloaded: boolean}>} - supported models with types **/
-  supportedModels = $state([]);
-
-  /** @type {string | null} - id of model currently being downloaded **/
-  downloadingModelId = $state(null);
-
-  /** @type {{ modelName: string, at: number } | null} - set when a model download completes (shown in command bar, cleared after 5s) **/
-  lastDownloadSuccess = $state(null);
-
-  /** @type {ReturnType<typeof setTimeout> | null} - timeout to clear lastDownloadSuccess **/
-  _downloadSuccessClearTimeout = null;
-
   /**
-   * Checks local models and, the first time it's called, subscribes to the backend's
-   * streaming events. Safe to call again (e.g. when switching providers): listeners are
+   * Subscribes to the backend's streaming events. Safe to call again: listeners are
    * only registered once, so tokens aren't appended twice.
    */
-  async setupModels() {
-    this.modelsLoaded = false;
-
+  async setup() {
     if (this.unlisteners.length === 0) {
       await this._registerListeners();
-    }
-
-    // Initial check of what we have on disk
-    await this.checkModels();
-
-    // Auto-load if models are already downloaded
-    const anyDownloaded = this.modelStatuses.some(m => m.downloaded);
-    if (anyDownloaded) {
-      this.loadModels();
     }
   }
 
@@ -180,13 +141,6 @@ export class LlmManager {
   }
 
   async _registerListeners() {
-    this.unlisteners.push(
-      await listen('model-progress', (event) => {
-        this.loadingStatus = event.payload.status;
-        this.loadingProgress = event.payload.progress;
-      })
-    );
-
     this.unlisteners.push(
       await listen(LLM_EVENTS.CHAT_INIT, (response) => {
         if (response.event === 'chat-in-progress') {
@@ -298,87 +252,6 @@ export class LlmManager {
         toast.error('AI request failed', response.payload.message);
       })
     );
-  }
-
-  /**
-   * Checks the status of AI models on the local machine.
-   * Updates modelStatuses with the results.
-   */
-  async checkModels() {
-    try {
-      this.modelStatuses = await invoke('check_models');
-    } catch (e) {
-      console.error('Failed to check models:', e);
-    }
-  }
-
-  /**
-   * Fetches the list of supported Kalosm models with types and download status.
-   */
-  async fetchSupportedModels() {
-    try {
-      this.supportedModels = await invoke('get_supported_models');
-    } catch (e) {
-      console.error('Failed to fetch supported models:', e);
-    }
-  }
-
-  /**
-   * Starts a model download in the background. Progress is shown in the command bar.
-   * On success, shows an alert in the command bar and refreshes model lists.
-   * @param {string} modelId - e.g. 'qwen_2_5_1_5b_instruct'
-   */
-  async downloadModel(modelId) {
-    if (this.downloadingModelId) return;
-    this.downloadingModelId = modelId;
-    this.error = null;
-    this.lastDownloadSuccess = null;
-    if (this._downloadSuccessClearTimeout) {
-      clearTimeout(this._downloadSuccessClearTimeout);
-      this._downloadSuccessClearTimeout = null;
-    }
-    try {
-      await invoke('download_model', { modelId });
-      await this.fetchSupportedModels();
-      await this.checkModels();
-      const modelName = this.supportedModels.find((m) => m.id === modelId)?.name ?? modelId;
-      this.lastDownloadSuccess = { modelName, at: Date.now() };
-      toast.success('Model downloaded', modelName);
-      this._downloadSuccessClearTimeout = setTimeout(() => {
-        this.lastDownloadSuccess = null;
-        this._downloadSuccessClearTimeout = null;
-      }, 5000);
-    } catch (e) {
-      const msg = e?.toString?.() ?? String(e);
-      console.error('Download failed:', msg);
-      this.error = `Download failed: ${msg}`;
-      toast.error('Model download failed', msg);
-    } finally {
-      this.downloadingModelId = null;
-      this.loadingProgress = 0;
-      this.loadingStatus = null;
-    }
-  }
-
-  async loadModels() {
-    if (this.isLoadModelsInProgress) return;
-
-    this.isLoadModelsInProgress = true;
-    this.modelsLoaded = false;
-
-    try {
-      await invoke('load_models');
-      this.modelsLoaded = true;
-      await this.checkModels(); // Refresh status after load/download
-    } catch (e) {
-      console.error('Failed to load models:', e);
-      this.error = `Model initialization failed: ${e}`;
-      toast.error('Could not load AI model', e);
-    } finally {
-      this.isLoadModelsInProgress = false;
-      this.loadingStatus = null;
-      this.loadingProgress = 0;
-    }
   }
 
   /**

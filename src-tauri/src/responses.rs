@@ -1,4 +1,3 @@
-use kalosm::language::{Parse, Schema};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -31,25 +30,19 @@ impl<T> Response<T> {
     }
 }
 
-#[derive(Deserialize, Serialize, Clone, Debug, Parse, Schema)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct AutoCompleteResponse {
     suggestion: String,
 }
 
-#[derive(Deserialize, Serialize, Clone, Debug, Parse, Schema)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct IntentResponse {
     pub intent: String,
     pub query: String,
 }
 
-#[derive(Deserialize, Serialize, Clone, Debug, Parse, Schema)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct GrammarCheckResponse {
     pub corrections: String,
     pub explanation: String,
-}
-
-#[derive(Deserialize, Serialize, Clone, Debug, Parse, Schema)]
-pub struct ModelLoadingResponse {
-    pub is_loaded: bool,
-    pub message: String,
 }

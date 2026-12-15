@@ -102,7 +102,7 @@ Input:
 
 /// Routes one chat message to an answering strategy and, for note searches, rewrites it
 /// into a standalone search phrase. The input it receives is built by
-/// `workers::classifier_input` — keep the examples in `llm::classify_intent` in that format.
+/// `workers::classifier_input`.
 pub const INTENT_CLASSIFICATION_PROMPT: &str = r#"
 You route messages for a writing assistant inside a note-taking app. Read the latest user message, plus the open document and recent conversation if given, and decide how it should be answered.
 

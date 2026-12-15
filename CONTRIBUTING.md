@@ -25,7 +25,7 @@ bun run tauri dev
 That builds the Rust side and opens the desktop app with the front end hot-reloading.
 
 `bun run dev` starts only the Vite server in a browser tab. Some of the app will not work there —
-anything that talks to the filesystem, Git, or the local LLM goes through Tauri commands that do
+anything that talks to the filesystem, Git, or the AI goes through Tauri commands that do
 not exist outside the desktop shell. Use it for pure UI work, not for testing behaviour.
 
 `bun run dev:release` runs the desktop app with an optimised Rust build. It is slower to compile

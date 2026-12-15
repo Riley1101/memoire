@@ -154,13 +154,11 @@
 
     configManager.getConfig().then(() => {
       if (configManager.config?.ai_enabled) {
-        llmManager.setupModels();
+        llmManager.setup();
         // Picks up notes changed outside the app and prunes deleted ones; unchanged
         // paragraphs are skipped, so this stays quick after the first run.
         memoryManager.setup().then(() => memoryManager.reindexNotes());
-        if (configManager.config?.provider === 'openrouter') {
-          configManager.checkOpenRouterApiKey();
-        }
+        configManager.checkOpenRouterApiKey();
       }
     });
 

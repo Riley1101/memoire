@@ -90,7 +90,7 @@ for everything in this release.
 
 - **Export** to Word, PDF, EPUB, a web page or Markdown, with a title page and table of contents.
 - **Optional sync** to your own GitHub repository or Dropbox folder.
-- **An assistant that waits to be asked.** Run a model on your computer, or bring an OpenRouter key.
+- **An assistant that waits to be asked.** Bring your own OpenRouter key.
 
 ## Install
 
