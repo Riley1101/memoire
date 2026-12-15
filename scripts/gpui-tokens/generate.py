@@ -13,7 +13,8 @@ SKIP = re.compile(r'^--(tw-|color-|shadow$|shadow-color$)')
 LAYOUT = [
     'app-page-padding', 'chrome-gap', 'control-gap', 'control-height', 'control-pad-x',
     'field-height', 'inset-row-min-height', 'inset-row-pad-x', 'inset-row-pad-y',
-    'radius', 'radius-field', 'radius-group', 'radius-md', 'radius-window',
+    'radius',
+    'radius-field', 'radius-group', 'radius-window',
     'row-gap', 'row-height', 'row-pad-x', 'section-pad-top',
     'toolbar-height', 'toolbar-pad-left', 'toolbar-pad-right',
     'writer-editor-pt', 'writer-gap-body', 'writer-gap-title',

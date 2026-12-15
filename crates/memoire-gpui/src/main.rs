@@ -7,8 +7,11 @@
 //! Run: `cargo run -p memoire-gpui -- path/to/writing.md` (⌘/Ctrl-S saves).
 
 mod editor;
+mod icons;
 mod store;
 mod theme;
+mod ui;
+mod writing;
 
 use editor::EditorView;
 use gpui::{App, AppContext, Bounds, Focusable, TaskExt, WindowBounds, WindowOptions, px, size};
@@ -34,6 +37,8 @@ fn load_fonts(cx: &App) {
         Cow::Borrowed(include_bytes!("../assets/fonts/public-sans-regular.ttf").as_slice()),
         Cow::Borrowed(include_bytes!("../assets/fonts/public-sans-semibold.ttf").as_slice()),
         Cow::Borrowed(include_bytes!("../assets/fonts/public-sans-bold.ttf").as_slice()),
+        // Paper's headings (`--font-writer-heading`), at the 600 they're set in.
+        Cow::Borrowed(include_bytes!("../assets/fonts/playfair-display-semibold.ttf").as_slice()),
     ];
     if let Err(error) = cx.text_system().add_fonts(fonts) {
         eprintln!("memoire-gpui: failed to load bundled fonts: {error:#}");
@@ -53,32 +58,53 @@ fn main() {
         .as_ref()
         .map_or("sample.md".to_string(), |p| p.display().to_string());
     let document = editor_core::parse(name.as_str(), &text);
-
-    application().run(move |cx: &mut App| {
-        load_fonts(cx);
-        let store = store::Store::load();
-        cx.set_global(theme::Theme::from_store(&store, cx.window_appearance()));
-        cx.set_global(store);
-        editor::bind_keys(cx);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
+    // The library's root, for showing a writing's folder.
+    let content_dir = memoire_core::utils::get_app_dir()
+        .ok()
+        .and_then(|dir| {
+            memoire_core::config::AppConfig::load(dir.join("config.yaml").to_str()?).ok()
         })
-        .detach();
-        let bounds = Bounds::centered(None, size(px(1100.), px(760.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            move |window, cx| {
-                let view = cx.new(|cx| EditorView::new(document, path, cx));
-                view.focus_handle(cx).focus(window, cx);
-                view
-            },
-        )
-        .detach_and_log_err(cx);
-        cx.activate(true);
-    });
+        .map(|config| config.content_directory);
+
+    application()
+        .with_assets(icons::Assets)
+        .run(move |cx: &mut App| {
+            load_fonts(cx);
+            let store = store::Store::load();
+            let mut theme = theme::Theme::from_store(&store, cx.window_appearance());
+            if let Ok(spec) = std::env::var("MEMOIRE_THEME") {
+                theme = theme.with_overrides(&spec);
+            }
+            cx.set_global(theme);
+            cx.set_global(store);
+            editor::bind_keys(cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            let bounds = Bounds::centered(None, size(px(1100.), px(760.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    let byline = path
+                        .as_deref()
+                        .map(|p| writing::byline(p, content_dir.as_deref()))
+                        .unwrap_or_default();
+                    let editor = cx.new(|cx| {
+                        let mut editor = EditorView::new(document, path, cx);
+                        editor.set_byline(byline);
+                        editor
+                    });
+                    editor.focus_handle(cx).focus(window, cx);
+                    cx.new(|cx| writing::WritingScreen::new(editor, cx))
+                },
+            )
+            .detach_and_log_err(cx);
+            cx.activate(true);
+        });
 }

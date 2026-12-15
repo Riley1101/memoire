@@ -4,7 +4,7 @@
 
 mod tokens;
 
-use gpui::{App, BoxShadow, Global, Hsla, Rgba, WindowAppearance, point, px};
+use gpui::{App, Global, Rgba, WindowAppearance};
 
 use crate::store::Store;
 
@@ -13,6 +13,11 @@ pub use tokens::{Colors, Layout};
 /// The CSS's `--font-serif` and `--font-sans` families, as bundled.
 pub const SERIF: &str = "Source Serif 4";
 pub const SANS: &str = "Public Sans";
+/// `--font-writer-heading` in Paper.
+pub const DISPLAY: &str = "Playfair Display";
+
+/// Tailwind's `rounded-xl`, a fixed step in app.css.
+pub const RADIUS_XL: f32 = 12.;
 
 /// Light or dark, as the Svelte app's `.dark` class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -54,8 +59,7 @@ pub enum Density {
     Compact,
 }
 
-/// One layer of a CSS `box-shadow`.
-// Read once the writing surface's shadow is drawn.
+/// One layer of a CSS `box-shadow`. Only the rim's colour is drawn so far.
 #[allow(dead_code)]
 #[derive(Debug)]
 pub struct Shadow {
@@ -138,6 +142,31 @@ impl Theme {
         }
     }
 
+    /// The theme with words like `dark classic zinc compact` applied, for
+    /// comparing screens with the Tauri app (`MEMOIRE_THEME`; never saved).
+    pub fn with_overrides(mut self, spec: &str) -> Self {
+        for word in spec.split([' ', ',', '/']).filter(|w| !w.is_empty()) {
+            match word {
+                "light" => self.appearance = Appearance::Light,
+                "dark" => self.appearance = Appearance::Dark,
+                "zinc" => self.palette = Palette::Zinc,
+                "slate" => self.palette = Palette::Slate,
+                "rose" => self.palette = Palette::Rose,
+                "blue" => self.palette = Palette::Blue,
+                "green" => self.palette = Palette::Green,
+                "violet" => self.palette = Palette::Violet,
+                "paper" => self.flavour = Flavour::Paper,
+                "classic" => self.flavour = Flavour::Classic,
+                "minimal" => self.flavour = Flavour::Minimal,
+                "technical" => self.flavour = Flavour::Technical,
+                "compact" => self.density = Density::Compact,
+                "spacious" => self.density = Density::Default,
+                other => eprintln!("MEMOIRE_THEME: ignoring {other:?}"),
+            }
+        }
+        self
+    }
+
     pub fn colors(&self) -> &'static Colors {
         tokens::colors(self.appearance, self.palette, self.flavour)
     }
@@ -145,24 +174,17 @@ impl Theme {
     pub fn layout(&self) -> &'static Layout {
         tokens::layout(self.flavour, self.density)
     }
+
+    /// The root font size rem is relative to (the layout sets 18px or 15px).
+    pub fn rem(&self) -> f32 {
+        match self.density {
+            Density::Default => 18.,
+            Density::Compact => 15.,
+        }
+    }
 }
 
 /// The theme in effect.
 pub fn theme(cx: &App) -> Theme {
     cx.try_global::<Theme>().copied().unwrap_or_default()
-}
-
-/// A token's layers as GPUI shadows.
-#[allow(dead_code)]
-pub fn box_shadows(layers: &[Shadow]) -> Vec<BoxShadow> {
-    layers
-        .iter()
-        .map(|s| BoxShadow {
-            color: Hsla::from(s.color),
-            offset: point(px(s.x), px(s.y)),
-            blur_radius: px(s.blur),
-            spread_radius: px(s.spread),
-            inset: s.inset,
-        })
-        .collect()
 }

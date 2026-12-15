@@ -16,6 +16,7 @@ chromium --headless=new --disable-gpu --allow-file-access-from-files \
 import html, re, sys
 m = re.search(r"<pre id=\"o\">(.*)</pre>", sys.stdin.read(), re.S)
 sys.stdout.write(html.unescape(m.group(1)))' >"$work/tokens.json"
-python3 "$here/generate.py" "$work/tokens.json" >"$root/crates/memoire-gpui/src/theme/tokens.rs"
-rustfmt --edition 2024 "$root/crates/memoire-gpui/src/theme/tokens.rs"
+python3 "$here/generate.py" "$work/tokens.json" >"$work/tokens.rs"
+rustfmt --edition 2024 "$work/tokens.rs"
+mv "$work/tokens.rs" "$root/crates/memoire-gpui/src/theme/tokens.rs"
 echo "wrote crates/memoire-gpui/src/theme/tokens.rs"

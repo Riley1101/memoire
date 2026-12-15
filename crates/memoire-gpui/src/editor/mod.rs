@@ -14,9 +14,9 @@ use editor_core::{
 };
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, Entity,
-    FocusHandle, Focusable, FontWeight, KeyBinding, ListAlignment, ListOffset, ListState,
+    FocusHandle, Focusable, FontWeight, Hsla, KeyBinding, ListAlignment, ListOffset, ListState,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, StyledText,
-    TextLayout, Window, actions, canvas, div, fill, list, point, prelude::*, px, rgb, size,
+    TextLayout, Window, actions, canvas, div, fill, font, list, point, prelude::*, px, rgb, size,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -25,7 +25,30 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use text::{BlockDisplay, Composition};
 
-use crate::theme;
+use crate::theme::{self, Flavour, Theme};
+
+/// List items before the first block: the title.
+const HEADER: usize = 1;
+/// List items after the last block: the room below the writing.
+const FOOTER: usize = 1;
+
+/// Paper's ❧, above the writing and after it.
+fn ornament(theme: &Theme) -> gpui::Div {
+    let size = 1.25 * theme.rem();
+    div()
+        .w_full()
+        .text_center()
+        .text_size(px(size))
+        .line_height(px(size))
+        .text_color(theme.colors().paper_ornament)
+        .child("❧")
+}
+
+/// The empty document's placeholder (Milkdown's, `plugins/placeholder.js`).
+const PLACEHOLDER: &str = "Start writing…  type : for commands";
+
+/// What an unnamed writing is called (`UNTITLED` in new-writing.js).
+const UNTITLED: &str = "Untitled";
 
 actions!(
     editor,
@@ -150,6 +173,12 @@ pub struct EditorView {
     /// Frames spent bringing an off-screen caret block in, so a block that
     /// never paints can't keep the window redrawing.
     reveal_frames: u8,
+    /// Paper's line under the title: folder · last modified.
+    byline: String,
+    /// The window is at least 768px wide (the CSS's `md` breakpoint).
+    wide: bool,
+    /// The word count and the revision it was taken at.
+    words: Cell<Option<(u64, usize)>>,
     /// The first and last item the list laid out last frame, overdraw included.
     drawn: Rc<Cell<Option<(usize, usize)>>>,
     saved_revision: u64,
@@ -175,10 +204,13 @@ impl EditorView {
             selecting: false,
             // Overdraw measures a screen's worth beyond the viewport, so
             // scrolling doesn't pop blocks in.
-            list: ListState::new(items.len(), ListAlignment::Top, px(800.)),
+            list: ListState::new(HEADER + items.len() + FOOTER, ListAlignment::Top, px(800.)),
             items,
             reveal_caret: false,
             reveal_frames: 0,
+            words: Cell::new(None),
+            byline: String::new(),
+            wide: true,
             drawn: Rc::default(),
             saved_revision,
         }
@@ -236,25 +268,59 @@ impl EditorView {
         let replaced = prefix..old.len() - suffix;
         let inserted = new.len() - prefix - suffix;
         if !replaced.is_empty() || inserted > 0 {
-            self.list.splice(replaced, inserted);
+            self.list
+                .splice(HEADER + replaced.start..HEADER + replaced.end, inserted);
         }
         let changed: std::collections::HashSet<BlockId> = change.blocks.iter().copied().collect();
         for (ix, id) in new.iter().enumerate() {
             let spliced = ix >= prefix && ix < prefix + inserted;
             if !spliced && changed.contains(id) {
-                self.list.remeasure_items(ix..ix + 1);
+                self.list.remeasure_items(HEADER + ix..HEADER + ix + 1);
             }
         }
         self.items = new;
     }
 
-    /// The index of the top-level block holding `id`.
+    /// The list item of the top-level block holding `id`.
     fn item_of(&self, id: BlockId) -> Option<usize> {
         self.editor
             .document()
             .blocks()
             .iter()
             .position(|b| b.id == id || b.find(id).is_some())
+            .map(|ix| HEADER + ix)
+    }
+
+    pub fn set_byline(&mut self, byline: String) {
+        self.byline = byline;
+    }
+
+    /// The writing's title: its file name, as `formatFileName` shows it.
+    pub fn name(&self) -> String {
+        self.path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| {
+                let n = n.to_string_lossy();
+                n.strip_suffix(".md").unwrap_or(&n).trim().to_string()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Words in the writing, counted once per revision.
+    pub fn word_count(&self) -> usize {
+        let revision = self.editor.revision();
+        if let Some((at, count)) = self.words.get()
+            && at == revision
+        {
+            return count;
+        }
+        let count = text_blocks(self.editor.document())
+            .into_iter()
+            .map(|id| text::word_count(&self.engine_text(id)))
+            .sum();
+        self.words.set(Some((revision, count)));
+        count
     }
 
     fn select(&mut self, anchor: Position, head: Position, cx: &mut Context<Self>) {
@@ -712,6 +778,113 @@ impl EditorView {
 
     // ----- drawing --------------------------------------------------------
 
+    /// `.writing-area`: the title above the body (an input in the web app;
+    /// renaming comes with the library).
+    fn render_header(&self, theme: &Theme) -> AnyElement {
+        let colors = theme.colors();
+        let layout = theme.layout();
+        let paper = theme.flavour == Flavour::Paper;
+        let name = self.name();
+        // `--writer-title-size-md` from 768px wide, as the media query.
+        let size = if self.wide {
+            layout.writer_title_size_md
+        } else {
+            layout.writer_title_size
+        };
+        let family = if layout.writer_heading_display {
+            theme::DISPLAY
+        } else if layout.writer_serif {
+            theme::SERIF
+        } else {
+            theme::SANS
+        };
+        let (color, text) = match (name.is_empty(), paper) {
+            (false, true) => (colors.paper_ink.into(), name),
+            (false, false) => (colors.foreground.into(), name),
+            (true, true) => (Hsla::from(colors.paper_meta).opacity(0.5), UNTITLED.into()),
+            (true, false) => (
+                Hsla::from(colors.muted_foreground).opacity(0.35),
+                UNTITLED.into(),
+            ),
+        };
+        let mut title = div()
+            .w_full()
+            .font_family(family)
+            .text_size(px(size))
+            .line_height(px(size * 1.2))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(color)
+            .child(text);
+        if paper {
+            title = title.text_center();
+        }
+        let rem = theme.rem();
+        let mut header = div()
+            .flex()
+            .flex_col()
+            // The surface's own top padding.
+            .pt(px(layout.writer_padding_y))
+            // `.writing-area__body`'s margin, then the editor's own top padding.
+            .pb(px(layout.writer_gap_title + layout.writer_editor_pt))
+            .child(title);
+        if paper {
+            header = header
+                .child(
+                    div()
+                        .mt(px(0.75 * rem))
+                        .text_center()
+                        .font_family(theme::SERIF)
+                        .italic()
+                        .text_size(px(0.95 * rem))
+                        .line_height(px(0.95 * rem * 1.4))
+                        .text_color(colors.paper_meta)
+                        .child(self.byline.clone()),
+                )
+                .child(ornament(theme).mt(px(2.25 * rem)).mb(px(1.5 * rem)));
+        }
+        header.into_any_element()
+    }
+
+    /// Room below the writing: Paper's closing ornament, the editor's
+    /// `--writer-editor-pb: 50vh`, then the surface's `pb-24`.
+    fn render_footer(&self, theme: &Theme, viewport: Pixels) -> AnyElement {
+        let mut footer = div().flex().flex_col();
+        if theme.flavour == Flavour::Paper {
+            footer = footer.child(ornament(theme).mt(px(2.5 * theme.rem())));
+        }
+        footer
+            .child(div().h(viewport * 0.5 + px(96.)))
+            .into_any_element()
+    }
+
+    /// The only block, empty: the placeholder drawn over it, as the web
+    /// editor's `::before` does.
+    fn render_placeholder(&self, block: &Block, frame: &Frame, theme: &Theme) -> AnyElement {
+        let colors = theme.colors();
+        let paper = theme.flavour == Flavour::Paper;
+        let color = if paper {
+            colors.writer_placeholder_color
+        } else {
+            colors.placeholder
+        };
+        let mut hint = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .text_size(px(frame.font_size))
+            .line_height(px(frame.font_size * frame.leading))
+            .text_color(color)
+            .child(PLACEHOLDER);
+        if paper {
+            hint = hint.italic();
+        }
+        div()
+            .relative()
+            .child(hint)
+            .child(self.render_block(block, frame))
+            .into_any_element()
+    }
+
     fn render_block(&self, block: &Block, frame: &Frame) -> AnyElement {
         match &block.kind {
             BlockKind::Paragraph { .. } => self
@@ -981,6 +1154,29 @@ impl Render for EditorView {
         });
         let entity = cx.entity();
         let drawn = self.drawn.clone();
+        let colors = theme.colors();
+        let layout = theme.layout();
+        // `.writing-surface`: min(54rem, 100ch + 2 × padding) wide, centred;
+        // `ch` is a "0" of the UI font at the root's text-sm.
+        let ch = window
+            .text_system()
+            .ch_width(
+                window.text_system().resolve_font(&font(theme::SANS)),
+                px(13.),
+            )
+            .unwrap_or(px(7.));
+        let column = (px(54. * theme.rem())).min(ch * 100. + px(2. * layout.writer_padding_x));
+        let viewport = window.viewport_size().height;
+        self.wide = window.viewport_size().width >= px(768.);
+        // `--writer-surface-shadow`'s 1px rim. Its drop shadow falls below the
+        // page's end, half a screen under the writing, so isn't drawn.
+        let paper = theme.flavour == Flavour::Paper;
+        let card: Option<Hsla> = paper.then(|| {
+            colors
+                .writer_surface_shadow
+                .first()
+                .map_or(gpui::transparent_black(), |s| s.color.into())
+        });
         let blocks = list(self.list.clone(), move |ix, _, cx| {
             drawn.set(Some(
                 drawn
@@ -988,31 +1184,56 @@ impl Render for EditorView {
                     .map_or((ix, ix), |(a, b)| (a.min(ix), b.max(ix))),
             ));
             let view = entity.read(cx);
-            let Some(block) = view.editor.document().blocks().get(ix) else {
-                return div().into_any_element();
+            let blocks = view.editor.document().blocks();
+            let footer_ix = HEADER + blocks.len();
+            let content = if ix < HEADER {
+                view.render_header(&theme)
+            } else if ix >= footer_ix {
+                view.render_footer(&theme, viewport)
+            } else {
+                let block = &blocks[ix - HEADER];
+                if blocks.len() == 1 && view.engine_text(block.id).is_empty() {
+                    view.render_placeholder(block, &frame, &theme)
+                } else {
+                    view.render_block(block, &frame)
+                }
             };
             // The column the writing is set in; the list itself spans the
-            // window so the wheel scrolls from anywhere.
+            // paper so the wheel scrolls from anywhere.
+            let mut page = div()
+                .w(column)
+                .max_w_full()
+                .px(px(layout.writer_padding_x))
+                .bg(colors.writer_surface_bg)
+                .child(content);
+            if ix > 0 && ix < footer_ix {
+                page = page.pb(px(14.));
+            }
+            // Paper's page is one card in CSS; drawn here a piece per item:
+            // its rim down both sides, its top on the first item, its bottom
+            // and drop shadow on the last.
+            if let Some(rim) = card {
+                page = page.border_l_1().border_r_1().border_color(rim);
+                if ix == 0 {
+                    page = page.border_t_1().rounded_t(px(6.));
+                }
+                if ix == footer_ix {
+                    page = page.border_b_1().rounded_b(px(6.));
+                }
+            }
             div()
                 .w_full()
                 .flex()
                 .justify_center()
-                .child(
-                    div()
-                        .w(px(680.))
-                        .max_w_full()
-                        .px(px(24.))
-                        .pb(px(14.))
-                        .child(view.render_block(block, &frame)),
-                )
+                .child(page)
                 .into_any_element()
         })
         .size_full()
-        .pt(px(64.))
-        .pb(px(64.));
+        // Paper's `.writing-surface` margins: 1.5rem above, 3rem below.
+        .when(paper, |list| {
+            list.pt(px(1.5 * theme.rem())).pb(px(3. * theme.rem()))
+        });
 
-        let colors = theme.colors();
-        let layout = theme.layout();
         div()
             .id("editor")
             .key_context("Editor")
@@ -1056,7 +1277,6 @@ impl Render for EditorView {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .cursor(CursorStyle::IBeam)
             .size_full()
-            .bg(colors.paper)
             .text_color(colors.reading_foreground)
             .font_family(if layout.writer_serif {
                 theme::SERIF

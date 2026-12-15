@@ -215,6 +215,11 @@ pub fn next_word(text: &str, chars: usize) -> usize {
 }
 
 /// The word around `chars`, for a double click.
+/// Words as `countWords` counts them (`Intl.Segmenter`'s word-like segments).
+pub fn word_count(text: &str) -> usize {
+    text.unicode_words().count()
+}
+
 pub fn word_at(text: &str, chars: usize) -> Range<usize> {
     let byte = char_to_byte(text, chars);
     for (start, word) in text.split_word_bound_indices() {
