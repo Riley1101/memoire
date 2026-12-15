@@ -38,6 +38,7 @@
     backspaceThroughPair,
   } from '$lib/editor/input-rules.js';
   import { decorate, forBlock, textOfRuns } from '$lib/editor/decorations.js';
+  import { fromDom, htmlToMarkdown } from '$lib/editor/html-paste.js';
   import { writingState } from '$lib/runes/writing.svelte.js';
   import { openHref } from '$lib/components/plugins/link-popover.svelte.js';
   import { DOC_REF_PREFIX } from '$lib/editor/doc-ref.js';
@@ -632,11 +633,9 @@
       commands[0] = over;
       commands.push({ command: 'insertText', text: replacement });
     } else if (type === 'insertFromPaste' || type === 'insertFromDrop') {
-      const pasted = event.dataTransfer?.getData('text/plain') ?? '';
+      const pasted = pastedMarkdown(event.dataTransfer);
       if (!pasted) {
-        // An HTML-only payload needs an HTML → Document parser on the Rust
-        // side, which isn't written yet.
-        unsupported = [...new Set([...unsupported, `${type} (no text/plain)`])];
+        unsupported = [...new Set([...unsupported, `${type} (nothing readable)`])];
         event.preventDefault();
         return;
       }
@@ -674,6 +673,21 @@
 
     event.preventDefault();
     send(commands);
+  }
+
+  /**
+   * What a paste or a drop carries, as Markdown. Rich text — a web page, Word,
+   * Google Docs — keeps its headings, lists, emphasis and links; a code
+   * editor's HTML is only colouring, so its plain text is taken instead.
+   * @param {DataTransfer | null} data
+   */
+  function pastedMarkdown(data) {
+    const plain = data?.getData('text/plain') ?? '';
+    const html = data?.getData('text/html') ?? '';
+    if (!html || data?.types.includes('vscode-editor-data')) return plain;
+    const body = new DOMParser().parseFromString(html, 'text/html').body;
+    const tree = fromDom(body);
+    return (tree && htmlToMarkdown(tree)) || plain;
   }
 
   /**
