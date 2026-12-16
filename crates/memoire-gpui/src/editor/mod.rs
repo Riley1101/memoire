@@ -17,12 +17,12 @@ use editor_core::{
     MarkSet, Position, SelectionRange, markdown,
 };
 use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, Entity,
-    EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Hsla, KeyBinding, ListAlignment,
-    ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, Render, ScrollHandle, StrikethroughStyle, StyledText, Subscription, TextLayout, TextRun,
-    TextStyle, UnderlineStyle, Window, actions, canvas, div, fill, font, list, point, prelude::*,
-    px, size,
+    AnyElement, App, BorrowAppContext, Bounds, ClipboardItem, Context, CursorStyle,
+    ElementInputHandler, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Hsla,
+    KeyBinding, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Render, ScrollHandle, StrikethroughStyle, StyledText,
+    Subscription, TextLayout, TextRun, TextStyle, UnderlineStyle, Window, actions, canvas, div,
+    fill, font, list, point, prelude::*, px, size,
 };
 use prose::Prose;
 use std::cell::{Cell, RefCell};
@@ -225,6 +225,8 @@ pub struct EditorView {
     anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The link form, while it is open.
     link: Option<LinkForm>,
+    /// Its name in the library, which its version history is kept under.
+    library_name: Option<String>,
 }
 
 /// Editing a link: the range it covers (or the caret a new one goes in), and
@@ -242,6 +244,11 @@ struct LinkForm {
 pub struct OpenWriting(pub String);
 
 impl EventEmitter<OpenWriting> for EditorView {}
+
+/// The writing was saved, and its version recorded.
+pub struct Saved;
+
+impl EventEmitter<Saved> for EditorView {}
 
 /// The slash menu between keystrokes. The row resets when the query changes,
 /// and Escape keeps the menu shut until it does.
@@ -299,6 +306,7 @@ impl EditorView {
             menu: Menu::default(),
             anchor: Rc::default(),
             link: None,
+            library_name: None,
         }
     }
 
@@ -375,6 +383,10 @@ impl EditorView {
             .iter()
             .position(|b| b.id == id || b.find(id).is_some())
             .map(|ix| HEADER + ix)
+    }
+
+    pub fn set_library_name(&mut self, name: String) {
+        self.library_name = Some(name);
     }
 
     pub fn set_byline(&mut self, byline: String) {
@@ -1160,9 +1172,18 @@ impl EditorView {
 
     fn save_now(&mut self, cx: &mut Context<Self>) {
         let Some(path) = &self.path else { return };
-        match std::fs::write(path, markdown::to_markdown(self.editor.document())) {
+        let text = markdown::to_markdown(self.editor.document());
+        // `save_writing`: the file, then a version of it, as the Tauri app
+        // saves. Its reads prefer the version history over the file.
+        match std::fs::write(path, &text) {
             Ok(()) => {
                 self.saved_revision = self.editor.revision();
+                if let Some(name) = &self.library_name {
+                    cx.update_global::<crate::versions::Versions, _>(|versions, _| {
+                        versions.record(name, &text)
+                    });
+                }
+                cx.emit(Saved);
                 cx.notify();
             }
             Err(error) => eprintln!("memoire-gpui: can't save {}: {error}", path.display()),

@@ -41,6 +41,7 @@ pub enum Choice {
     GoHome,
     Save,
     ToggleLibrary,
+    ToggleHistory,
 }
 
 pub enum PaletteEvent {
@@ -222,6 +223,13 @@ impl Palette {
                     "save write :w",
                     Some(shortcut("S")),
                     Choice::Save,
+                ),
+                (
+                    IconName::History,
+                    "Show or hide history",
+                    "history versions restore go back",
+                    Some(shortcut("U")),
+                    Choice::ToggleHistory,
                 ),
                 (
                     IconName::PanelLeft,

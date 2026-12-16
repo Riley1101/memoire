@@ -5,6 +5,7 @@
 
 mod editor;
 mod fuzzy;
+mod history;
 mod home;
 mod icons;
 mod library;
@@ -13,6 +14,7 @@ mod shell;
 mod store;
 mod theme;
 mod ui;
+mod versions;
 mod writing;
 
 use gpui::{App, AppContext, Bounds, TaskExt, WindowBounds, WindowOptions, px, size};
@@ -54,13 +56,12 @@ fn main() {
         .nth(1)
         .map(PathBuf::from)
         .map(|p| std::fs::canonicalize(&p).unwrap_or(p));
-    // The library's root.
-    let content_dir = memoire_core::utils::get_app_dir()
-        .ok()
-        .and_then(|dir| {
-            memoire_core::config::AppConfig::load(dir.join("config.yaml").to_str()?).ok()
-        })
-        .map(|config| config.content_directory);
+    // The library's root, and where its version history is kept.
+    let config = memoire_core::utils::get_app_dir().ok().and_then(|dir| {
+        memoire_core::config::AppConfig::load(dir.join("config.yaml").to_str()?).ok()
+    });
+    let content_dir = config.as_ref().map(|c| c.content_directory.clone());
+    let history_dir = config.map(|c| c.undotree_dir);
 
     application()
         .with_assets(icons::Assets)
@@ -73,6 +74,7 @@ fn main() {
             }
             cx.set_global(theme);
             cx.set_global(store);
+            cx.set_global(versions::Versions::load(history_dir.as_deref()));
             editor::bind_keys(cx);
             ui::field::bind_keys(cx);
             shell::bind_keys(cx);

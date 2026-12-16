@@ -53,13 +53,23 @@ pub fn shortcut(key: &str) -> String {
 
 pub struct WritingScreen {
     editor: Entity<EditorView>,
+    /// The history panel is open beside the paper.
+    history_open: bool,
 }
 
 impl WritingScreen {
     pub fn new(editor: Entity<EditorView>, cx: &mut Context<Self>) -> Self {
         // The title and the word count follow the writing.
         cx.observe(&editor, |_, _, cx| cx.notify()).detach();
-        Self { editor }
+        Self {
+            editor,
+            history_open: false,
+        }
+    }
+
+    pub fn set_history_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.history_open = open;
+        cx.notify();
     }
 
     pub fn editor(&self) -> &Entity<EditorView> {
@@ -81,7 +91,6 @@ impl Render for WritingScreen {
         let store = cx.global::<Store>();
         let outline_open = store.get("outlineOpen") == Some("true");
         let docked = library::docked_beside_writing(store, window);
-        let screen = cx.entity().downgrade();
         let (name, words) = {
             let editor = self.editor.read(cx);
             (editor.name(), editor.word_count())
@@ -97,18 +106,18 @@ impl Render for WritingScreen {
             .gap(px(12.))
             .h(px(l.toolbar_height))
             // Beside the docked library the toolbar keeps its own padding.
-            .pl(px(if docked { l.toolbar_pad_left } else { 20. }))
+            .pl(px(if docked || self.history_open {
+                l.toolbar_pad_left
+            } else {
+                20.
+            }))
             .pr(px(l.toolbar_pad_right))
             .child(
                 capsule(&theme).child(
                     tb_btn("library", IconName::PanelLeft, "Library")
                         .pressed(docked)
-                        .on_click(move |_, _, cx| {
-                            cx.update_global::<Store, _>(|store, _| {
-                                let open = store.get("libraryOpen") == Some("true");
-                                store.set("libraryOpen", (!open).to_string());
-                            });
-                            screen.update(cx, |_, cx| cx.notify()).ok();
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::shell::ToggleLibrary), cx)
                         })
                         .render(&theme),
                 ),
@@ -144,6 +153,10 @@ impl Render for WritingScreen {
                             IconName::History,
                             format!("History · {}", shortcut("U")),
                         )
+                        .pressed(self.history_open)
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::shell::ToggleHistory), cx)
+                        })
                         .render(&theme),
                     )
                     .child(

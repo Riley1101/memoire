@@ -9,15 +9,26 @@ use gpui::{
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use crate::editor::{EditorView, OpenWriting};
+use crate::editor::{EditorView, OpenWriting, Saved};
+use crate::history::{HistoryEvent, HistoryPanel};
 use crate::home::HomeScreen;
 use crate::library::{self, Library, Place};
 use crate::palette::{Choice, Palette, PaletteEvent};
 use crate::store::Store;
 use crate::theme;
+use crate::versions::Versions;
 use crate::writing::{self, WritingScreen};
 
-actions!(shell, [OpenPalette, GoHome, NewWriting]);
+actions!(
+    shell,
+    [
+        OpenPalette,
+        GoHome,
+        NewWriting,
+        ToggleHistory,
+        ToggleLibrary
+    ]
+);
 
 pub fn bind_keys(cx: &mut App) {
     let os = |mac: &'static str, other: &'static str| {
@@ -32,6 +43,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(os("cmd-k", "ctrl-k"), OpenPalette, context),
         KeyBinding::new(os("cmd-shift-h", "ctrl-shift-h"), GoHome, context),
         KeyBinding::new(os("cmd-n", "ctrl-n"), NewWriting, context),
+        KeyBinding::new(os("cmd-u", "ctrl-u"), ToggleHistory, context),
     ]);
 }
 
@@ -46,6 +58,8 @@ pub struct Shell {
     open_name: Option<String>,
     /// The command menu, while it is open.
     palette: Option<(Entity<Palette>, Subscription)>,
+    /// The open writing's history panel, while it is open.
+    history: Option<(Entity<HistoryPanel>, Subscription)>,
 }
 
 impl Shell {
@@ -60,6 +74,7 @@ impl Shell {
             writing: None,
             open_name: None,
             palette: None,
+            history: None,
         }
     }
 
@@ -81,7 +96,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = match std::fs::read_to_string(&path) {
+        // As the Tauri app reads a writing: its current version, else the file.
+        let version = cx.update_global::<Versions, _>(|versions, _| versions.current(&name));
+        let text = match version.map_or_else(|| std::fs::read_to_string(&path), Ok) {
             Ok(text) => text,
             Err(error) => {
                 eprintln!("memoire-gpui: can't read {}: {error}", path.display());
@@ -89,13 +106,29 @@ impl Shell {
             }
         };
         self.leave_writing(cx);
+        self.show_writing(path, name, text, window, cx);
+    }
+
+    /// Puts `text` in a fresh editor as the writing `name`.
+    fn show_writing(
+        &mut self,
+        path: PathBuf,
+        name: String,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let byline = writing::byline(&path, self.content_dir.as_deref());
         let document = editor_core::parse(name.as_str(), &text);
         let editor = cx.new(|cx| {
             let mut editor = EditorView::new(document, Some(path), cx);
             editor.set_byline(byline);
+            editor.set_library_name(name.clone());
             editor
         });
+        // Each save is a new version in the history panel.
+        cx.subscribe(&editor, |shell, _, _: &Saved, cx| shell.refresh_history(cx))
+            .detach();
         editor.focus_handle(cx).focus(window, cx);
         // A link to another writing opens it here.
         cx.subscribe_in(
@@ -116,11 +149,88 @@ impl Shell {
         self.writing = Some(screen);
         self.open_name = Some(name.clone());
         cx.update_global::<Store, _>(|store, _| store.set("lastWriting", name));
+        self.refresh_history(cx);
+        self.sync_toolbar(cx);
         cx.notify();
+    }
+
+    // ----- history --------------------------------------------------------
+
+    /// ⌘U: the open writing's history, in the library's place.
+    fn toggle_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history.take().is_some() || self.open_name.is_none() {
+            self.sync_toolbar(cx);
+            cx.notify();
+            return;
+        }
+        let panel = cx.new(|_| HistoryPanel::new(String::new(), None));
+        let subscription = cx.subscribe_in(&panel, window, |shell, _, event, window, cx| {
+            let HistoryEvent::Goto(id) = event;
+            shell.restore(*id, window, cx);
+        });
+        self.history = Some((panel, subscription));
+        // The two panels share the space beside the paper.
+        cx.update_global::<Store, _>(|store, _| store.set("libraryOpen", "false"));
+        self.refresh_history(cx);
+        self.sync_toolbar(cx);
+        cx.notify();
+    }
+
+    fn toggle_library(&mut self, cx: &mut Context<Self>) {
+        let open = cx.global::<Store>().get("libraryOpen") == Some("true");
+        cx.update_global::<Store, _>(|store, _| store.set("libraryOpen", (!open).to_string()));
+        if !open {
+            self.history = None;
+        }
+        self.sync_toolbar(cx);
+        cx.notify();
+    }
+
+    /// Reads the open writing's history into the panel, if it is showing.
+    fn refresh_history(&mut self, cx: &mut Context<Self>) {
+        let (Some((panel, _)), Some(name)) = (&self.history, &self.open_name) else {
+            return;
+        };
+        let summary = cx.update_global::<Versions, _>(|versions, _| versions.summary(name));
+        let title = name.rsplit('/').next().unwrap_or(name);
+        let title = title.strip_suffix(".md").unwrap_or(title).to_string();
+        panel.update(cx, |panel, cx| {
+            *panel = HistoryPanel::new(title, summary);
+            cx.notify();
+        });
+    }
+
+    /// Goes back to version `id`: unsaved edits are saved first, so they
+    /// stay in the history too.
+    fn restore(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.open_name.clone() else {
+            return;
+        };
+        let Some(path) = self
+            .library
+            .find(&name)
+            .map(|w| w.path.clone())
+            .or_else(|| self.content_dir.as_ref().map(|root| root.join(&name)))
+        else {
+            return;
+        };
+        self.leave_writing(cx);
+        let text = cx.update_global::<Versions, _>(|versions, _| versions.goto(&name, id));
+        let Some(text) = text else { return };
+        self.show_writing(path, name, text, window, cx);
+    }
+
+    /// Tells the writing's toolbar which panel is open beside it.
+    fn sync_toolbar(&self, cx: &mut Context<Self>) {
+        let open = self.history.is_some();
+        if let Some(screen) = &self.writing {
+            screen.update(cx, |screen, cx| screen.set_history_open(open, cx));
+        }
     }
 
     /// Goes home, to every writing or one binder's.
     pub fn go_home(&mut self, binder: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.history = None;
         if self.leave_writing(cx) {
             // Its save moved it to the top of the recent writings.
             self.library = Rc::new(Library::load(self.content_dir.as_deref()));
@@ -197,13 +307,8 @@ impl Shell {
                     editor.update(cx, |editor, cx| editor.save_if_dirty(cx));
                 }
             }
-            Choice::ToggleLibrary => {
-                cx.update_global::<Store, _>(|store, _| {
-                    let open = store.get("libraryOpen") == Some("true");
-                    store.set("libraryOpen", (!open).to_string());
-                });
-                cx.notify();
-            }
+            Choice::ToggleLibrary => self.toggle_library(cx),
+            Choice::ToggleHistory => self.toggle_history(window, cx),
         }
     }
 
@@ -276,6 +381,8 @@ impl Render for Shell {
                 window.viewport_size().width >= px(1024.),
             ),
         };
+        let history = self.history.as_ref().map(|(panel, _)| panel.clone());
+        let docked = docked && history.is_none();
         let sidebar =
             docked.then(|| library::sidebar(&self.library, &theme, store, place, cx.weak_entity()));
         let screen = match &self.writing {
@@ -315,6 +422,12 @@ impl Render for Shell {
                 shell.close_palette(window, cx);
                 shell.go_home(None, window, cx);
             }))
+            .on_action(
+                cx.listener(|shell, _: &ToggleHistory, window, cx| {
+                    shell.toggle_history(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|shell, _: &ToggleLibrary, _, cx| shell.toggle_library(cx)))
             .on_action(cx.listener(|shell, _: &NewWriting, window, cx| {
                 shell.close_palette(window, cx);
                 let target = match &shell.open_name {
@@ -333,6 +446,7 @@ impl Render for Shell {
             .text_size(px(13.))
             .text_color(c.foreground)
             .children(sidebar)
+            .children(history)
             .child(screen)
             .children(palette)
     }

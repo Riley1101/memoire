@@ -192,6 +192,18 @@ only when every typed word is in their label or keywords, and Create comes
 after the matches, so Enter on an existing title opens it rather than making
 a twin.
 
+**Versions and history.** `versions.rs` holds the shared `UndoTree` (the
+config's `undotree_dir`) as `AppState` does without the rest of it. A writing
+opens from its current version before the file, as `read_writing` does, and
+each save records a version, as `save_writing` does. Before this the GPUI app
+wrote the file only, so the Tauri app (which reads the history first) showed
+an older text. `history.rs` is `GitGraph.svelte`: ⌘U or the toolbar's clock
+opens the panel in the library's place (one or the other, as in Tauri).
+Versions are newest first on lanes, and clicking one saves unsaved edits and
+then goes back to it. One change: a branch newer than its parent lane's last
+version used to curve into nothing; the parent lane now runs on up to it.
+Compare (Revise mode) waits for Revise.
+
 **Still to come in this phase:** the 79 Lucide icons as SVG assets; a small
 component kit matching the shadcn primitives the UI uses (button, field,
 tooltip, popover, menu, dialog, sheet, toast, resizable panels); the window
