@@ -167,7 +167,7 @@ impl Focusable for HomeScreen {
 }
 
 /// When, as a person says it: "40 min ago", "yesterday", "Monday", "Dec 9".
-fn when(time: std::time::SystemTime) -> String {
+pub fn when(time: std::time::SystemTime) -> String {
     let then: DateTime<Local> = time.into();
     let now = Local::now();
     let minutes = (now - then).num_minutes();

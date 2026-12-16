@@ -341,10 +341,10 @@ impl TextField {
             .map(char::len_utf16)
             .sum()
     }
-    fn from_utf16(&self, range: &Range<usize>) -> Range<usize> {
+    fn bytes_of_utf16(&self, range: &Range<usize>) -> Range<usize> {
         self.utf16_to_byte(range.start)..self.utf16_to_byte(range.end)
     }
-    fn to_utf16(&self, range: &Range<usize>) -> Range<usize> {
+    fn utf16_of_bytes(&self, range: &Range<usize>) -> Range<usize> {
         self.byte_to_utf16(range.start)..self.byte_to_utf16(range.end)
     }
 }
@@ -357,8 +357,8 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let range = self.from_utf16(&range);
-        actual.replace(self.to_utf16(&range));
+        let range = self.bytes_of_utf16(&range);
+        actual.replace(self.utf16_of_bytes(&range));
         Some(self.content[range].to_string())
     }
 
@@ -369,7 +369,7 @@ impl EntityInputHandler for TextField {
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         Some(UTF16Selection {
-            range: self.to_utf16(&self.selected),
+            range: self.utf16_of_bytes(&self.selected),
             reversed: self.reversed,
         })
     }
@@ -380,13 +380,13 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.selected = self.from_utf16(&range);
+        self.selected = self.bytes_of_utf16(&range);
         self.reversed = false;
         cx.notify();
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.marked.as_ref().map(|range| self.to_utf16(range))
+        self.marked.as_ref().map(|range| self.utf16_of_bytes(range))
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -402,7 +402,7 @@ impl EntityInputHandler for TextField {
         cx: &mut Context<Self>,
     ) {
         let range = range
-            .map(|r| self.from_utf16(&r))
+            .map(|r| self.bytes_of_utf16(&r))
             .or(self.marked.clone())
             .unwrap_or(self.selected.clone());
         self.replace(range, &text.replace('\n', " "), cx);
@@ -417,7 +417,7 @@ impl EntityInputHandler for TextField {
         cx: &mut Context<Self>,
     ) {
         let range = range
-            .map(|r| self.from_utf16(&r))
+            .map(|r| self.bytes_of_utf16(&r))
             .or(self.marked.clone())
             .unwrap_or(self.selected.clone());
         self.content.replace_range(range.clone(), text);
@@ -425,7 +425,9 @@ impl EntityInputHandler for TextField {
         let start16 = self.byte_to_utf16(range.start);
         let len16 = text.encode_utf16().count();
         self.selected = selected
-            .map(|s| self.from_utf16(&(start16 + s.start.min(len16)..start16 + s.end.min(len16))))
+            .map(|s| {
+                self.bytes_of_utf16(&(start16 + s.start.min(len16)..start16 + s.end.min(len16)))
+            })
             .unwrap_or_else(|| {
                 let at = range.start + text.len();
                 at..at
@@ -443,7 +445,7 @@ impl EntityInputHandler for TextField {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let line = self.last_line.as_ref()?;
-        let range = self.from_utf16(&range);
+        let range = self.bytes_of_utf16(&range);
         Some(Bounds::from_corners(
             point(bounds.left() + line.x_for_index(range.start), bounds.top()),
             point(bounds.left() + line.x_for_index(range.end), bounds.bottom()),

@@ -113,7 +113,7 @@ fn last_edits() -> HashMap<String, SystemTime> {
 
 /// A binder's colour: the writer's pick (`binderColours`), or one hashed
 /// from the name so it stays put between launches (`AppState.binderColour`).
-fn binder_colour(name: &str, store: &Store, c: &Colors) -> Rgba {
+pub fn binder_colour(name: &str, store: &Store, c: &Colors) -> Rgba {
     const PALETTE: [&str; 6] = ["teal", "primary", "info", "success", "warning", "accent"];
     let chosen = store
         .get("binderColours")
@@ -238,6 +238,14 @@ pub fn sidebar(
     place: Place,
     shell: WeakEntity<Shell>,
 ) -> Div {
+    let search = {
+        let shell = shell.clone();
+        move |_: &gpui::ClickEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
+            shell
+                .update(cx, |shell, cx| shell.open_palette(window, cx))
+                .ok();
+        }
+    };
     let go = move |binder: Option<String>| {
         let shell = shell.clone();
         move |_: &gpui::ClickEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
@@ -296,8 +304,7 @@ pub fn sidebar(
         .child(home.child(icon(IconName::House, 16., 1.7).text_color(home_icon)))
         .child(
             field("search")
-                // Search is home's find for now; the command menu comes later.
-                .on_click(go(None))
+                .on_click(search)
                 .flex_1()
                 .min_w_0()
                 .px(px(l.row_pad_x))

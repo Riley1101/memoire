@@ -181,6 +181,17 @@ link opens the form (with nothing to edit, ⌘K goes on to the command menu);
 well. A caret in a link shows where it goes, with edit and remove; ⌘-click or
 clicking the address follows it, and a `#writing/` link opens that writing.
 
+**Command menu.** `palette.rs` is `cmdk.svelte`, opened with ⌘K from anywhere
+(the sidebar's Search and the writing's ⌘K chip too). It lists recent writings,
+title matches, and writings whose text holds the query (`memoire_core::search`
+on a background thread, after a 180ms pause). It also offers the open
+writing's commands: go home (⌘⇧H, the keyboard way home), save, show the
+library. It creates "title" or a new untitled writing (⌘N) beside the open
+writing or in the binder home shows. Two changes from Tauri: commands match
+only when every typed word is in their label or keywords, and Create comes
+after the matches, so Enter on an existing title opens it rather than making
+a twin.
+
 **Still to come in this phase:** the 79 Lucide icons as SVG assets; a small
 component kit matching the shadcn primitives the UI uses (button, field,
 tooltip, popover, menu, dialog, sheet, toast, resizable panels); the window

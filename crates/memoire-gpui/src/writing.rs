@@ -194,6 +194,9 @@ impl Render for WritingScreen {
                             .bg(gpui::Hsla::from(c.foreground).opacity(0.06))
                             .text_color(c.foreground)
                             .hover(|s| s.bg(c.fill))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::shell::OpenPalette), cx)
+                            })
                             .child(shortcut("K")),
                     ),
             );

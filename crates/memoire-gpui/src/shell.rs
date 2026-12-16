@@ -3,8 +3,8 @@
 //! through here, so an open writing is always saved before it is left.
 
 use gpui::{
-    AppContext, BorrowAppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render,
-    Styled, Window, div, px,
+    App, AppContext, BorrowAppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
+    KeyBinding, MouseButton, ParentElement, Render, Styled, Subscription, Window, actions, div, px,
 };
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -12,9 +12,28 @@ use std::rc::Rc;
 use crate::editor::{EditorView, OpenWriting};
 use crate::home::HomeScreen;
 use crate::library::{self, Library, Place};
+use crate::palette::{Choice, Palette, PaletteEvent};
 use crate::store::Store;
 use crate::theme;
 use crate::writing::{self, WritingScreen};
+
+actions!(shell, [OpenPalette, GoHome, NewWriting]);
+
+pub fn bind_keys(cx: &mut App) {
+    let os = |mac: &'static str, other: &'static str| {
+        if cfg!(target_os = "macos") {
+            mac
+        } else {
+            other
+        }
+    };
+    let context = Some("Shell");
+    cx.bind_keys([
+        KeyBinding::new(os("cmd-k", "ctrl-k"), OpenPalette, context),
+        KeyBinding::new(os("cmd-shift-h", "ctrl-shift-h"), GoHome, context),
+        KeyBinding::new(os("cmd-n", "ctrl-n"), NewWriting, context),
+    ]);
+}
 
 pub struct Shell {
     /// The library's root folder.
@@ -23,6 +42,10 @@ pub struct Shell {
     home: Entity<HomeScreen>,
     /// The open writing; home shows when there is none.
     writing: Option<Entity<WritingScreen>>,
+    /// The open writing's name in the library.
+    open_name: Option<String>,
+    /// The command menu, while it is open.
+    palette: Option<(Entity<Palette>, Subscription)>,
 }
 
 impl Shell {
@@ -35,6 +58,8 @@ impl Shell {
             library,
             home,
             writing: None,
+            open_name: None,
+            palette: None,
         }
     }
 
@@ -89,6 +114,7 @@ impl Shell {
         // The toolbar's library button changes what the shell draws.
         cx.observe(&screen, |_, _, cx| cx.notify()).detach();
         self.writing = Some(screen);
+        self.open_name = Some(name.clone());
         cx.update_global::<Store, _>(|store, _| store.set("lastWriting", name));
         cx.notify();
     }
@@ -112,9 +138,116 @@ impl Shell {
         let Some(screen) = self.writing.take() else {
             return false;
         };
+        self.open_name = None;
         let editor = screen.read(cx).editor().clone();
         editor.update(cx, |editor, cx| editor.save_if_dirty(cx));
         true
+    }
+
+    /// ⌘K: the command menu, over whatever is showing.
+    pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let binder = self.home.read(cx).binder().map(str::to_string);
+        let (library, open) = (self.library.clone(), self.open_name.clone());
+        let palette = cx.new(|cx| Palette::new(library, open, binder, window, cx));
+        let subscription =
+            cx.subscribe_in(&palette, window, |shell, palette, event, window, cx| {
+                let choice = match event {
+                    PaletteEvent::Chose(choice) => Some(choice.clone()),
+                    PaletteEvent::Close => None,
+                };
+                let target = palette.read(cx).target().to_string();
+                shell.close_palette(window, cx);
+                if let Some(choice) = choice {
+                    shell.choose(choice, &target, window, cx);
+                }
+            });
+        palette.focus_handle(cx).focus(window, cx);
+        self.palette = Some((palette, subscription));
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.take().is_some() {
+            self.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Carries out what was chosen in the command menu.
+    fn choose(
+        &mut self,
+        choice: Choice,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match choice {
+            Choice::Open(name) => {
+                if let Some(writing) = self.library.find(&name) {
+                    let path = writing.path.clone();
+                    self.open(path, name, window, cx);
+                }
+            }
+            Choice::Create(title) => self.create(target, &title, window, cx),
+            Choice::NewWriting => self.create(target, "Untitled", window, cx),
+            Choice::GoHome => self.go_home(None, window, cx),
+            Choice::Save => {
+                if let Some(screen) = &self.writing {
+                    let editor = screen.read(cx).editor().clone();
+                    editor.update(cx, |editor, cx| editor.save_if_dirty(cx));
+                }
+            }
+            Choice::ToggleLibrary => {
+                cx.update_global::<Store, _>(|store, _| {
+                    let open = store.get("libraryOpen") == Some("true");
+                    store.set("libraryOpen", (!open).to_string());
+                });
+                cx.notify();
+            }
+        }
+    }
+
+    /// Makes an empty writing called `title` in `dir` (numbered if the name is
+    /// taken) and opens it.
+    fn create(&mut self, dir: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.content_dir.clone() else {
+            return;
+        };
+        let name_for = |base: &str| {
+            if dir.is_empty() {
+                format!("{base}.md")
+            } else {
+                format!("{dir}/{base}.md")
+            }
+        };
+        let taken = |name: &str| {
+            self.library
+                .writings
+                .iter()
+                .any(|w| w.name.eq_ignore_ascii_case(name))
+                || root.join(name).exists()
+        };
+        let mut name = name_for(title);
+        let mut n = 1;
+        while taken(&name) {
+            n += 1;
+            name = name_for(&format!("{title} {n}"));
+        }
+        let path = root.join(&name);
+        let made = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|_| std::fs::write(&path, ""));
+        if let Err(error) = made {
+            eprintln!("memoire-gpui: can't create {}: {error}", path.display());
+            return;
+        }
+        self.leave_writing(cx);
+        self.library = Rc::new(Library::load(Some(&root)));
+        let library = self.library.clone();
+        self.home
+            .update(cx, |home, cx| home.set_library(library, cx));
+        self.open(path, name, window, cx);
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -150,8 +283,47 @@ impl Render for Shell {
             None => self.home.clone().into_any_element(),
         };
 
+        let palette = self.palette.as_ref().map(|(palette, _)| {
+            // A scrim over the window; a click on it closes the menu.
+            div()
+                .id("scrim")
+                .absolute()
+                .inset_0()
+                .flex()
+                .justify_center()
+                .items_start()
+                .pt(window.viewport_size().height * 0.14)
+                .bg(crate::ui::mix(gpui::black(), 18.))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|shell, _, window, cx| shell.close_palette(window, cx)),
+                )
+                .child(palette.clone())
+        });
+
         // Panels and paper laid on the desk with one gutter.
         div()
+            .key_context("Shell")
+            .on_action(cx.listener(|shell, _: &OpenPalette, window, cx| {
+                if shell.palette.is_some() {
+                    shell.close_palette(window, cx);
+                } else {
+                    shell.open_palette(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|shell, _: &GoHome, window, cx| {
+                shell.close_palette(window, cx);
+                shell.go_home(None, window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &NewWriting, window, cx| {
+                shell.close_palette(window, cx);
+                let target = match &shell.open_name {
+                    Some(name) => name.rsplit_once('/').map_or("", |(dir, _)| dir).to_string(),
+                    None => shell.home.read(cx).binder().unwrap_or_default().to_string(),
+                };
+                shell.create(&target, "Untitled", window, cx);
+            }))
+            .relative()
             .size_full()
             .flex()
             .gap(px(12.))
@@ -162,5 +334,6 @@ impl Render for Shell {
             .text_color(c.foreground)
             .children(sidebar)
             .child(screen)
+            .children(palette)
     }
 }

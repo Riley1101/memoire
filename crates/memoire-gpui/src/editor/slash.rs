@@ -152,7 +152,7 @@ pub fn filter(query: &str) -> Vec<&'static Item> {
         .filter_map(|(ix, item)| {
             std::iter::once(item.label)
                 .chain(item.keywords.iter().copied())
-                .filter_map(|field| fuzzy_score(query, field))
+                .filter_map(|field| crate::fuzzy::score(query, field))
                 .max()
                 .map(|best| (best, ix, item))
         })
@@ -160,27 +160,6 @@ pub fn filter(query: &str) -> Vec<&'static Item> {
     // Best first; ties keep the list's order.
     scored.sort_by_key(|&(best, ix, _)| (std::cmp::Reverse(best), ix));
     scored.into_iter().map(|(_, _, item)| item).collect()
-}
-
-/// `fuzzy.js`: the query's characters in order within the target, scoring a
-/// start-of-target hit 3, a run 2 and a scattered hit 1. `None` if they aren't
-/// all there.
-fn fuzzy_score(query: &str, target: &str) -> Option<u32> {
-    let target: Vec<char> = target.to_lowercase().chars().collect();
-    let (mut score, mut from, mut run) = (0, 0, 0);
-    for c in query.to_lowercase().chars() {
-        let at = from + target[from..].iter().position(|&t| t == c)?;
-        run = if at == from { run + 1 } else { 0 };
-        score += if at == 0 {
-            3
-        } else if run > 0 {
-            2
-        } else {
-            1
-        };
-        from = at + 1;
-    }
-    Some(score)
 }
 
 #[cfg(test)]

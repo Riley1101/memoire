@@ -89,16 +89,16 @@ pub fn normalize_href(raw: &str) -> String {
     if href.is_empty() || has_scheme || href.starts_with(['#', '/', '.']) {
         return href.to_string();
     }
-    if !href.contains(char::is_whitespace) && !href.contains('/') {
-        if let Some((user, domain)) = href.split_once('@')
-            && !user.is_empty()
-            && !domain.contains('@')
-            && domain
-                .split_once('.')
-                .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty())
-        {
-            return format!("mailto:{href}");
-        }
+    if !href.contains(char::is_whitespace)
+        && !href.contains('/')
+        && let Some((user, domain)) = href.split_once('@')
+        && !user.is_empty()
+        && !domain.contains('@')
+        && domain
+            .split_once('.')
+            .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty())
+    {
+        return format!("mailto:{href}");
     }
     let host = href.split(['/', '?', '#', ':']).next().unwrap_or("");
     let tld = host.rsplit_once('.').map(|(_, tld)| tld);

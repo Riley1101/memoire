@@ -4,9 +4,11 @@
 //! straight into a writing: `cargo run -p memoire-gpui -- path/to/writing.md`.
 
 mod editor;
+mod fuzzy;
 mod home;
 mod icons;
 mod library;
+mod palette;
 mod shell;
 mod store;
 mod theme;
@@ -73,6 +75,7 @@ fn main() {
             cx.set_global(store);
             editor::bind_keys(cx);
             ui::field::bind_keys(cx);
+            shell::bind_keys(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
