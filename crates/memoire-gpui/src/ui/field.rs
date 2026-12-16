@@ -136,7 +136,7 @@ impl TextField {
 
     /// Replaces the text, selecting all of it, as a form opening on a value does.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.content = text.replace('\n', " ");
+        self.content = one_line(text);
         self.selected = 0..self.content.len();
         self.reversed = false;
         self.marked = None;
@@ -280,7 +280,7 @@ impl TextField {
     }
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            let text = text.trim().replace('\n', " ");
+            let text = one_line(text.trim());
             self.replace(self.selected.clone(), &text, cx);
         }
     }
@@ -410,7 +410,7 @@ impl EntityInputHandler for TextField {
             .map(|r| self.bytes_of_utf16(&r))
             .or(self.marked.clone())
             .unwrap_or(self.selected.clone());
-        self.replace(range, &text.replace('\n', " "), cx);
+        self.replace(range, &one_line(text), cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -703,5 +703,20 @@ impl Element for Line {
             field.scroll_x = scroll;
             field.last_bounds = Some(text_bounds);
         });
+    }
+}
+
+/// Text for a one-line field: every line break, whatever the platform's, a space.
+fn one_line(text: &str) -> String {
+    text.replace("\r\n", " ").replace(['\r', '\n'], " ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::one_line;
+
+    #[test]
+    fn line_breaks_of_any_platform_become_spaces() {
+        assert_eq!(one_line("a\r\nb\nc\rd"), "a b c d");
     }
 }

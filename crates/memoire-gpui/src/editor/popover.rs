@@ -196,10 +196,14 @@ impl EditorView {
         } else {
             "Ctrl"
         };
+        // Only writings and web or mail addresses open; anything else just shows.
+        let openable = doc || super::links::is_web_or_mail(&link.href);
         let tip: SharedString = if doc {
             "Open writing".into()
-        } else {
+        } else if openable {
             format!("Open link ({modifier}-click)").into()
+        } else {
+            "Only web, mail and writing links open from here".into()
         };
         let square = |id: &'static str, glyph: IconName, tip: &'static str| {
             div()
@@ -239,13 +243,17 @@ impl EditorView {
                     .rounded(px(6.))
                     .text_size(px(12.))
                     .text_color(c.muted_foreground)
-                    .hover(|b| b.bg(c.fill).text_color(c.foreground))
+                    .when(openable, |b| {
+                        b.hover(|b| b.bg(c.fill).text_color(c.foreground))
+                    })
                     .child(
                         icon(
                             if doc {
                                 IconName::FileText
-                            } else {
+                            } else if openable {
                                 IconName::ExternalLink
+                            } else {
+                                IconName::Link
                             },
                             14.,
                             2.,
@@ -254,7 +262,9 @@ impl EditorView {
                     )
                     .child(div().min_w_0().truncate().child(label))
                     .tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone())).into())
-                    .on_click(cx.listener(move |view, _, _, cx| view.open_link(&href, cx))),
+                    .when(openable, |b| {
+                        b.on_click(cx.listener(move |view, _, _, cx| view.open_link(&href, cx)))
+                    }),
             )
             .child(
                 square("edit", IconName::Pencil, "Edit link").on_click(cx.listener(

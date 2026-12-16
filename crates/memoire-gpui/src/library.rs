@@ -45,11 +45,12 @@ pub struct Library {
 }
 
 impl Library {
-    pub fn load(content_dir: Option<&Path>) -> Self {
+    /// The writings in `content_dir`, dated by their versions in `history_dir`.
+    pub fn load(content_dir: Option<&Path>, history_dir: Option<&Path>) -> Self {
         let Some(dir) = content_dir else {
             return Self::default();
         };
-        let edits = last_edits();
+        let edits = history_dir.map(last_edits).unwrap_or_default();
         let mut writings: Vec<Writing> = memoire_core::fs::get_recent(dir)
             .unwrap_or_default()
             .into_iter()
@@ -92,10 +93,7 @@ impl Library {
 /// When each writing was last saved by the writer: its version history's
 /// file is rewritten on every save, while the writing's own file is also
 /// touched by sync, which would make every writing look edited today.
-fn last_edits() -> HashMap<String, SystemTime> {
-    let Ok(history) = memoire_core::utils::get_app_dir().map(|dir| dir.join("history")) else {
-        return HashMap::new();
-    };
+fn last_edits(history: &Path) -> HashMap<String, SystemTime> {
     let index: HashMap<String, String> = std::fs::read_to_string(history.join("index.json"))
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
@@ -243,7 +241,6 @@ pub fn sidebar(
     };
     let c = theme.colors();
     let l = theme.layout();
-    let fill = c.fill;
     let foreground = c.foreground;
 
     // Home beside search: the way back to every writing next to the way to
@@ -310,32 +307,13 @@ pub fn sidebar(
                 ),
         );
 
+    // The shared codex and the new-binder button come with those features:
+    // until then they'd be controls that do nothing.
     let mut nav = div()
         .flex()
         .flex_col()
         .pb(px(12.))
-        .child(head(theme, "Library"))
-        .child(row(
-            theme,
-            "codex",
-            row_icon(theme, IconName::BookUser),
-            "Shared codex".into(),
-        ))
-        .child(
-            head(theme, "Binders").child(
-                div()
-                    .id("new-binder")
-                    .ml_auto()
-                    .size(px(20.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(5.))
-                    .text_color(c.muted_foreground)
-                    .hover(move |s| s.bg(fill).text_color(foreground))
-                    .child(icon(IconName::Plus, 14., 1.8)),
-            ),
-        );
+        .child(head(theme, "Binders"));
     for (name, count) in &library.binders {
         let current = place == Place::Home(Some(name.as_str()));
         // Choosing the binder that's showing goes back to every writing.

@@ -71,6 +71,7 @@ fn main() {
         eprintln!("memoire-gpui: can't tidy the trash: {error}");
     }
     let history_dir = config.map(|c| c.undotree_dir);
+    let library_history = history_dir.clone();
 
     application()
         .with_assets(icons::Assets)
@@ -101,7 +102,7 @@ fn main() {
                     ..Default::default()
                 },
                 move |window, cx| {
-                    let shell = cx.new(|cx| shell::Shell::new(content_dir, cx));
+                    let shell = cx.new(|cx| shell::Shell::new(content_dir, library_history, cx));
                     shell.update(cx, |shell, cx| match path {
                         Some(path) => {
                             let name = shell.name_of(&path);
@@ -109,15 +110,13 @@ fn main() {
                         }
                         None => shell.focus(window, cx),
                     });
-                    // Closing the window saves the writing that's open.
+                    // Closing the window saves the writing that's open; one that
+                    // can't be saved keeps the window open, its error showing.
                     let closing = shell.downgrade();
                     window.on_window_should_close(cx, move |_, cx| {
                         closing
-                            .update(cx, |shell, cx| {
-                                shell.leave_writing(cx);
-                            })
-                            .ok();
-                        true
+                            .update(cx, |shell, cx| shell.leave_writing(cx).is_ok())
+                            .unwrap_or(true)
                     });
                     shell
                 },

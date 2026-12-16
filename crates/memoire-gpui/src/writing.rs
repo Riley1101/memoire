@@ -91,9 +91,10 @@ impl Render for WritingScreen {
         let store = cx.global::<Store>();
         let outline_open = store.get("outlineOpen") == Some("true");
         let docked = library::docked_beside_writing(store, window);
-        let (name, words) = {
+        let (name, words, save_error) = {
             let editor = self.editor.read(cx);
-            (editor.name(), editor.word_count())
+            let error = editor.save_error().map(str::to_string);
+            (editor.name(), editor.word_count(), error)
         };
 
         // The paper's own toolbar: the library on the left, the writing's
@@ -173,7 +174,12 @@ impl Render for WritingScreen {
                     ),
             )
             .child(
-                capsule(&theme).child(tb_btn("export", IconName::Share, "Export…").render(&theme)),
+                // Export isn't ported yet: shown, but not offered.
+                capsule(&theme).child(
+                    tb_btn("export", IconName::Share, "Export (coming soon)")
+                        .disabled(true)
+                        .render(&theme),
+                ),
             );
 
         // Floats over the last lines of the page, so the text shows through.
@@ -195,10 +201,19 @@ impl Render for WritingScreen {
                     .px(px(4.))
                     .rounded_full()
                     .meta(&theme)
-                    .child(div().px(px(8.)).child(format!(
-                        "{words} {}",
-                        if words == 1 { "word" } else { "words" }
-                    )))
+                    // A failed save outranks the count: closing waits on it.
+                    .child(match save_error {
+                        Some(error) => div()
+                            .px(px(8.))
+                            .max_w(px(420.))
+                            .truncate()
+                            .text_color(c.destructive)
+                            .child(format!("Not saved: {error}")),
+                        None => div().px(px(8.)).child(format!(
+                            "{words} {}",
+                            if words == 1 { "word" } else { "words" }
+                        )),
+                    })
                     .child(
                         div()
                             .id("commands")

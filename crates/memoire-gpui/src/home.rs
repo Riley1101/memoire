@@ -3,9 +3,9 @@
 
 use chrono::{DateTime, Local};
 use gpui::{
-    App, Context, FocusHandle, Focusable, FontWeight, IntoElement, KeyDownEvent, ParentElement,
-    Render, ScrollHandle, SharedString, Styled, WeakEntity, Window, div, linear_color_stop,
-    linear_gradient, prelude::*, px,
+    App, BorrowAppContext, Context, FocusHandle, Focusable, FontWeight, IntoElement, KeyDownEvent,
+    ParentElement, Render, ScrollHandle, SharedString, Styled, WeakEntity, Window, div,
+    linear_color_stop, linear_gradient, prelude::*, px,
 };
 use std::rc::Rc;
 
@@ -15,6 +15,7 @@ use crate::shell::Shell;
 use crate::store::Store;
 use crate::theme::{self, Flavour};
 use crate::ui::Chrome;
+use crate::versions::Versions;
 
 /// Recent writings shown under Continue before "All writings".
 const RECENT: usize = 5;
@@ -191,18 +192,22 @@ impl Render for HomeScreen {
         let theme = theme::theme(cx);
         let c = theme.colors();
         let l = theme.layout();
-        let store = cx.global::<Store>();
-        // The Continue writing's last lines, read when it changes.
+        // The Continue writing's last lines, read when it changes: from its
+        // current version, as opening it would read it, else the file.
         let resume = self
-            .entries(store)
+            .entries(cx.global::<Store>())
             .0
             .map(|w| (w.name.clone(), w.path.clone()));
         if let Some((name, path)) = resume
             && self.excerpt.as_ref().is_none_or(|(read, _)| *read != name)
         {
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let text = cx
+                .update_global::<Versions, _>(|versions, _| versions.current(&name))
+                .or_else(|| std::fs::read_to_string(&path).ok())
+                .unwrap_or_default();
             self.excerpt = Some((name, editor::last_words(&text)));
         }
+        let store = cx.global::<Store>();
         let (resume, list) = self.entries(store);
 
         let label = |left: AnyLabel, right: &'static str| {

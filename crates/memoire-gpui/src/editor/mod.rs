@@ -230,6 +230,10 @@ pub struct EditorView {
     library_name: Option<String>,
     /// The scene metadata in its front matter, written back on save.
     front: crate::scene::FrontMatter,
+    /// Why the last save failed, until one succeeds.
+    save_error: Option<String>,
+    /// The window title last set, so a frame only sets a changed one.
+    window_title: String,
 }
 
 /// A heading, for the scene panel's contents.
@@ -326,6 +330,8 @@ impl EditorView {
             link: None,
             library_name: None,
             front,
+            save_error: None,
+            window_title: String::new(),
         }
     }
 
@@ -670,17 +676,27 @@ impl EditorView {
     fn position_at(&self, at: Point<Pixels>, towards: Option<(BlockId, bool)>) -> Option<Position> {
         let layouts = self.layouts.borrow();
         let order = text_blocks(self.editor.document());
-        let candidates = order.iter().filter_map(|id| Some((*id, layouts.get(id)?)));
+        // Only what painted last frame has a layout: a screenful, not the
+        // whole writing.
+        let laid_out = order
+            .iter()
+            .enumerate()
+            .filter_map(|(i, id)| Some((i, *id, layouts.get(id)?)));
+        let candidates = laid_out.clone().map(|(_, id, layout)| (id, layout));
         let (id, layout) = match towards {
             // Moving vertically: the first block in that direction whose
             // lines reach the target height, or failing that the next one.
             Some((from, down)) => {
                 let from_index = order.iter().position(|id| *id == from)?;
-                let mut ahead: Vec<_> = candidates
-                    .filter(|(id, _)| {
-                        let i = order.iter().position(|o| o == id).unwrap_or(0);
-                        if down { i > from_index } else { i < from_index }
+                let mut ahead: Vec<_> = laid_out
+                    .filter(|(i, _, _)| {
+                        if down {
+                            *i > from_index
+                        } else {
+                            *i < from_index
+                        }
                     })
+                    .map(|(_, id, layout)| (id, layout))
                     .collect();
                 if !down {
                     ahead.reverse();
@@ -1210,12 +1226,13 @@ impl EditorView {
         );
     }
 
-    /// A link to another writing opens it here; anything else, in the
-    /// system's handler for it.
+    /// A link to another writing opens it here; a web or mail address, in
+    /// the system's handler for it. Anything else (a file, a script, a
+    /// relative path) isn't handed to the system to run.
     fn open_link(&mut self, href: &str, cx: &mut Context<Self>) {
         if let Some(name) = href.strip_prefix(links::DOC_REF_PREFIX) {
             cx.emit(OpenWriting(links::percent_decode(name)));
-        } else if !href.is_empty() {
+        } else if links::is_web_or_mail(href) {
             cx.open_url(href);
         }
     }
@@ -1253,14 +1270,20 @@ impl EditorView {
     }
 
     /// Writes the writing out if it has changes, before it is closed.
-    pub fn save_if_dirty(&mut self, cx: &mut Context<Self>) {
-        if self.is_dirty() {
-            self.save_now(cx);
-        }
+    /// Whether it is safely on disk.
+    pub fn save_if_dirty(&mut self, cx: &mut Context<Self>) -> bool {
+        !self.is_dirty() || self.save_now(cx)
     }
 
-    fn save_now(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = &self.path else { return };
+    /// Why the last save failed, while it's unresolved.
+    pub fn save_error(&self) -> Option<&str> {
+        self.save_error.as_deref()
+    }
+
+    /// Writes the writing and records the version. Whether it worked; if
+    /// not, the error stays on show until a save does.
+    fn save_now(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(path) = &self.path else { return true };
         // The body as the engine writes it, under the front matter as the
         // scene panel last left it.
         let document = self.editor.document();
@@ -1277,6 +1300,7 @@ impl EditorView {
         match std::fs::write(path, &text) {
             Ok(()) => {
                 self.saved_revision = self.editor.revision();
+                self.save_error = None;
                 self.front.saved();
                 if let Some(name) = &self.library_name {
                     cx.update_global::<crate::versions::Versions, _>(|versions, _| {
@@ -1285,8 +1309,14 @@ impl EditorView {
                 }
                 cx.emit(Saved);
                 cx.notify();
+                true
             }
-            Err(error) => eprintln!("memoire-gpui: can't save {}: {error}", path.display()),
+            Err(error) => {
+                eprintln!("memoire-gpui: can't save {}: {error}", path.display());
+                self.save_error = Some(save_problem(&error));
+                cx.notify();
+                false
+            }
         }
     }
 
@@ -1791,7 +1821,11 @@ impl Frame {
 
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        window.set_window_title(&self.title());
+        let title = self.title();
+        if title != self.window_title {
+            window.set_window_title(&title);
+            self.window_title = title;
+        }
         // A caret whose block wasn't on screen last frame can't measure itself
         // into view: bring its block in first, and let the paint fine-tune.
         let head = self.editor.selection().head;
@@ -1827,12 +1861,15 @@ impl Render for EditorView {
             self.reveal_frames += 1;
             window.request_animation_frame();
         }
+        // A popover hangs from the caret's block, so it shows only while that
+        // block is on screen; scrolled away, it would float where it last was.
+        let caret_drawn = self.layouts.borrow().contains_key(&head.block);
         // Layouts are re-registered as this frame paints.
         self.layouts.borrow_mut().clear();
         let focused = self.focus.is_focused(window);
         let popover = self
             .popover()
-            .filter(|p| focused || matches!(p, Popover::LinkForm));
+            .filter(|p| matches!(p, Popover::LinkForm) || (focused && caret_drawn));
         match &popover {
             Some(Popover::Slash(trigger, _)) => {
                 let key = self.menu_key(trigger);
@@ -2017,6 +2054,19 @@ impl Render for EditorView {
             .font_family(theme::SERIF)
             .child(blocks)
             .children(self.render_popover(popover, &theme, cx))
+    }
+}
+
+/// A failed save, said for the writer rather than the system.
+fn save_problem(error: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
+            "the file can't be written to (read-only, or no permission)".into()
+        }
+        ErrorKind::NotFound => "its folder is gone".into(),
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "the disk is full".into(),
+        _ => error.to_string(),
     }
 }
 

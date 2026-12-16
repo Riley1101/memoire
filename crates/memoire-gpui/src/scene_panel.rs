@@ -28,7 +28,7 @@ pub struct ScenePanel {
     backlinks: Option<Vec<Backlink>>,
     menu_open: bool,
     /// The custom status field, while it's asked for.
-    custom: Option<Entity<TextField>>,
+    custom: Option<(Entity<TextField>, Subscription)>,
     synopsis: Entity<TextField>,
     _subscriptions: Vec<Subscription>,
     _scan: Task<()>,
@@ -137,9 +137,8 @@ impl ScenePanel {
                     _ => {}
                 },
             );
-        self._subscriptions.push(subscription);
         field.focus_handle(cx).focus(window, cx);
-        self.custom = Some(field);
+        self.custom = Some((field, subscription));
         cx.notify();
     }
 
@@ -256,7 +255,7 @@ impl ScenePanel {
             .gap(px(4.))
             .child(label("Status", theme))
             .child(div().child(chip).children(menu))
-            .children(self.custom.as_ref().map(|field| {
+            .children(self.custom.as_ref().map(|(field, _)| {
                 div()
                     .raised(theme)
                     .flex()

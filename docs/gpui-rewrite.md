@@ -276,3 +276,20 @@ lights Delete forever instead. Double-click puts an item back.
 open writing, goes home and opens the trash with it at the top, so undoing is
 one ↵; the port has no toasts yet. Anything past the 30 days goes at startup,
 as in Tauri.
+
+## Review fixes (Dec 2026)
+
+- A writing that can't be saved is never closed: going home, opening another,
+  trashing it or closing the window waits, and the command bar says why
+  ("Not saved: …") until a save works.
+- Opening the writing that's already open just focuses it; reading it again
+  had dropped its unsaved edits.
+- A new writing whose name an old, deleted one used starts empty: its empty
+  text becomes the current version, since reads prefer the history.
+- Writings are dated from the configured history folder, not a fixed one.
+- Only web, mail and writing links open; anything else isn't handed to the
+  system to run.
+- The popover hides while the caret's block is scrolled away.
+- The sidebar's shared codex and new-binder button are hidden, and Export is
+  disabled, until those are built: no controls that do nothing.
+- Home's Continue excerpt reads the current version, as opening it does.

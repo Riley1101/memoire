@@ -78,6 +78,16 @@ pub fn href_within(block: &Block, start: usize, end: usize) -> String {
 
 /// What the writer typed, as an href: a bare domain gets `https://`, a bare
 /// address `mailto:`; anything with a scheme or a path is kept.
+/// Whether `href` is a web or mail address, the only kinds handed to the
+/// system to open.
+pub fn is_web_or_mail(href: &str) -> bool {
+    href.split_once(':').is_some_and(|(scheme, _)| {
+        ["http", "https", "mailto"]
+            .iter()
+            .any(|s| scheme.eq_ignore_ascii_case(s))
+    })
+}
+
 pub fn normalize_href(raw: &str) -> String {
     let href = raw.trim();
     let has_scheme = href.split_once(':').is_some_and(|(scheme, _)| {
@@ -147,6 +157,17 @@ pub fn percent_decode(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_web_and_mail_addresses_open() {
+        assert!(is_web_or_mail("https://example.com"));
+        assert!(is_web_or_mail("HTTP://example.com"));
+        assert!(is_web_or_mail("mailto:a@b.co"));
+        assert!(!is_web_or_mail("file:///usr/bin/thing"));
+        assert!(!is_web_or_mail("javascript:alert(1)"));
+        assert!(!is_web_or_mail("notes.md"));
+        assert!(!is_web_or_mail(""));
+    }
 
     fn block(md: &str) -> Block {
         editor_core::markdown::parse("test", md).blocks()[0].clone()

@@ -54,6 +54,8 @@ pub fn bind_keys(cx: &mut App) {
 pub struct Shell {
     /// The library's root folder.
     content_dir: Option<PathBuf>,
+    /// Where the writings' version history is kept.
+    history_dir: Option<PathBuf>,
     library: Rc<Library>,
     home: Entity<HomeScreen>,
     /// The open writing; home shows when there is none.
@@ -70,13 +72,24 @@ pub struct Shell {
     trash: Option<(Entity<TrashSheet>, Subscription)>,
 }
 
+/// The open writing couldn't be saved, so it wasn't closed.
+pub struct SaveFailed;
+
 impl Shell {
-    pub fn new(content_dir: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
-        let library = Rc::new(Library::load(content_dir.as_deref()));
+    pub fn new(
+        content_dir: Option<PathBuf>,
+        history_dir: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let library = Rc::new(Library::load(
+            content_dir.as_deref(),
+            history_dir.as_deref(),
+        ));
         let shell = cx.weak_entity();
         let home = cx.new(|cx| HomeScreen::new(library.clone(), shell, cx));
         Self {
             content_dir,
+            history_dir,
             library,
             home,
             writing: None,
@@ -106,6 +119,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Already open: reading it again would miss its unsaved edits.
+        if self.open_name.as_deref() == Some(name.as_str()) {
+            self.focus(window, cx);
+            return;
+        }
         // As the Tauri app reads a writing: its current version, else the file.
         let version = cx.update_global::<Versions, _>(|versions, _| versions.current(&name));
         let text = match version.map_or_else(|| std::fs::read_to_string(&path), Ok) {
@@ -115,7 +133,9 @@ impl Shell {
                 return;
             }
         };
-        self.leave_writing(cx);
+        if self.leave_writing(cx).is_err() {
+            return;
+        }
         self.show_writing(path, name, text, window, cx);
     }
 
@@ -268,7 +288,9 @@ impl Shell {
         else {
             return;
         };
-        self.leave_writing(cx);
+        if self.leave_writing(cx).is_err() {
+            return;
+        }
         let text = cx.update_global::<Versions, _>(|versions, _| versions.goto(&name, id));
         let Some(text) = text else { return };
         self.show_writing(path, name, text, window, cx);
@@ -284,29 +306,33 @@ impl Shell {
 
     /// Goes home, to every writing or one binder's.
     pub fn go_home(&mut self, binder: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.history = None;
-        self.scene = None;
-        if self.leave_writing(cx) {
+        match self.leave_writing(cx) {
             // Its save moved it to the top of the recent writings.
-            self.library = Rc::new(Library::load(self.content_dir.as_deref()));
-            let library = self.library.clone();
-            self.home
-                .update(cx, |home, cx| home.set_library(library, cx));
+            Ok(true) => self.reload_library(cx),
+            Ok(false) => {}
+            Err(SaveFailed) => return,
         }
         self.home.update(cx, |home, cx| home.show(binder, cx));
         self.home.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
-    /// Closes the open writing, saving it first. Whether one was open.
-    pub fn leave_writing(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(screen) = self.writing.take() else {
-            return false;
+    /// Closes the open writing, saving it first: whether one was open. A
+    /// writing that couldn't be saved stays open, its error showing, rather
+    /// than go with its edits.
+    pub fn leave_writing(&mut self, cx: &mut Context<Self>) -> Result<bool, SaveFailed> {
+        let Some(screen) = &self.writing else {
+            return Ok(false);
         };
-        self.open_name = None;
         let editor = screen.read(cx).editor().clone();
-        editor.update(cx, |editor, cx| editor.save_if_dirty(cx));
-        true
+        if !editor.update(cx, |editor, cx| editor.save_if_dirty(cx)) {
+            return Err(SaveFailed);
+        }
+        self.writing = None;
+        self.open_name = None;
+        self.history = None;
+        self.scene = None;
+        Ok(true)
     }
 
     /// ⌘K: the command menu, over whatever is showing.
@@ -396,21 +422,29 @@ impl Shell {
             n += 1;
             name = name_for(&format!("{title} {n}"));
         }
+        if self.leave_writing(cx).is_err() {
+            return;
+        }
         let path = root.join(&name);
         let made = path
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|_| std::fs::write(&path, ""));
+            .and_then(|_| {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+            });
         if let Err(error) = made {
             eprintln!("memoire-gpui: can't create {}: {error}", path.display());
             return;
         }
-        self.leave_writing(cx);
-        self.library = Rc::new(Library::load(Some(&root)));
-        let library = self.library.clone();
-        self.home
-            .update(cx, |home, cx| home.set_library(library, cx));
-        self.open(path, name, window, cx);
+        // A writing once called this (since deleted) may have left a history
+        // under the name, and reads prefer it to the file: the new, empty
+        // text becomes its current version.
+        cx.update_global::<Versions, _>(|versions, _| versions.record(&name, ""));
+        self.reload_library(cx);
+        self.show_writing(path, name, String::new(), window, cx);
     }
 
     // ----- trash ----------------------------------------------------------
@@ -449,9 +483,9 @@ impl Shell {
         let (Some(root), Some(name)) = (self.content_dir.clone(), self.open_name.clone()) else {
             return;
         };
-        self.history = None;
-        self.scene = None;
-        self.leave_writing(cx);
+        if self.leave_writing(cx).is_err() {
+            return;
+        }
         let notice = match memoire_core::trash::send_to_trash(
             &root,
             &name,
@@ -472,7 +506,10 @@ impl Shell {
     }
 
     fn reload_library(&mut self, cx: &mut Context<Self>) {
-        self.library = Rc::new(Library::load(self.content_dir.as_deref()));
+        self.library = Rc::new(Library::load(
+            self.content_dir.as_deref(),
+            self.history_dir.as_deref(),
+        ));
         let library = self.library.clone();
         self.home
             .update(cx, |home, cx| home.set_library(library, cx));
@@ -505,6 +542,10 @@ impl Render for Shell {
                 window.viewport_size().width >= px(1024.),
             ),
         };
+        if self.writing.is_none() {
+            // The open writing titles the window with its name.
+            window.set_window_title("Memoire");
+        }
         let history = self.history.as_ref().map(|(panel, _)| panel.clone());
         let docked = docked && history.is_none();
         let sidebar =
