@@ -28,6 +28,8 @@ impl EditorView {
         let (body, gap) = match popover? {
             Popover::Slash(_, items) => (self.slash_menu(&items, theme, cx), 6.),
             Popover::Selection => (self.selection_pill(theme, cx), 8.),
+            Popover::Link(link) => (self.link_bar(link, theme, cx), 6.),
+            Popover::LinkForm => (self.link_form(theme)?, 6.),
         };
         Some(
             deferred(
@@ -72,9 +74,9 @@ impl EditorView {
                         .text_size(px(12.))
                         .line_height(px(16.))
                         .text_color(mix(c.muted_foreground.into(), 70.))
-                        .child(item.description),
+                        .child(item.description()),
                 )
-                .on_click(cx.listener(move |view, _, _, cx| view.run_item(ix, cx)))
+                .on_click(cx.listener(move |view, _, window, cx| view.run_item(ix, window, cx)))
         });
         div()
             .id("slash-menu")
@@ -96,7 +98,7 @@ impl EditorView {
     }
 
     /// `GrammarBox.svelte`'s pill: Bold and Italic, lit when the selection
-    /// already carries them. Link, note and the AI wait for their features.
+    /// already carries them, and Link. Note and the AI wait for their features.
     fn selection_pill(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let c = theme.colors();
         let active = self.editor.active_marks();
@@ -152,6 +154,162 @@ impl EditorView {
                 format!("Italic ({i})"),
                 MarkSet::ITALIC,
             ))
+            .child(
+                div()
+                    .id("link")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(32.))
+                    .rounded(px(theme.layout().radius_field))
+                    .hover(|b| b.bg(c.fill))
+                    .child(icon(IconName::Link, 16., 1.75).text_color(c.muted_foreground))
+                    .tooltip(move |_, cx| {
+                        let tip = format!("Link ({})", crate::writing::shortcut("K"));
+                        cx.new(|_| Tooltip(tip.into())).into()
+                    })
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.edit_link(false, window, cx);
+                    })),
+            )
             .into_any_element()
+    }
+
+    /// `LinkPopover.svelte`'s toolbar: where the link goes, then edit and
+    /// remove. Clicking the address follows it, as ⌘-click does.
+    fn link_bar(
+        &self,
+        link: super::links::LinkRange,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = theme.colors();
+        let doc = link.href.starts_with(super::links::DOC_REF_PREFIX);
+        let label = super::links::label(&link.href);
+        let label = if label.is_empty() {
+            "Empty link".to_string()
+        } else {
+            label
+        };
+        let modifier = if cfg!(target_os = "macos") {
+            "⌘"
+        } else {
+            "Ctrl"
+        };
+        let tip: SharedString = if doc {
+            "Open writing".into()
+        } else {
+            format!("Open link ({modifier}-click)").into()
+        };
+        let square = |id: &'static str, glyph: IconName, tip: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(28.))
+                .rounded(px(6.))
+                .hover(|b| b.bg(c.fill))
+                .child(icon(glyph, 14., 2.).text_color(c.muted_foreground))
+                .tooltip(move |_, cx| cx.new(|_| Tooltip(tip.into())).into())
+        };
+        let href = link.href.clone();
+        div()
+            .id("link-bar")
+            .occlude()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .max_w(px(384.))
+            .p(px(4.))
+            .rounded(px(GROUP_RADIUS))
+            .glass(theme)
+            .bg(c.glass_solid)
+            .font_family(theme::system_ui())
+            .child(
+                div()
+                    .id("open")
+                    .flex()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(28.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .text_size(px(12.))
+                    .text_color(c.muted_foreground)
+                    .hover(|b| b.bg(c.fill).text_color(c.foreground))
+                    .child(
+                        icon(
+                            if doc {
+                                IconName::FileText
+                            } else {
+                                IconName::ExternalLink
+                            },
+                            14.,
+                            2.,
+                        )
+                        .text_color(c.muted_foreground),
+                    )
+                    .child(div().min_w_0().truncate().child(label))
+                    .tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone())).into())
+                    .on_click(cx.listener(move |view, _, _, cx| view.open_link(&href, cx))),
+            )
+            .child(
+                square("edit", IconName::Pencil, "Edit link").on_click(cx.listener(
+                    |view, _, window, cx| {
+                        view.edit_link(false, window, cx);
+                    },
+                )),
+            )
+            .child(
+                square("remove", IconName::Unlink, "Remove link").on_click(
+                    cx.listener(move |view, _, _, cx| view.remove_link(link.clone(), cx)),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// The link form: the new link's text, if it needs one, and its address.
+    fn link_form(&self, theme: &Theme) -> Option<AnyElement> {
+        let form = self.link.as_ref()?;
+        let c = theme.colors();
+        let well = |field: &gpui::Entity<crate::ui::field::TextField>| {
+            div()
+                .flex()
+                .items_center()
+                .h(px(32.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .bg(c.fill)
+                .text_color(c.foreground)
+                .child(field.clone())
+        };
+        let hint = if form.text.is_some() {
+            "Enter to apply · Esc to cancel"
+        } else {
+            "Enter to apply, empty to remove · Esc to cancel"
+        };
+        Some(
+            div()
+                .id("link-form")
+                .occlude()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .w(px(320.))
+                .p(px(6.))
+                .rounded(px(GROUP_RADIUS))
+                .glass(theme)
+                .bg(c.glass_solid)
+                .font_family(theme::system_ui())
+                .text_size(px(14.))
+                .line_height(px(20.))
+                .children(form.text.as_ref().map(well))
+                .child(well(&form.href))
+                .child(div().px(px(8.)).pb(px(2.)).meta(theme).child(hint))
+                .into_any_element(),
+        )
     }
 }

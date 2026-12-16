@@ -6,6 +6,7 @@
 //! uncommitted text. Every edit is an engine command, applied directly.
 
 mod input;
+mod links;
 mod popover;
 mod prose;
 mod slash;
@@ -17,10 +18,11 @@ use editor_core::{
 };
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, Entity,
-    FocusHandle, Focusable, FontStyle, FontWeight, Hsla, KeyBinding, ListAlignment, ListOffset,
-    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
-    ScrollHandle, StrikethroughStyle, StyledText, TextLayout, TextRun, TextStyle, UnderlineStyle,
-    Window, actions, canvas, div, fill, font, list, point, prelude::*, px, size,
+    EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Hsla, KeyBinding, ListAlignment,
+    ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, Render, ScrollHandle, StrikethroughStyle, StyledText, Subscription, TextLayout, TextRun,
+    TextStyle, UnderlineStyle, Window, actions, canvas, div, fill, font, list, point, prelude::*,
+    px, size,
 };
 use prose::Prose;
 use std::cell::{Cell, RefCell};
@@ -31,6 +33,7 @@ use std::rc::Rc;
 use text::{BlockDisplay, Composition, Decoration, Span};
 
 use crate::theme::{self, Flavour, Theme};
+use crate::ui::field::{FieldEvent, TextField};
 
 /// List items before the first block: the title.
 const HEADER: usize = 1;
@@ -111,6 +114,7 @@ actions!(
         Paste,
         Save,
         Dismiss,
+        EditLink,
     ]
 );
 
@@ -174,6 +178,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(os("cmd-v", "ctrl-v"), Paste, context),
         KeyBinding::new(os("cmd-s", "ctrl-s"), Save, context),
         KeyBinding::new("escape", Dismiss, context),
+        KeyBinding::new(os("cmd-k", "ctrl-k"), EditLink, context),
     ]);
 }
 
@@ -218,7 +223,25 @@ pub struct EditorView {
     /// What the open popover hangs from, in window coordinates: the caret, or
     /// the selection in the caret's block. Measured as that block paints.
     anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The link form, while it is open.
+    link: Option<LinkForm>,
 }
+
+/// Editing a link: the range it covers (or the caret a new one goes in), and
+/// the fields asking for its address and, for a new link, its text.
+struct LinkForm {
+    block: BlockId,
+    start: usize,
+    end: usize,
+    href: Entity<TextField>,
+    text: Option<Entity<TextField>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// Asks the shell to open another writing, by its name in the library.
+pub struct OpenWriting(pub String);
+
+impl EventEmitter<OpenWriting> for EditorView {}
 
 /// The slash menu between keystrokes. The row resets when the query changes,
 /// and Escape keeps the menu shut until it does.
@@ -237,6 +260,9 @@ type MenuKey = (BlockId, usize, String);
 enum Popover {
     Slash(slash::Trigger, Vec<&'static slash::Item>),
     Selection,
+    /// The caret touches a link: where it goes, with open, edit and remove.
+    Link(links::LinkRange),
+    LinkForm,
 }
 
 impl EditorView {
@@ -272,6 +298,7 @@ impl EditorView {
             saved_revision,
             menu: Menu::default(),
             anchor: Rc::default(),
+            link: None,
         }
     }
 
@@ -719,8 +746,8 @@ impl EditorView {
         self.apply(EditorCommand::Delete(Direction::Backward), cx);
     }
 
-    fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.pick(cx) {
+    fn enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.pick(window, cx) {
             self.apply(EditorCommand::SplitBlock, cx);
         }
     }
@@ -804,15 +831,17 @@ impl EditorView {
     fn italic(&mut self, _: &Italic, _: &mut Window, cx: &mut Context<Self>) {
         self.apply(EditorCommand::ToggleMark(MarkSet::ITALIC), cx);
     }
-    fn indent(&mut self, _: &Indent, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.pick(cx) {
+    fn indent(&mut self, _: &Indent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.pick(window, cx) {
             self.apply(EditorCommand::IndentListItem, cx);
         }
     }
 
     /// Escape: shuts the slash menu, or else lets go of the selection.
     fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Popover::Slash(trigger, _)) = self.popover() {
+        if self.link.take().is_some() {
+            cx.notify();
+        } else if let Some(Popover::Slash(trigger, _)) = self.popover() {
             self.menu.dismissed = Some(self.menu_key(&trigger));
             cx.notify();
         } else if !self.editor.selection().is_collapsed() {
@@ -829,6 +858,9 @@ impl EditorView {
     /// `/` the caret sits after in a paragraph or heading; the formatting
     /// pill, a selection the writer has finished making.
     fn popover(&self) -> Option<Popover> {
+        if self.link.is_some() {
+            return Some(Popover::LinkForm);
+        }
         let selection = self.editor.selection();
         if !selection.is_collapsed() {
             return (!self.selecting).then_some(Popover::Selection);
@@ -844,12 +876,18 @@ impl EditorView {
         ) {
             return None;
         }
-        let trigger = slash::trigger(&self.engine_text(head.block), head.offset)?;
+        let link = || links::link_at(block, head.offset).map(Popover::Link);
+        let Some(trigger) = slash::trigger(&self.engine_text(head.block), head.offset) else {
+            return link();
+        };
         if self.menu.dismissed.as_ref() == Some(&self.menu_key(&trigger)) {
-            return None;
+            return link();
         }
         let items = slash::filter(&trigger.query);
-        (!items.is_empty()).then_some(Popover::Slash(trigger, items))
+        if items.is_empty() {
+            return link();
+        }
+        Some(Popover::Slash(trigger, items))
     }
 
     fn menu_key(&self, trigger: &slash::Trigger) -> MenuKey {
@@ -874,31 +912,43 @@ impl EditorView {
     }
 
     /// Enter and Tab while the slash menu is open run the highlighted item.
-    fn pick(&mut self, cx: &mut Context<Self>) -> bool {
+    fn pick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(Popover::Slash(_, items)) = self.popover() else {
             return false;
         };
         let ix = self.menu.selected.min(items.len() - 1);
-        self.run_item(ix, cx);
+        self.run_item(ix, window, cx);
         true
     }
 
     /// Runs the menu's `ix`th item: the `/query` goes, then the command, as
     /// one edit, so one undo takes back both the typing and what it became.
-    fn run_item(&mut self, ix: usize, cx: &mut Context<Self>) {
+    fn run_item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Popover::Slash(trigger, items)) = self.popover() else {
             return;
         };
         let Some(item) = items.get(ix) else { return };
         let head = self.editor.selection().head;
-        let commands = vec![
-            EditorCommand::SetSelection(SelectionRange::new(
-                Position::new(head.block, trigger.start),
-                head,
-            )),
+        let mut commands = vec![
+            select(head.block, trigger.start, head.offset),
             EditorCommand::Delete(Direction::Forward),
-            (item.command)(),
         ];
+        match item.action {
+            slash::Action::Run(command) => {
+                commands.push(command());
+                self.apply_all(commands, cx);
+            }
+            // `/link` goes, and the form opens at the caret it leaves,
+            // asking for the link's text and address.
+            slash::Action::Link => {
+                self.apply_all(commands, cx);
+                self.edit_link(true, window, cx);
+            }
+        }
+    }
+
+    /// Several commands as one edit: one undo takes them all back.
+    fn apply_all(&mut self, commands: Vec<EditorCommand>, cx: &mut Context<Self>) {
         match self.editor.apply_all(commands, Some(now_millis())) {
             Ok(change) => self.sync_list(&change),
             Err(EditorError::NothingToDo) => {}
@@ -907,6 +957,166 @@ impl EditorView {
         self.reveal_caret = true;
         self.reveal_frames = 0;
         cx.notify();
+    }
+
+    // ----- links ----------------------------------------------------------
+
+    /// ⌘K: the link editor on the selection or the link the caret is in. With
+    /// neither, the key goes on to the command menu.
+    fn edit_link_action(&mut self, _: &EditLink, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.edit_link(false, window, cx) {
+            cx.propagate();
+        }
+    }
+
+    /// Opens the link form on the selection, the link under the caret, or,
+    /// with `insert`, a new link at a bare caret. Whether there was one.
+    fn edit_link(&mut self, insert: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let selection = self.editor.selection();
+        let (anchor, head) = (selection.anchor, selection.head);
+        // A link lives inside one block's text.
+        if anchor.block != head.block {
+            return false;
+        }
+        let Some(block) = self.block(head.block) else {
+            return false;
+        };
+        let (start, end, href, needs_text) = if anchor.offset != head.offset {
+            let (start, end) = (
+                anchor.offset.min(head.offset),
+                anchor.offset.max(head.offset),
+            );
+            (start, end, links::href_within(block, start, end), false)
+        } else if let Some(link) = links::link_at(block, head.offset) {
+            (link.start, link.end, link.href, false)
+        } else if insert {
+            (head.offset, head.offset, String::new(), true)
+        } else {
+            return false;
+        };
+        let block = head.block;
+        let field = |placeholder: &'static str, cx: &mut Context<Self>| {
+            cx.new(|cx| TextField::new(placeholder, cx))
+        };
+        let href_field = field("Paste or type a link", cx);
+        href_field.update(cx, |f, cx| f.set_text(&href, cx));
+        let text_field = needs_text.then(|| field("Text", cx));
+        let mut subscriptions = Vec::new();
+        for f in text_field.iter().chain([&href_field]) {
+            subscriptions.push(cx.subscribe_in(f, window, Self::link_field_event));
+            subscriptions.push(cx.on_blur(&f.focus_handle(cx), window, |view, window, cx| {
+                // Focus left the form for somewhere else: let it go.
+                let inside = view.link.as_ref().is_some_and(|form| {
+                    form.text
+                        .iter()
+                        .chain([&form.href])
+                        .any(|f| f.focus_handle(cx).is_focused(window))
+                });
+                if !inside && view.link.take().is_some() {
+                    cx.notify();
+                }
+            }));
+        }
+        let first = text_field.clone().unwrap_or_else(|| href_field.clone());
+        self.link = Some(LinkForm {
+            block,
+            start,
+            end,
+            href: href_field,
+            text: text_field,
+            _subscriptions: subscriptions,
+        });
+        first.focus_handle(cx).focus(window, cx);
+        cx.notify();
+        true
+    }
+
+    fn link_field_event(
+        &mut self,
+        field: &Entity<TextField>,
+        event: &FieldEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            FieldEvent::Submit => self.apply_link(window, cx),
+            FieldEvent::Cancel => {
+                self.link = None;
+                window.focus(&self.focus, cx);
+                cx.notify();
+            }
+            FieldEvent::Next => {
+                let Some(form) = &self.link else { return };
+                let other = if field == &form.href {
+                    form.text.clone()
+                } else {
+                    Some(form.href.clone())
+                };
+                if let Some(other) = other {
+                    other.focus_handle(cx).focus(window, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Enter in the form: links the range, or inserts the new link's text and
+    /// links it. An empty address removes the link.
+    fn apply_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.link.take() else { return };
+        let url = links::normalize_href(form.href.read(cx).text());
+        let (block, start, end) = (form.block, form.start, form.end);
+        let commands = if let Some(text) = &form.text {
+            let typed = text.read(cx).text().trim().to_string();
+            let text = if typed.is_empty() { url.clone() } else { typed };
+            if text.is_empty() {
+                window.focus(&self.focus, cx);
+                cx.notify();
+                return;
+            }
+            let stop = start + text.chars().count();
+            let mut commands = vec![select(block, start, start), EditorCommand::InsertText(text)];
+            if !url.is_empty() {
+                commands.push(select(block, start, stop));
+                commands.push(EditorCommand::SetLink { url: Some(url) });
+            }
+            // Typing right after the link shouldn't extend it.
+            commands.push(select(block, stop, stop));
+            commands
+        } else {
+            vec![
+                select(block, start, end),
+                EditorCommand::SetLink {
+                    url: (!url.is_empty()).then_some(url),
+                },
+                select(block, end, end),
+            ]
+        };
+        self.apply_all(commands, cx);
+        window.focus(&self.focus, cx);
+    }
+
+    /// Takes the link off the text it covers.
+    fn remove_link(&mut self, link: links::LinkRange, cx: &mut Context<Self>) {
+        let block = self.editor.selection().head.block;
+        self.apply_all(
+            vec![
+                select(block, link.start, link.end),
+                EditorCommand::SetLink { url: None },
+                select(block, link.end, link.end),
+            ],
+            cx,
+        );
+    }
+
+    /// A link to another writing opens it here; anything else, in the
+    /// system's handler for it.
+    fn open_link(&mut self, href: &str, cx: &mut Context<Self>) {
+        if let Some(name) = href.strip_prefix(links::DOC_REF_PREFIX) {
+            cx.emit(OpenWriting(links::percent_decode(name)));
+        } else if !href.is_empty() {
+            cx.open_url(href);
+        }
     }
 
     /// The pill's buttons: a mark over the selection.
@@ -962,12 +1172,22 @@ impl EditorView {
     // ----- mouse ----------------------------------------------------------
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.link = None;
         window.focus(&self.focus, cx);
         self.commit_composition(cx);
         self.goal_x = None;
         let Some(at) = self.position_at(event.position, None) else {
             return;
         };
+        // ⌘-click (Ctrl elsewhere) follows a link rather than editing it.
+        if event.modifiers.secondary(cx)
+            && let Some(link) = self
+                .block(at.block)
+                .and_then(|b| links::link_at(b, at.offset))
+        {
+            self.open_link(&link.href, cx);
+            return;
+        }
         if event.click_count == 2 {
             let word = text::word_at(&self.engine_text(at.block), at.offset);
             self.select(
@@ -1488,7 +1708,10 @@ impl Render for EditorView {
         }
         // Layouts are re-registered as this frame paints.
         self.layouts.borrow_mut().clear();
-        let popover = self.popover().filter(|_| self.focus.is_focused(window));
+        let focused = self.focus.is_focused(window);
+        let popover = self
+            .popover()
+            .filter(|p| focused || matches!(p, Popover::LinkForm));
         match &popover {
             Some(Popover::Slash(trigger, _)) => {
                 let key = self.menu_key(trigger);
@@ -1498,7 +1721,7 @@ impl Render for EditorView {
                     self.menu.shown_for = Some(key);
                 }
             }
-            Some(Popover::Selection) => self.menu.shown_for = None,
+            Some(_) => self.menu.shown_for = None,
             None => {
                 self.menu.shown_for = None;
                 self.anchor.set(None);
@@ -1660,6 +1883,7 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::dismiss))
+            .on_action(cx.listener(Self::edit_link_action))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
@@ -1673,6 +1897,14 @@ impl Render for EditorView {
             .child(blocks)
             .children(self.render_popover(popover, &theme, cx))
     }
+}
+
+/// A selection command over `start..end` of one block.
+fn select(block: BlockId, start: usize, end: usize) -> EditorCommand {
+    EditorCommand::SetSelection(SelectionRange::new(
+        Position::new(block, start),
+        Position::new(block, end),
+    ))
 }
 
 /// Whether quotes get curly quote marks, and paragraphs a manuscript indent.

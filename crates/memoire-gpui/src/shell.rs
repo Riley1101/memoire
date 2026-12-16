@@ -9,7 +9,7 @@ use gpui::{
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use crate::editor::EditorView;
+use crate::editor::{EditorView, OpenWriting};
 use crate::home::HomeScreen;
 use crate::library::{self, Library, Place};
 use crate::store::Store;
@@ -72,6 +72,19 @@ impl Shell {
             editor
         });
         editor.focus_handle(cx).focus(window, cx);
+        // A link to another writing opens it here.
+        cx.subscribe_in(
+            &editor,
+            window,
+            |shell, _, OpenWriting(name), window, cx| match shell.library.find(name) {
+                Some(writing) => {
+                    let path = writing.path.clone();
+                    shell.open(path, name.clone(), window, cx);
+                }
+                None => eprintln!("memoire-gpui: no writing called {name}"),
+            },
+        )
+        .detach();
         let screen = cx.new(|cx| WritingScreen::new(editor, cx));
         // The toolbar's library button changes what the shell draws.
         cx.observe(&screen, |_, _, cx| cx.notify()).detach();

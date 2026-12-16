@@ -72,6 +72,7 @@ fn main() {
             cx.set_global(theme);
             cx.set_global(store);
             editor::bind_keys(cx);
+            ui::field::bind_keys(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();

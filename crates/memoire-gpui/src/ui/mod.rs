@@ -2,6 +2,8 @@
 //! same values, so screens are assembled from the same parts: the `.well` a
 //! side panel sits in, the `.lifted` paper, `.glass` capsules of `.tb-btn`s.
 
+pub mod field;
+
 use gpui::{
     AnyElement, App, AppContext, BoxShadow, ClickEvent, Div, ElementId, Hsla, InteractiveElement,
     IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, black,

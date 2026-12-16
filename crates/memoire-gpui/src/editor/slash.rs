@@ -6,85 +6,111 @@ use editor_core::{EditorCommand, MarkSet};
 
 pub struct Item {
     pub label: &'static str,
-    pub description: &'static str,
+    description: &'static str,
     keywords: &'static [&'static str],
-    pub command: fn() -> EditorCommand,
+    pub action: Action,
 }
 
-/// Every item, in the order an empty query shows them. The Svelte list's
-/// Link is left out until there is a link editor to ask for the address.
+/// What choosing an item does.
+#[derive(Clone, Copy)]
+pub enum Action {
+    Run(fn() -> EditorCommand),
+    /// Asks for the link's text and address first.
+    Link,
+}
+
+impl Item {
+    pub fn description(&self) -> String {
+        match self.action {
+            Action::Link => format!(
+                "{} ({} links a selection)",
+                self.description,
+                crate::writing::shortcut("K")
+            ),
+            Action::Run(_) => self.description.to_string(),
+        }
+    }
+}
+
+/// Every item, in the order an empty query shows them.
 pub const ITEMS: &[Item] = &[
     Item {
         label: "Heading 1",
         description: "Big section heading",
         keywords: &["h1", "heading", "title"],
-        command: || EditorCommand::SetHeadingLevel(1),
+        action: Action::Run(|| EditorCommand::SetHeadingLevel(1)),
     },
     Item {
         label: "Heading 2",
         description: "Medium section heading",
         keywords: &["h2", "heading", "subtitle"],
-        command: || EditorCommand::SetHeadingLevel(2),
+        action: Action::Run(|| EditorCommand::SetHeadingLevel(2)),
     },
     Item {
         label: "Heading 3",
         description: "Small section heading",
         keywords: &["h3", "heading"],
-        command: || EditorCommand::SetHeadingLevel(3),
+        action: Action::Run(|| EditorCommand::SetHeadingLevel(3)),
     },
     Item {
         label: "Bold",
         description: "Toggle bold at cursor",
         keywords: &["bold", "strong"],
-        command: || EditorCommand::ToggleMark(MarkSet::BOLD),
+        action: Action::Run(|| EditorCommand::ToggleMark(MarkSet::BOLD)),
     },
     Item {
         label: "Italic",
         description: "Toggle italic at cursor",
         keywords: &["italic", "emphasis", "em"],
-        command: || EditorCommand::ToggleMark(MarkSet::ITALIC),
+        action: Action::Run(|| EditorCommand::ToggleMark(MarkSet::ITALIC)),
     },
     Item {
         label: "Strikethrough",
         description: "Toggle strikethrough at cursor",
         keywords: &["strikethrough", "strike", "del"],
-        command: || EditorCommand::ToggleMark(MarkSet::STRIKE),
+        action: Action::Run(|| EditorCommand::ToggleMark(MarkSet::STRIKE)),
     },
     Item {
         label: "Inline Code",
         description: "Toggle inline code at cursor",
         keywords: &["code", "inline"],
-        command: || EditorCommand::ToggleMark(MarkSet::CODE),
+        action: Action::Run(|| EditorCommand::ToggleMark(MarkSet::CODE)),
     },
     Item {
         label: "Bullet List",
         description: "Unordered list",
         keywords: &["bullet", "list", "ul", "unordered"],
-        command: || EditorCommand::ToggleList { ordered: false },
+        action: Action::Run(|| EditorCommand::ToggleList { ordered: false }),
     },
     Item {
         label: "Numbered List",
         description: "Ordered list",
         keywords: &["number", "ordered", "list", "ol"],
-        command: || EditorCommand::ToggleList { ordered: true },
+        action: Action::Run(|| EditorCommand::ToggleList { ordered: true }),
     },
     Item {
         label: "Quote",
         description: "Blockquote",
         keywords: &["quote", "blockquote", "citation"],
-        command: || EditorCommand::WrapInQuote,
+        action: Action::Run(|| EditorCommand::WrapInQuote),
     },
     Item {
         label: "Code Block",
         description: "Fenced code block",
         keywords: &["code", "block", "fence", "snippet"],
-        command: || EditorCommand::SetCodeBlock { language: None },
+        action: Action::Run(|| EditorCommand::SetCodeBlock { language: None }),
+    },
+    Item {
+        label: "Link",
+        description: "Insert a link",
+        keywords: &["link", "url", "href", "web"],
+        action: Action::Link,
     },
     Item {
         label: "Divider",
         description: "Horizontal rule",
         keywords: &["hr", "divider", "rule", "line"],
-        command: || EditorCommand::InsertThematicBreak,
+        action: Action::Run(|| EditorCommand::InsertThematicBreak),
     },
 ];
 
