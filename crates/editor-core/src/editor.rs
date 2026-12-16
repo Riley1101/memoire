@@ -984,6 +984,9 @@ impl Editor {
         if self.selection.single_block_range().is_none() {
             return self.split_over_selection();
         }
+        if let Some(split) = self.split_list_item()? {
+            return Ok(split);
+        }
         let (block, start, end, content) = self.inline_target_owned()?;
         let site = self.site(block)?;
         let heading_level = match &self.document.block(block).expect("checked above").kind {
@@ -1014,6 +1017,70 @@ impl Editor {
         let caret = Position::new(second.id, 0);
         let split = self.splice(site, site.index, site.index + 1, vec![first, second])?;
         Ok(Transaction::new(self.selection, SelectionRange::collapsed(caret)).with(split))
+    }
+
+    /// Return in a paragraph that sits directly in a list item: the text
+    /// after the caret, and whatever follows that paragraph in the item (a
+    /// nested list, say), become a new item below. A task's new item starts
+    /// unticked. On an empty item, Return leaves the list instead, the way
+    /// every list in every editor ends. `None` when the caret isn't there.
+    fn split_list_item(&mut self) -> Result<Option<Transaction>> {
+        let head = self.selection.head.block;
+        let Some(list_id) = self.document.parent_of(head) else {
+            return Ok(None);
+        };
+        let Some(mut list) = self.document.block(list_id).cloned() else {
+            return Ok(None);
+        };
+        let BlockKind::List { items, .. } = &list.kind else {
+            return Ok(None);
+        };
+        let Some((index, at)) = items.iter().enumerate().find_map(|(i, item)| {
+            let at = item.blocks.iter().position(|b| b.id == head)?;
+            Some((i, at))
+        }) else {
+            return Ok(None);
+        };
+        let item = &items[index];
+        if !matches!(item.blocks[at].kind, BlockKind::Paragraph { .. }) {
+            return Ok(None);
+        }
+        let (block, start, end, content) = self.inline_target_owned()?;
+        if content.is_empty() && item.blocks.len() == 1 {
+            return self.outdent_list_item().map(Some);
+        }
+
+        let tail = self.document.new_block(BlockKind::Paragraph {
+            content: content.slice(end, content.len()),
+        });
+        let caret = Position::new(tail.id, 0);
+        let BlockKind::List { items, .. } = &mut list.kind else {
+            unreachable!("checked above");
+        };
+        let item = &mut items[index];
+        // The first half keeps the paragraph's identity, as a plain split does.
+        item.blocks[at] = Block::new(
+            block,
+            BlockKind::Paragraph {
+                content: content.slice(0, start),
+            },
+        );
+        let mut moved = vec![tail];
+        moved.extend(item.blocks.split_off(at + 1));
+        let next = ListItem {
+            checked: item.checked.map(|_| false),
+            blocks: moved,
+        };
+        items.insert(index + 1, next);
+
+        Ok(Some(
+            Transaction::new(self.selection, SelectionRange::collapsed(caret)).with(
+                Operation::ReplaceBlock {
+                    block: list_id,
+                    with: Box::new(list),
+                },
+            ),
+        ))
     }
 
     /// Return pressed with a selection that spans blocks: the selection goes
