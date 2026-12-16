@@ -8,9 +8,9 @@
 //! ↵ presses the one lit.
 
 use gpui::{
-    AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement,
-    IntoElement, KeyBinding, ParentElement, Render, ScrollHandle, StatefulInteractiveElement,
-    Styled, Window, actions, div, prelude::*, px,
+    AnyElement, App, BorrowAppContext, Context, EventEmitter, FocusHandle, Focusable, Hsla,
+    InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, ScrollHandle,
+    StatefulInteractiveElement, Styled, Window, actions, div, prelude::*, px,
 };
 use memoire_core::trash::{self, RETENTION_DAYS, TrashEntry, TrashKind};
 use std::path::PathBuf;
@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use crate::icons::{IconName, icon};
 use crate::theme::{self, Theme};
 use crate::ui::Chrome;
+use crate::versions::Versions;
 
 actions!(trash, [Up, Down, PutBack, DeleteForever, Toggle, Cancel]);
 
@@ -117,7 +118,14 @@ impl TrashSheet {
             return;
         };
         let name = label(&entry.original_path);
-        self.notice = Some(match trash::restore(&self.content_dir, &entry.id) {
+        let restored = trash::restore(&self.content_dir, &entry.id);
+        if let Ok(path) = &restored {
+            // Its versions come back with it, under the name it came back as.
+            cx.update_global::<Versions, _>(|versions, _| {
+                versions.update(|history| trash::unstash_history(&entry, path, history))
+            });
+        }
+        self.notice = Some(match restored {
             Ok(path) if path == entry.original_path => format!("Put “{name}” back."),
             Ok(path) => format!(
                 "Put “{name}” back. The old name was taken, so it came back as “{}”.",
@@ -144,11 +152,21 @@ impl TrashSheet {
         if delete {
             self.notice = Some(match confirm {
                 Confirm::One(entry) => match trash::purge(&self.content_dir, &entry.id) {
-                    Ok(_) => format!("Deleted “{}” forever.", label(&entry.original_path)),
+                    Ok(_) => {
+                        cx.update_global::<Versions, _>(|versions, _| {
+                            versions.update(|history| trash::forget_history(&entry.id, history))
+                        });
+                        format!("Deleted “{}” forever.", label(&entry.original_path))
+                    }
                     Err(error) => format!("Couldn't delete that for good: {error}"),
                 },
                 Confirm::All => match trash::purge_all(&self.content_dir) {
-                    Ok(n) => format!("Trash emptied: {} removed.", plural(n, "item")),
+                    Ok(n) => {
+                        cx.update_global::<Versions, _>(|versions, _| {
+                            versions.update(trash::forget_all_histories)
+                        });
+                        format!("Trash emptied: {} removed.", plural(n, "item"))
+                    }
                     Err(error) => format!("Couldn't empty the trash: {error}"),
                 },
             });

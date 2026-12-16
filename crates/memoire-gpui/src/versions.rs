@@ -52,6 +52,13 @@ impl Versions {
         Some(text)
     }
 
+    /// Any other change to the history (the trash moving a writing's
+    /// versions with it), saved straight away.
+    pub fn update(&mut self, change: impl FnOnce(&mut UndoTree)) {
+        change(&mut self.0);
+        self.persist();
+    }
+
     fn persist(&mut self) {
         if let Err(error) = self.0.save() {
             eprintln!("memoire-gpui: can't save version history: {error}");

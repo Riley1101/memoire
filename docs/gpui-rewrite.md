@@ -293,3 +293,19 @@ as in Tauri.
 - The sidebar's shared codex and new-binder button are hidden, and Export is
   disabled, until those are built: no controls that do nothing.
 - Home's Continue excerpt reads the current version, as opening it does.
+
+## Shared history, trash, narrow windows (Dec 2026)
+
+- Both apps at once: `UndoTree` re-reads the index, and any history it holds
+  with no unsaved changes, when the file on disk changed since it last read
+  or wrote it, before every read or change. Neither app writes over the
+  other's versions from a stale copy. (Core change; Tauri gets it too.)
+- A writing's history goes into the trash with it (`.trash/<id>/<name>` in
+  the index), comes back with it under the name it comes back as, and goes
+  when it is deleted for good, emptied, or expires. Both apps do this through
+  `trash::{stash_history, unstash_history, forget_history,
+  forget_all_histories}`.
+- Below 1024px the library button opens the library as a sheet over the
+  writing; a click outside it or Esc closes it.
+- The status menu closes on a click outside it or Esc; the custom status
+  keeps what was typed when focus leaves it.

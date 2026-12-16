@@ -64,14 +64,20 @@ fn main() {
         memoire_core::config::AppConfig::load(dir.join("config.yaml").to_str()?).ok()
     });
     let content_dir = config.as_ref().map(|c| c.content_directory.clone());
-    // Anything deleted more than the retention period ago goes for good.
-    if let Some(dir) = &content_dir
-        && let Err(error) = memoire_core::trash::purge_expired(dir)
-    {
-        eprintln!("memoire-gpui: can't tidy the trash: {error}");
-    }
     let history_dir = config.map(|c| c.undotree_dir);
-    let library_history = history_dir.clone();
+    let mut versions = versions::Versions::load(history_dir.as_deref());
+    // Anything deleted more than the retention period ago goes for good,
+    // and its version history with it.
+    if let Some(dir) = &content_dir {
+        match memoire_core::trash::purge_expired(dir) {
+            Ok(gone) => versions.update(|history| {
+                for entry in &gone {
+                    memoire_core::trash::forget_history(&entry.id, history);
+                }
+            }),
+            Err(error) => eprintln!("memoire-gpui: can't tidy the trash: {error}"),
+        }
+    }
 
     application()
         .with_assets(icons::Assets)
@@ -84,7 +90,7 @@ fn main() {
             }
             cx.set_global(theme);
             cx.set_global(store);
-            cx.set_global(versions::Versions::load(history_dir.as_deref()));
+            cx.set_global(versions);
             editor::bind_keys(cx);
             ui::field::bind_keys(cx);
             shell::bind_keys(cx);
@@ -102,7 +108,7 @@ fn main() {
                     ..Default::default()
                 },
                 move |window, cx| {
-                    let shell = cx.new(|cx| shell::Shell::new(content_dir, library_history, cx));
+                    let shell = cx.new(|cx| shell::Shell::new(content_dir, history_dir, cx));
                     shell.update(cx, |shell, cx| match path {
                         Some(path) => {
                             let name = shell.name_of(&path);

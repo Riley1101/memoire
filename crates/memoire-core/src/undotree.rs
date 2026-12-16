@@ -375,6 +375,14 @@ pub struct UndoTree {
     loaded: HashMap<String, History>,
     dirty: HashSet<String>,
     index_dirty: bool,
+    /// When each file was last read or written here. One that has changed
+    /// since was saved by another process (the other app, open at the same
+    /// time) and is read again before this one builds on it.
+    seen: HashMap<PathBuf, std::time::SystemTime>,
+}
+
+fn modified(path: &Path) -> Option<std::time::SystemTime> {
+    fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 impl UndoTree {
@@ -395,11 +403,13 @@ impl UndoTree {
 
         let index_path = path.join(INDEX_FILE);
         if index_path.exists() {
-            return Ok(Self {
+            let mut tree = Self {
                 dir: Some(path.to_path_buf()),
                 index: read_json(&index_path)?,
                 ..Self::default()
-            });
+            };
+            tree.stamp(&index_path);
+            return Ok(tree);
         }
 
         let mut tree = Self {
@@ -427,17 +437,65 @@ impl UndoTree {
             return Ok(());
         };
         // Histories before the index, so the index never names a missing file.
-        for id in self.dirty.iter() {
-            if let Some(history) = self.loaded.get(id) {
-                write_json(&dir.join(format!("{id}.json")), history)?;
+        let dir = dir.clone();
+        let ids: Vec<String> = self.dirty.iter().cloned().collect();
+        for id in ids {
+            if let Some(history) = self.loaded.get(&id) {
+                let file = dir.join(format!("{id}.json"));
+                write_json(&file, history)?;
+                self.stamp(&file);
             }
+            self.dirty.remove(&id);
         }
-        self.dirty.clear();
         if self.index_dirty {
-            write_json(&dir.join(INDEX_FILE), &self.index)?;
+            let file = dir.join(INDEX_FILE);
+            write_json(&file, &self.index)?;
             self.index_dirty = false;
+            self.stamp(&file);
         }
         Ok(())
+    }
+
+    fn stamp(&mut self, path: &Path) {
+        if let Some(time) = modified(path) {
+            self.seen.insert(path.to_path_buf(), time);
+        }
+    }
+
+    fn changed_on_disk(&self, path: &Path) -> bool {
+        modified(path).is_some_and(|time| self.seen.get(path) != Some(&time))
+    }
+
+    /// Takes in what another process saved since this one last looked: the
+    /// index, and any history read here that has no unsaved changes. Called
+    /// before every read or change, so neither app writes over the other's
+    /// versions from a stale copy.
+    fn refresh(&mut self) {
+        let Some(dir) = self.dir.clone() else {
+            return;
+        };
+        let index_path = dir.join(INDEX_FILE);
+        if !self.index_dirty && self.changed_on_disk(&index_path) {
+            match read_json(&index_path) {
+                Ok(index) => {
+                    self.index = index;
+                    self.stamp(&index_path);
+                }
+                Err(e) => eprintln!("Could not re-read {}: {e}", index_path.display()),
+            }
+        }
+        let stale: Vec<String> = self
+            .loaded
+            .keys()
+            .filter(|id| {
+                !self.dirty.contains(*id) && self.changed_on_disk(&dir.join(format!("{id}.json")))
+            })
+            .cloned()
+            .collect();
+        for id in stale {
+            // Read again, from disk, the next time it's needed.
+            self.loaded.remove(&id);
+        }
     }
 
     /// The id for `name`, assigning a new one if it has no history yet.
@@ -455,18 +513,22 @@ impl UndoTree {
     fn loaded_mut(&mut self, id: &str) -> &mut History {
         if !self.loaded.contains_key(id) {
             let file = self.dir.as_ref().map(|dir| dir.join(format!("{id}.json")));
-            let from_disk = match file {
-                Some(file) if file.exists() => read_json(&file)
+            let from_disk = match &file {
+                Some(file) if file.exists() => read_json(file)
                     .inspect_err(|e| eprintln!("Could not read history {}: {e}", file.display()))
                     .unwrap_or_default(),
                 _ => History::default(),
             };
+            if let Some(file) = &file {
+                self.stamp(file);
+            }
             self.loaded.insert(id.to_string(), from_disk);
         }
         self.loaded.get_mut(id).expect("inserted above")
     }
 
     fn history_mut(&mut self, name: &str) -> Option<&mut History> {
+        self.refresh();
         let id = self.index.get(name)?.clone();
         Some(self.loaded_mut(&id))
     }
@@ -479,6 +541,7 @@ impl UndoTree {
 
     /// Adds a change. If content is identical to current state, it is ignored.
     pub fn add_change(&mut self, file_name: &str, content: &str) {
+        self.refresh();
         let id = self.id_for(file_name);
         if self.loaded_mut(&id).push(content, now_millis()) {
             self.dirty.insert(id);
@@ -486,6 +549,7 @@ impl UndoTree {
     }
 
     pub fn rename_entry(&mut self, old_name: &str, new_name: &str) {
+        self.refresh();
         if let Some(id) = self.index.remove(old_name) {
             self.drop_entry(new_name);
             self.index.insert(new_name.to_string(), id);
@@ -497,6 +561,7 @@ impl UndoTree {
     /// (both without trailing slash), so moving or renaming a folder keeps the
     /// version history of every writing inside it.
     pub fn rename_prefix(&mut self, old_prefix: &str, new_prefix: &str) {
+        self.refresh();
         let old_dir = format!("{old_prefix}/");
         let keys: Vec<String> = self
             .index
@@ -508,6 +573,22 @@ impl UndoTree {
             let rest = &key[old_dir.len()..];
             let new_key = format!("{new_prefix}/{rest}");
             self.rename_entry(&key, &new_key);
+        }
+    }
+
+    /// Forgets the history of every writing under folder `prefix` (without
+    /// trailing slash): a folder deleted for good.
+    pub fn drop_prefix(&mut self, prefix: &str) {
+        self.refresh();
+        let dir = format!("{prefix}/");
+        let keys: Vec<String> = self
+            .index
+            .keys()
+            .filter(|k| k.starts_with(&dir))
+            .cloned()
+            .collect();
+        for key in keys {
+            self.drop_entry(&key);
         }
     }
 
@@ -604,6 +685,34 @@ impl UndoTree {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_handles_on_one_folder_keep_each_others_versions() {
+        // The Tauri app and the GPUI one open at once, each with its own copy.
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = UndoTree::load(dir.path()).unwrap();
+        let mut b = UndoTree::load(dir.path()).unwrap();
+
+        a.add_change("one.md", "from a");
+        a.save().unwrap();
+        b.add_change("two.md", "from b");
+        b.save().unwrap();
+        // B's index write kept A's writing.
+        let mut fresh = UndoTree::load(dir.path()).unwrap();
+        assert_eq!(fresh.current_content("one.md").as_deref(), Some("from a"));
+        assert_eq!(fresh.current_content("two.md").as_deref(), Some("from b"));
+
+        // Both edit one writing: B builds on A's version, not over it.
+        a.add_change("one.md", "a again");
+        a.save().unwrap();
+        assert_eq!(b.current_content("one.md").as_deref(), Some("a again"));
+        b.add_change("one.md", "b after");
+        b.save().unwrap();
+        let mut fresh = UndoTree::load(dir.path()).unwrap();
+        let history = fresh.get_history("one.md").unwrap();
+        assert_eq!(history.nodes.len(), 3);
+        assert_eq!(fresh.current_content("one.md").as_deref(), Some("b after"));
+    }
 
     fn content_at(tree: &mut UndoTree, name: &str, i: usize) -> String {
         tree.get_history(name)

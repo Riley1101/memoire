@@ -120,8 +120,26 @@ impl AppState {
     /// Builds the state, tidies the trash and starts watching the content
     /// directory so the note index follows changes on disk. Must be called
     /// inside a tokio runtime; the UI asks for the first index pass itself.
-    pub fn start(startup: Startup, events: Arc<dyn EventSink>) -> Arc<AppState> {
+    pub fn start(mut startup: Startup, events: Arc<dyn EventSink>) -> Arc<AppState> {
         let content_dir = startup.config.content_directory.clone();
+        match trash::purge_expired(&content_dir) {
+            Ok(gone) if !gone.is_empty() => {
+                // Their version history goes with them.
+                for entry in &gone {
+                    trash::forget_history(&entry.id, &mut startup.undo_tree);
+                }
+                if let Err(e) = startup.undo_tree.save() {
+                    eprintln!("Could not save version history: {e}");
+                }
+                println!(
+                    "Removed {} item(s) from the trash after {} days.",
+                    gone.len(),
+                    trash::RETENTION_DAYS
+                );
+            }
+            Err(e) => eprintln!("Could not tidy the trash: {e}"),
+            _ => {}
+        }
         let state = Arc::new_cyclic(|weak| AppState {
             config: Mutex::new(startup.config),
             undotree: Mutex::new(startup.undo_tree),
@@ -132,14 +150,6 @@ impl AppState {
             runtime: tokio::runtime::Handle::current(),
         });
 
-        match trash::purge_expired(&content_dir) {
-            Ok(n) if n > 0 => println!(
-                "Removed {n} item(s) from the trash after {} days.",
-                trash::RETENTION_DAYS
-            ),
-            Err(e) => eprintln!("Could not tidy the trash: {e}"),
-            _ => {}
-        }
         if let Err(e) = state.indexer.watch(&state, &content_dir) {
             eprintln!("Could not watch {} for changes: {e}", content_dir.display());
         }

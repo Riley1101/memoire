@@ -293,17 +293,68 @@ pub fn purge_all(content_dir: &Path) -> Result<usize, FileError> {
     Ok(removed)
 }
 
-/// Drops anything deleted more than `RETENTION_DAYS` ago. Runs at startup, so
-/// the trash can't grow without bound on its own.
-pub fn purge_expired(content_dir: &Path) -> Result<usize, FileError> {
+/// Drops anything deleted more than `RETENTION_DAYS` ago, returning what
+/// went. Runs at startup, so the trash can't grow without bound on its own.
+pub fn purge_expired(content_dir: &Path) -> Result<Vec<TrashEntry>, FileError> {
     let cutoff = now_secs().saturating_sub(RETENTION_DAYS * SECONDS_PER_DAY);
-    let mut removed = 0;
+    let mut removed = Vec::new();
     for entry in list(content_dir)? {
         if entry.deleted_at < cutoff && purge(content_dir, &entry.id).is_ok() {
-            removed += 1;
+            removed.push(entry);
         }
     }
     Ok(removed)
+}
+
+/// The trashed item with id `id`.
+pub fn find(content_dir: &Path, id: &str) -> Result<TrashEntry, FileError> {
+    let entry_dir = entry_dir_of(content_dir, id)?;
+    read_meta(&entry_dir).ok_or_else(|| FileError::InvalidPath(id.to_string()))
+}
+
+// ----- version history ----------------------------------------------------
+//
+// A writing's versions are kept under its name. They go into the trash with
+// it, under a name inside the trash that nothing new can take, come back with
+// it (to the name it comes back as), and go when it is deleted for good. So a
+// new writing given a deleted one's name starts with no history of its own,
+// and putting a writing back brings its history too.
+
+/// Where `entry`'s history is kept while it is in the trash.
+pub fn history_name(entry: &TrashEntry) -> String {
+    format!("{TRASH_DIR}/{}/{}", entry.id, entry.original_path)
+}
+
+/// After `send_to_trash`: the item's history goes with it.
+pub fn stash_history(entry: &TrashEntry, history: &mut crate::undotree::UndoTree) {
+    let stashed = history_name(entry);
+    match entry.kind {
+        TrashKind::File => history.rename_entry(&entry.original_path, &stashed),
+        TrashKind::Folder => history.rename_prefix(&entry.original_path, &stashed),
+    }
+}
+
+/// After `restore` put `entry` back at `restored`: so does its history.
+pub fn unstash_history(
+    entry: &TrashEntry,
+    restored: &str,
+    history: &mut crate::undotree::UndoTree,
+) {
+    let stashed = history_name(entry);
+    match entry.kind {
+        TrashKind::File => history.rename_entry(&stashed, restored),
+        TrashKind::Folder => history.rename_prefix(&stashed, restored),
+    }
+}
+
+/// After `purge`: the history of item `id` goes too.
+pub fn forget_history(id: &str, history: &mut crate::undotree::UndoTree) {
+    history.drop_prefix(&format!("{TRASH_DIR}/{id}"));
+}
+
+/// After `purge_all`: every trashed item's history goes.
+pub fn forget_all_histories(history: &mut crate::undotree::UndoTree) {
+    history.drop_prefix(TRASH_DIR);
 }
 
 #[cfg(test)]
@@ -317,6 +368,47 @@ mod tests {
             fs::create_dir_all(parent).unwrap();
         }
         fs::write(path, body).unwrap();
+    }
+
+    #[test]
+    fn history_goes_into_the_trash_and_back_with_its_writing() {
+        use crate::undotree::UndoTree;
+        let dir = tempdir().unwrap();
+        let mut history = UndoTree::new();
+        write(dir.path(), "Scene.md", "old");
+        history.add_change("Scene.md", "old");
+
+        let entry = send_to_trash(dir.path(), "Scene.md", TrashKind::File).unwrap();
+        stash_history(&entry, &mut history);
+        // A new writing under the name starts with no history.
+        assert!(history.current_content("Scene.md").is_none());
+
+        write(dir.path(), "Scene.md", "new");
+        let restored = restore(dir.path(), &entry.id).unwrap();
+        assert_eq!(restored, "Scene 2.md");
+        unstash_history(&entry, &restored, &mut history);
+        assert_eq!(
+            history.current_content("Scene 2.md").as_deref(),
+            Some("old")
+        );
+    }
+
+    #[test]
+    fn history_goes_when_its_item_is_deleted_for_good() {
+        use crate::undotree::UndoTree;
+        let dir = tempdir().unwrap();
+        let mut history = UndoTree::new();
+        write(dir.path(), "Book/One.md", "one");
+        history.add_change("Book/One.md", "one");
+
+        let entry = send_to_trash(dir.path(), "Book", TrashKind::Folder).unwrap();
+        stash_history(&entry, &mut history);
+        let stashed = format!("{}/One.md", history_name(&entry));
+        assert_eq!(history.current_content(&stashed).as_deref(), Some("one"));
+
+        purge(dir.path(), &entry.id).unwrap();
+        forget_history(&entry.id, &mut history);
+        assert!(history.current_content(&stashed).is_none());
     }
 
     #[test]
@@ -388,7 +480,7 @@ mod tests {
         meta.deleted_at = now_secs() - (RETENTION_DAYS + 1) * SECONDS_PER_DAY;
         write_meta(&entry_dir, &meta).unwrap();
 
-        assert_eq!(purge_expired(dir.path()).unwrap(), 1);
+        assert_eq!(purge_expired(dir.path()).unwrap().len(), 1);
         let left = list(dir.path()).unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].original_path, "New.md");

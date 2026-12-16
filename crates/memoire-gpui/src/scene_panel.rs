@@ -27,8 +27,13 @@ pub struct ScenePanel {
     /// `None` until the first scan finishes.
     backlinks: Option<Vec<Backlink>>,
     menu_open: bool,
+    /// Where the press that closed the menu from outside was: that same
+    /// press landing on the chip mustn't open it again.
+    closed_at: Option<gpui::Point<gpui::Pixels>>,
+    /// The open menu takes focus, so Escape can close it.
+    menu_focus: gpui::FocusHandle,
     /// The custom status field, while it's asked for.
-    custom: Option<(Entity<TextField>, Subscription)>,
+    custom: Option<(Entity<TextField>, [Subscription; 2])>,
     synopsis: Entity<TextField>,
     _subscriptions: Vec<Subscription>,
     _scan: Task<()>,
@@ -98,6 +103,8 @@ impl ScenePanel {
             editor,
             backlinks: None,
             menu_open: false,
+            closed_at: None,
+            menu_focus: cx.focus_handle(),
             custom: None,
             synopsis,
             _subscriptions: subscriptions,
@@ -137,8 +144,15 @@ impl ScenePanel {
                     _ => {}
                 },
             );
+        // Clicking away keeps what was typed, as the synopsis does.
+        let blur = cx.on_blur(&field.focus_handle(cx), window, |panel, _, cx| {
+            if let Some((field, _)) = &panel.custom {
+                let text = field.read(cx).text().to_string();
+                panel.set_status(&text, cx);
+            }
+        });
         field.focus_handle(cx).focus(window, cx);
-        self.custom = Some((field, subscription));
+        self.custom = Some((field, [subscription, blur]));
         cx.notify();
     }
 
@@ -190,10 +204,19 @@ impl ScenePanel {
                 icon(IconName::ChevronDown, 14., 1.8)
                     .text_color(mix(c.muted_foreground.into(), 70.)),
             )
-            .on_click(cx.listener(|panel, _, _, cx| {
-                panel.menu_open = !panel.menu_open;
-                cx.notify();
-            }));
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|panel, event: &gpui::MouseDownEvent, window, cx| {
+                    if panel.closed_at.take() == Some(event.position) {
+                        return;
+                    }
+                    panel.menu_open = !panel.menu_open;
+                    if panel.menu_open {
+                        panel.menu_focus.focus(window, cx);
+                    }
+                    cx.notify();
+                }),
+            );
         let menu = self.menu_open.then(|| {
             let item = |id: &'static str| {
                 div()
@@ -209,7 +232,24 @@ impl ScenePanel {
             };
             let mut list = div()
                 .id("status-menu")
+                .track_focus(&self.menu_focus)
                 .occlude()
+                // A press anywhere else, or Escape, closes it.
+                .on_mouse_down_out(cx.listener(|panel, event: &gpui::MouseDownEvent, _, cx| {
+                    panel.menu_open = false;
+                    panel.closed_at = Some(event.position);
+                    cx.notify();
+                }))
+                .on_key_down(
+                    cx.listener(|panel, event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            panel.menu_open = false;
+                            panel.editor.focus_handle(cx).focus(window, cx);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }),
+                )
                 .w(px(224.))
                 .p(px(4.))
                 .rounded(px(12.))

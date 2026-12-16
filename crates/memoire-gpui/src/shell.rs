@@ -30,6 +30,7 @@ actions!(
         ToggleHistory,
         ToggleLibrary,
         ToggleScene,
+        CloseLibrarySheet,
     ]
 );
 
@@ -48,6 +49,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(os("cmd-n", "ctrl-n"), NewWriting, context),
         KeyBinding::new(os("cmd-u", "ctrl-u"), ToggleHistory, context),
         KeyBinding::new(os("cmd-shift-o", "ctrl-shift-o"), ToggleScene, context),
+        KeyBinding::new("escape", CloseLibrarySheet, context),
     ]);
 }
 
@@ -260,6 +262,14 @@ impl Shell {
         cx.notify();
     }
 
+    /// The library is open over a writing, the window too narrow to dock it.
+    fn library_sheet_open(&self, store: &Store, window: &Window) -> bool {
+        self.writing.is_some()
+            && self.history.is_none()
+            && store.get("libraryOpen") == Some("true")
+            && !library::docked_beside_writing(store, window)
+    }
+
     /// Reads the open writing's history into the panel, if it is showing.
     fn refresh_history(&mut self, cx: &mut Context<Self>) {
         let (Some((panel, _)), Some(name)) = (&self.history, &self.open_name) else {
@@ -439,10 +449,14 @@ impl Shell {
             eprintln!("memoire-gpui: can't create {}: {error}", path.display());
             return;
         }
-        // A writing once called this (since deleted) may have left a history
-        // under the name, and reads prefer it to the file: the new, empty
-        // text becomes its current version.
-        cx.update_global::<Versions, _>(|versions, _| versions.record(&name, ""));
+        // A writing deleted before its history went to the trash with it may
+        // have left one under the name, and reads prefer it to the file: the
+        // new, empty text becomes its current version.
+        cx.update_global::<Versions, _>(|versions, _| {
+            if versions.current(&name).is_some() {
+                versions.record(&name, "");
+            }
+        });
         self.reload_library(cx);
         self.show_writing(path, name, String::new(), window, cx);
     }
@@ -491,7 +505,11 @@ impl Shell {
             &name,
             memoire_core::trash::TrashKind::File,
         ) {
-            Ok(_) => {
+            Ok(entry) => {
+                // Its versions go with it, and come back if it does.
+                cx.update_global::<Versions, _>(|versions, _| {
+                    versions.update(|history| memoire_core::trash::stash_history(&entry, history))
+                });
                 let title = name.rsplit('/').next().unwrap_or(&name);
                 format!(
                     "Moved “{}” to the trash. ↵ puts it back.",
@@ -550,6 +568,25 @@ impl Render for Shell {
         let docked = docked && history.is_none();
         let sidebar =
             docked.then(|| library::sidebar(&self.library, &theme, store, place, cx.weak_entity()));
+        // Too narrow to dock beside a writing, the library opens as a sheet
+        // over it instead, as the web app does.
+        let sheet = self.library_sheet_open(store, window).then(|| {
+            div()
+                .id("library-sheet")
+                .absolute()
+                .inset_0()
+                .flex()
+                .p(px(12.))
+                .bg(crate::ui::mix(gpui::black(), 18.))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|shell, _, _, cx| shell.toggle_library(cx)),
+                )
+                .child(
+                    library::sidebar(&self.library, &theme, store, place, cx.weak_entity())
+                        .occlude(),
+                )
+        });
         let screen = match &self.writing {
             Some(screen) => screen.clone().into_any_element(),
             None => self.home.clone().into_any_element(),
@@ -610,6 +647,13 @@ impl Render for Shell {
                 }),
             )
             .on_action(cx.listener(|shell, _: &ToggleLibrary, _, cx| shell.toggle_library(cx)))
+            .on_action(cx.listener(|shell, _: &CloseLibrarySheet, window, cx| {
+                if shell.library_sheet_open(cx.global::<Store>(), window) {
+                    shell.toggle_library(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(
                 cx.listener(|shell, _: &ToggleScene, window, cx| shell.toggle_scene(window, cx)),
             )
@@ -639,6 +683,7 @@ impl Render for Shell {
                     .and(self.scene.as_ref())
                     .map(|(panel, _)| panel.clone()),
             )
+            .children(sheet)
             .children(palette)
             .children(trash)
     }

@@ -91,6 +91,7 @@ impl Render for WritingScreen {
         let store = cx.global::<Store>();
         let outline_open = store.get("outlineOpen") == Some("true");
         let docked = library::docked_beside_writing(store, window);
+        let library_open = store.get("libraryOpen") == Some("true") && !self.history_open;
         let (name, words, save_error) = {
             let editor = self.editor.read(cx);
             let error = editor.save_error().map(str::to_string);
@@ -116,7 +117,8 @@ impl Render for WritingScreen {
             .child(
                 capsule(&theme).child(
                     tb_btn("library", IconName::PanelLeft, "Library")
-                        .pressed(docked)
+                        // Docked beside the paper, or open over it as a sheet.
+                        .pressed(library_open)
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(crate::shell::ToggleLibrary), cx)
                         })

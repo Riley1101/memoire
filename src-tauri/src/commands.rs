@@ -64,6 +64,16 @@ pub async fn update_file(
     state.save_writing(&name, content).await
 }
 
+/// Changes the version history after a trash operation and saves it. The
+/// files have already moved, so a failure here is logged, not reported.
+async fn update_history(state: &AppState, change: impl FnOnce(&mut crate::undotree::UndoTree)) {
+    let mut history = state.undotree.lock().await;
+    change(&mut history);
+    if let Err(e) = history.save() {
+        eprintln!("Failed to save version history: {e}");
+    }
+}
+
 /// Deletes a writing by moving it to the trash, where it can be put back.
 /// Returns the trash entry so the caller can offer an undo.
 #[tauri::command]
@@ -79,6 +89,7 @@ pub async fn delete_file(
     )
     .map_err(|e| e.to_string())?;
     drop(config);
+    update_history(&state, |h| crate::trash::stash_history(&entry, h)).await;
 
     // The writing is out of the way; a leftover index entry only affects
     // search, so log instead of reporting the delete itself as failed.
@@ -112,6 +123,7 @@ pub async fn delete_folder_to_trash(
     )
     .map_err(|e| e.to_string())?;
     drop(config);
+    update_history(&state, |h| crate::trash::stash_history(&entry, h)).await;
 
     let memory = &state.memory;
     for name in inside {
@@ -135,23 +147,35 @@ pub async fn list_trash(
 #[tauri::command]
 pub async fn restore_from_trash(id: String, state: State<'_, AppState>) -> Result<String, String> {
     let config = state.config.lock().await;
-    crate::trash::restore(&config.content_directory, &id).map_err(|e| e.to_string())
+    let entry = crate::trash::find(&config.content_directory, &id).map_err(|e| e.to_string())?;
+    let restored =
+        crate::trash::restore(&config.content_directory, &id).map_err(|e| e.to_string())?;
+    drop(config);
+    update_history(&state, |h| {
+        crate::trash::unstash_history(&entry, &restored, h)
+    })
+    .await;
+    Ok(restored)
 }
 
 /// Deletes one trashed item for good.
 #[tauri::command]
 pub async fn purge_from_trash(id: String, state: State<'_, AppState>) -> Result<(), String> {
     let config = state.config.lock().await;
-    crate::trash::purge(&config.content_directory, &id)
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    crate::trash::purge(&config.content_directory, &id).map_err(|e| e.to_string())?;
+    drop(config);
+    update_history(&state, |h| crate::trash::forget_history(&id, h)).await;
+    Ok(())
 }
 
 /// Empties the trash. Returns how many items were removed.
 #[tauri::command]
 pub async fn empty_trash(state: State<'_, AppState>) -> Result<usize, String> {
     let config = state.config.lock().await;
-    crate::trash::purge_all(&config.content_directory).map_err(|e| e.to_string())
+    let removed = crate::trash::purge_all(&config.content_directory).map_err(|e| e.to_string())?;
+    drop(config);
+    update_history(&state, crate::trash::forget_all_histories).await;
+    Ok(removed)
 }
 
 #[tauri::command]
