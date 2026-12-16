@@ -17,6 +17,7 @@ use crate::palette::{Choice, Palette, PaletteEvent};
 use crate::scene_panel::ScenePanel;
 use crate::store::Store;
 use crate::theme;
+use crate::trash::{TrashEvent, TrashSheet};
 use crate::versions::Versions;
 use crate::writing::{self, WritingScreen};
 
@@ -65,6 +66,8 @@ pub struct Shell {
     history: Option<(Entity<HistoryPanel>, Subscription)>,
     /// The open writing's scene panel, while it is open.
     scene: Option<(Entity<ScenePanel>, Subscription)>,
+    /// Recently deleted, while it's open.
+    trash: Option<(Entity<TrashSheet>, Subscription)>,
 }
 
 impl Shell {
@@ -81,6 +84,7 @@ impl Shell {
             palette: None,
             history: None,
             scene: None,
+            trash: None,
         }
     }
 
@@ -361,6 +365,8 @@ impl Shell {
             Choice::ToggleLibrary => self.toggle_library(cx),
             Choice::ToggleHistory => self.toggle_history(window, cx),
             Choice::ToggleScene => self.toggle_scene(window, cx),
+            Choice::Trash => self.trash_writing(window, cx),
+            Choice::OpenTrash => self.open_trash(None, window, cx),
         }
     }
 
@@ -405,6 +411,72 @@ impl Shell {
         self.home
             .update(cx, |home, cx| home.set_library(library, cx));
         self.open(path, name, window, cx);
+    }
+
+    // ----- trash ----------------------------------------------------------
+
+    /// Recently deleted, over whatever is showing; `notice` says what just went.
+    pub fn open_trash(
+        &mut self,
+        notice: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.content_dir.clone() else {
+            return;
+        };
+        let sheet = cx.new(|cx| TrashSheet::new(root, notice, cx));
+        let subscription =
+            cx.subscribe_in(&sheet, window, |shell, _, event, window, cx| match event {
+                TrashEvent::Restored => shell.reload_library(cx),
+                TrashEvent::Close => shell.close_trash(window, cx),
+            });
+        sheet.focus_handle(cx).focus(window, cx);
+        self.trash = Some((sheet, subscription));
+        cx.notify();
+    }
+
+    fn close_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.trash.take().is_some() {
+            self.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Moves the open writing to the trash and goes home, with the trash open
+    /// on it so putting it back is one ↵ away.
+    fn trash_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(root), Some(name)) = (self.content_dir.clone(), self.open_name.clone()) else {
+            return;
+        };
+        self.history = None;
+        self.scene = None;
+        self.leave_writing(cx);
+        let notice = match memoire_core::trash::send_to_trash(
+            &root,
+            &name,
+            memoire_core::trash::TrashKind::File,
+        ) {
+            Ok(_) => {
+                let title = name.rsplit('/').next().unwrap_or(&name);
+                format!(
+                    "Moved “{}” to the trash. ↵ puts it back.",
+                    title.strip_suffix(".md").unwrap_or(title)
+                )
+            }
+            Err(error) => format!("Couldn't move that to the trash: {error}"),
+        };
+        self.reload_library(cx);
+        self.go_home(None, window, cx);
+        self.open_trash(Some(notice), window, cx);
+    }
+
+    fn reload_library(&mut self, cx: &mut Context<Self>) {
+        self.library = Rc::new(Library::load(self.content_dir.as_deref()));
+        let library = self.library.clone();
+        self.home
+            .update(cx, |home, cx| home.set_library(library, cx));
+        cx.notify();
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -460,6 +532,23 @@ impl Render for Shell {
                 .child(palette.clone())
         });
 
+        let trash = self.trash.as_ref().map(|(sheet, _)| {
+            div()
+                .id("trash-scrim")
+                .absolute()
+                .inset_0()
+                .flex()
+                .justify_center()
+                .items_center()
+                .p(px(24.))
+                .bg(crate::ui::mix(gpui::black(), 18.))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|shell, _, window, cx| shell.close_trash(window, cx)),
+                )
+                .child(sheet.clone())
+        });
+
         // Panels and paper laid on the desk with one gutter.
         div()
             .key_context("Shell")
@@ -510,5 +599,6 @@ impl Render for Shell {
                     .map(|(panel, _)| panel.clone()),
             )
             .children(palette)
+            .children(trash)
     }
 }

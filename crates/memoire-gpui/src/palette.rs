@@ -43,6 +43,10 @@ pub enum Choice {
     ToggleLibrary,
     ToggleHistory,
     ToggleScene,
+    /// Move the open writing to the trash.
+    Trash,
+    /// Recently deleted.
+    OpenTrash,
 }
 
 pub enum PaletteEvent {
@@ -259,6 +263,27 @@ impl Palette {
                     });
                 }
             }
+            // Only once asked for by name, never the row an empty ↵ lands on.
+            if !query.is_empty() && matches("move to trash delete remove bin") {
+                rows.push(Row {
+                    group: "This writing",
+                    icon: IconName::Trash2,
+                    label: "Move to trash".into(),
+                    detail: None,
+                    dot: None,
+                    choice: Choice::Trash,
+                });
+            }
+        }
+        if !query.is_empty() && matches("recently deleted trash restore recover undo bin") {
+            rows.push(Row {
+                group: "Library",
+                icon: IconName::Trash2,
+                label: "Recently deleted".into(),
+                detail: None,
+                dot: None,
+                choice: Choice::OpenTrash,
+            });
         }
 
         let writings: Vec<_> = if query.is_empty() {

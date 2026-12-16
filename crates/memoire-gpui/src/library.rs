@@ -225,6 +225,14 @@ pub fn sidebar(
                 .ok();
         }
     };
+    let trash = {
+        let shell = shell.clone();
+        move |_: &gpui::ClickEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
+            shell
+                .update(cx, |shell, cx| shell.open_trash(None, window, cx))
+                .ok();
+        }
+    };
     let go = move |binder: Option<String>| {
         let shell = shell.clone();
         move |_: &gpui::ClickEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
@@ -359,12 +367,15 @@ pub fn sidebar(
         .gap(px(1.))
         .pt(px(8.))
         .flex_none()
-        .child(row(
-            theme,
-            "trash",
-            row_icon(theme, IconName::Trash2),
-            "Recently deleted".into(),
-        ))
+        .child(
+            row(
+                theme,
+                "trash",
+                row_icon(theme, IconName::Trash2),
+                "Recently deleted".into(),
+            )
+            .on_click(trash),
+        )
         .child(row(
             theme,
             "settings",

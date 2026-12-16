@@ -262,3 +262,17 @@ written to the writing's front matter (`scene.rs` keeps every other field as it
 was); the contents, with the heading in view lit; and the writings that link
 here, found on a background thread. Notes and "In this scene" wait for the
 features behind them.
+
+## Trash
+
+"Recently deleted" in the library, or the command menu, opens the trash over
+whatever is showing: a compact sheet, the way a Mac app does it. One quiet
+list, and the buttons act on the selected item: Put back (the default),
+Delete…, Empty trash…. Keys: ↑ ↓ pick, ↵ puts back, ⌫ asks to delete
+forever, Esc closes. Deleting forever asks in the sheet, with Cancel lit; Tab
+lights Delete forever instead. Double-click puts an item back.
+
+"Move to trash" in the command menu (shown only once typed for) trashes the
+open writing, goes home and opens the trash with it at the top, so undoing is
+one ↵; the port has no toasts yet. Anything past the 30 days goes at startup,
+as in Tauri.

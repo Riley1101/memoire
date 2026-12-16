@@ -15,6 +15,7 @@ mod scene_panel;
 mod shell;
 mod store;
 mod theme;
+mod trash;
 mod ui;
 mod versions;
 mod writing;
@@ -63,6 +64,12 @@ fn main() {
         memoire_core::config::AppConfig::load(dir.join("config.yaml").to_str()?).ok()
     });
     let content_dir = config.as_ref().map(|c| c.content_directory.clone());
+    // Anything deleted more than the retention period ago goes for good.
+    if let Some(dir) = &content_dir
+        && let Err(error) = memoire_core::trash::purge_expired(dir)
+    {
+        eprintln!("memoire-gpui: can't tidy the trash: {error}");
+    }
     let history_dir = config.map(|c| c.undotree_dir);
 
     application()
@@ -80,6 +87,7 @@ fn main() {
             editor::bind_keys(cx);
             ui::field::bind_keys(cx);
             shell::bind_keys(cx);
+            trash::bind_keys(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
