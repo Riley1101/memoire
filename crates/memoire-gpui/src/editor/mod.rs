@@ -7,6 +7,7 @@
 
 mod input;
 mod links;
+pub use links::DOC_REF_PREFIX;
 mod popover;
 mod prose;
 mod slash;
@@ -227,6 +228,15 @@ pub struct EditorView {
     link: Option<LinkForm>,
     /// Its name in the library, which its version history is kept under.
     library_name: Option<String>,
+    /// The scene metadata in its front matter, written back on save.
+    front: crate::scene::FrontMatter,
+}
+
+/// A heading, for the scene panel's contents.
+pub struct Heading {
+    pub id: BlockId,
+    pub level: u8,
+    pub text: String,
 }
 
 /// Editing a link: the range it covers (or the caret a new one goes in), and
@@ -281,6 +291,14 @@ impl EditorView {
             )));
         }
         let saved_revision = editor.revision();
+        let front = crate::scene::FrontMatter::parse(
+            editor
+                .document()
+                .metadata
+                .frontmatter
+                .as_ref()
+                .map(|f| f.raw.as_str()),
+        );
         let items: Vec<BlockId> = editor.document().blocks().iter().map(|b| b.id).collect();
         Self {
             editor,
@@ -307,6 +325,7 @@ impl EditorView {
             anchor: Rc::default(),
             link: None,
             library_name: None,
+            front,
         }
     }
 
@@ -383,6 +402,76 @@ impl EditorView {
             .iter()
             .position(|b| b.id == id || b.find(id).is_some())
             .map(|ix| HEADER + ix)
+    }
+
+    /// The scene metadata: synopsis, status and the rest.
+    pub fn meta(&self) -> &crate::scene::Meta {
+        &self.front.meta
+    }
+
+    /// Changes one key of the scene metadata and saves, as `updateMeta` does.
+    pub fn set_meta(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
+        if self.front.meta.get(key) == value.trim() {
+            return;
+        }
+        self.front.meta.set(key, value);
+        self.save_now(cx);
+    }
+
+    /// The writing's top-level headings, in order.
+    pub fn headings(&self) -> Vec<Heading> {
+        self.editor
+            .document()
+            .blocks()
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Heading { level, .. } => Some(Heading {
+                    id: block.id,
+                    level: *level,
+                    text: self.engine_text(block.id).replace('\u{FFFC}', ""),
+                }),
+                _ => None,
+            })
+            .filter(|h| !h.text.trim().is_empty())
+            .collect()
+    }
+
+    /// The heading the writer is reading under: the last one whose top has
+    /// scrolled past the upper quarter of the page.
+    pub fn heading_in_view(&self, headings: &[Heading]) -> Option<usize> {
+        let view = self.list.viewport_bounds();
+        let threshold = view.top() + view.size.height * 0.25;
+        let first_drawn = self.drawn.get().map(|(first, _)| first);
+        let mut active = None;
+        for (i, heading) in headings.iter().enumerate() {
+            let Some(item) = self.item_of(heading.id) else {
+                continue;
+            };
+            let above = match self.list.bounds_for_item(item) {
+                Some(bounds) => bounds.top() <= threshold,
+                // Not laid out: above the page if before what was drawn.
+                None => first_drawn.is_some_and(|first| item < first),
+            };
+            if !above {
+                break;
+            }
+            active = Some(i);
+        }
+        active.or((!headings.is_empty()).then_some(0))
+    }
+
+    /// Puts the caret at the end of a heading and scrolls to it.
+    pub fn reveal_heading(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        let end = self.engine_text(id).chars().count();
+        self.collapse_to(Position::new(id, end), cx);
+        if let Some(item) = self.item_of(id) {
+            self.list.scroll_to(ListOffset {
+                item_ix: item,
+                offset_in_item: px(0.),
+            });
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     pub fn set_library_name(&mut self, name: String) {
@@ -1172,12 +1261,23 @@ impl EditorView {
 
     fn save_now(&mut self, cx: &mut Context<Self>) {
         let Some(path) = &self.path else { return };
-        let text = markdown::to_markdown(self.editor.document());
+        // The body as the engine writes it, under the front matter as the
+        // scene panel last left it.
+        let document = self.editor.document();
+        let full = markdown::to_markdown(document);
+        let read = document
+            .metadata
+            .frontmatter
+            .as_ref()
+            .map_or("", |f| f.raw.as_str());
+        let body = full.strip_prefix(read).unwrap_or(&full);
+        let text = format!("{}{body}", self.front.to_text());
         // `save_writing`: the file, then a version of it, as the Tauri app
         // saves. Its reads prefer the version history over the file.
         match std::fs::write(path, &text) {
             Ok(()) => {
                 self.saved_revision = self.editor.revision();
+                self.front.saved();
                 if let Some(name) = &self.library_name {
                     cx.update_global::<crate::versions::Versions, _>(|versions, _| {
                         versions.record(name, &text)

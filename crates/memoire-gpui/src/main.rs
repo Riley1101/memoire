@@ -10,6 +10,8 @@ mod home;
 mod icons;
 mod library;
 mod palette;
+mod scene;
+mod scene_panel;
 mod shell;
 mod store;
 mod theme;

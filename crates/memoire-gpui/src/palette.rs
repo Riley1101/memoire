@@ -42,6 +42,7 @@ pub enum Choice {
     Save,
     ToggleLibrary,
     ToggleHistory,
+    ToggleScene,
 }
 
 pub enum PaletteEvent {
@@ -230,6 +231,13 @@ impl Palette {
                     "history versions restore go back",
                     Some(shortcut("U")),
                     Choice::ToggleHistory,
+                ),
+                (
+                    IconName::PanelRight,
+                    "Show or hide the scene panel",
+                    "scene panel outline contents toc synopsis status",
+                    Some(shortcut("Shift+O")),
+                    Choice::ToggleScene,
                 ),
                 (
                     IconName::PanelLeft,

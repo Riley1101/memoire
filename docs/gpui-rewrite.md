@@ -252,3 +252,13 @@ same format, so:
   install paths, and ships in the formats the Tauri updater installs
   (`.app.tar.gz`, NSIS/MSI, AppImage).
 - A test release must show a v0.3.x install upgrading cleanly before the real one.
+
+## Scene panel
+
+Ctrl+Shift+O, the toolbar's panel button or the command menu opens it at the
+paper's right; whether it's open is remembered across writings (`outlineOpen`).
+It holds the scene's status (presets, a custom one, or none) and synopsis, both
+written to the writing's front matter (`scene.rs` keeps every other field as it
+was); the contents, with the heading in view lit; and the writings that link
+here, found on a background thread. Notes and "In this scene" wait for the
+features behind them.

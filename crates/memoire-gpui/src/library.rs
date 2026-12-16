@@ -210,27 +210,6 @@ pub enum Place<'a> {
     Writing,
 }
 
-/// `.raised`: the current row, a chip rising out of the well.
-fn raised<E: Styled>(element: E, theme: &Theme) -> E {
-    let c = theme.colors();
-    element.bg(c.riser).shadow(vec![
-        gpui::BoxShadow {
-            color: crate::ui::mix(gpui::black(), 12.),
-            offset: gpui::point(px(0.), px(1.)),
-            blur_radius: px(2.),
-            spread_radius: px(0.),
-            inset: false,
-        },
-        gpui::BoxShadow {
-            color: c.well_lip.into(),
-            offset: gpui::point(px(0.), px(1.)),
-            blur_radius: px(0.),
-            spread_radius: px(0.),
-            inset: true,
-        },
-    ])
-}
-
 pub fn sidebar(
     library: &Library,
     theme: &Theme,
@@ -289,7 +268,7 @@ pub fn sidebar(
         .tooltip(move |_, cx| cx.new(|_| Tooltip(home_tip.clone())).into());
     let on_home = place == Place::Home(None);
     if on_home {
-        home = raised(home, theme).text_color(foreground);
+        home = home.raised(theme).text_color(foreground);
     }
     // An icon takes its own colour, not its button's.
     let home_icon = if on_home {
@@ -361,7 +340,7 @@ pub fn sidebar(
         )
         .on_click(go(target));
         if current {
-            binder = raised(binder, theme).font_weight(FontWeight::MEDIUM);
+            binder = binder.raised(theme).font_weight(FontWeight::MEDIUM);
         }
         nav = nav.child(
             binder.child(

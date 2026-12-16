@@ -73,6 +73,15 @@ pub trait Chrome: Styled + Sized {
             .shadow(shadows)
     }
 
+    /// `.raised`: a control standing up off its panel (`--riser`).
+    fn raised(self, theme: &Theme) -> Self {
+        let c = theme.colors();
+        self.bg(c.riser).shadow(vec![
+            shadow(0., 1., 2., 0., mix(black(), 12.), false),
+            shadow(0., 1., 0., 0., c.well_lip, true),
+        ])
+    }
+
     /// `.meta`: small muted UI text, figures aligned.
     fn meta(self, theme: &Theme) -> Self {
         self.font_family(theme::system_ui())

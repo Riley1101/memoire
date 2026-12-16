@@ -166,6 +166,9 @@ impl Render for WritingScreen {
                             format!("Scene panel · {}", shortcut("Shift+O")),
                         )
                         .pressed(outline_open)
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::shell::ToggleScene), cx)
+                        })
                         .render(&theme),
                     ),
             )

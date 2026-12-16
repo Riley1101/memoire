@@ -104,7 +104,11 @@ pub struct TextField {
     reversed: bool,
     marked: Option<Range<usize>>,
     last_line: Option<ShapedLine>,
+    /// Where the text was drawn last frame: the field's box moved left by
+    /// how far the text is scrolled, so offsets map to and from points directly.
     last_bounds: Option<Bounds<Pixels>>,
+    /// How far a line longer than the field is scrolled to keep the caret in.
+    scroll_x: Pixels,
     selecting: bool,
 }
 
@@ -121,6 +125,7 @@ impl TextField {
             marked: None,
             last_line: None,
             last_bounds: None,
+            scroll_x: px(0.),
             selecting: false,
         }
     }
@@ -513,6 +518,7 @@ struct Line {
 
 struct Shaped {
     line: ShapedLine,
+    scroll: Pixels,
     caret: Option<PaintQuad>,
     selection: Option<PaintQuad>,
 }
@@ -600,6 +606,20 @@ impl Element for Line {
         } else {
             (field.selected.clone(), field.cursor())
         };
+        // Scroll a long line just enough to keep the caret in the field.
+        let width = bounds.size.width;
+        let caret_x = line.x_for_index(cursor);
+        let mut scroll = field.scroll_x;
+        if caret_x - scroll > width - px(2.) {
+            scroll = caret_x - width + px(2.);
+        }
+        if caret_x < scroll {
+            scroll = caret_x;
+        }
+        let scroll = scroll
+            .min((line.width - width + px(2.)).max(px(0.)))
+            .max(px(0.));
+        let bounds = Bounds::new(point(bounds.left() - scroll, bounds.top()), bounds.size);
         let height = bounds.size.height;
         let (selection, caret) = if selected.is_empty() {
             let x = bounds.left() + line.x_for_index(cursor);
@@ -632,6 +652,7 @@ impl Element for Line {
             line,
             caret,
             selection,
+            scroll,
         }
     }
 
@@ -651,26 +672,36 @@ impl Element for Line {
             ElementInputHandler::new(bounds, self.field.clone()),
             cx,
         );
-        if let Some(selection) = shaped.selection.take() {
-            window.paint_quad(selection);
-        }
-        let _ = shaped.line.paint(
-            bounds.origin,
-            window.line_height(),
-            gpui::TextAlign::Left,
-            None,
-            window,
-            cx,
+        let scroll = shaped.scroll;
+        let text_bounds = Bounds::new(point(bounds.left() - scroll, bounds.top()), bounds.size);
+        // A scrolled line is clipped to the field; the caret may sit on its edge.
+        let clip = Bounds::new(
+            point(bounds.left() - px(1.), bounds.top()),
+            size(bounds.size.width + px(2.), bounds.size.height),
         );
-        if focus.is_focused(window)
-            && let Some(caret) = shaped.caret.take()
-        {
-            window.paint_quad(caret);
-        }
+        window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
+            if let Some(selection) = shaped.selection.take() {
+                window.paint_quad(selection);
+            }
+            let _ = shaped.line.paint(
+                text_bounds.origin,
+                window.line_height(),
+                gpui::TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+            if focus.is_focused(window)
+                && let Some(caret) = shaped.caret.take()
+            {
+                window.paint_quad(caret);
+            }
+        });
         let line = shaped.line.clone();
         self.field.update(cx, |field, _| {
             field.last_line = Some(line);
-            field.last_bounds = Some(bounds);
+            field.scroll_x = scroll;
+            field.last_bounds = Some(text_bounds);
         });
     }
 }

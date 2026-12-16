@@ -14,6 +14,7 @@ use crate::history::{HistoryEvent, HistoryPanel};
 use crate::home::HomeScreen;
 use crate::library::{self, Library, Place};
 use crate::palette::{Choice, Palette, PaletteEvent};
+use crate::scene_panel::ScenePanel;
 use crate::store::Store;
 use crate::theme;
 use crate::versions::Versions;
@@ -26,7 +27,8 @@ actions!(
         GoHome,
         NewWriting,
         ToggleHistory,
-        ToggleLibrary
+        ToggleLibrary,
+        ToggleScene,
     ]
 );
 
@@ -44,6 +46,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(os("cmd-shift-h", "ctrl-shift-h"), GoHome, context),
         KeyBinding::new(os("cmd-n", "ctrl-n"), NewWriting, context),
         KeyBinding::new(os("cmd-u", "ctrl-u"), ToggleHistory, context),
+        KeyBinding::new(os("cmd-shift-o", "ctrl-shift-o"), ToggleScene, context),
     ]);
 }
 
@@ -60,6 +63,8 @@ pub struct Shell {
     palette: Option<(Entity<Palette>, Subscription)>,
     /// The open writing's history panel, while it is open.
     history: Option<(Entity<HistoryPanel>, Subscription)>,
+    /// The open writing's scene panel, while it is open.
+    scene: Option<(Entity<ScenePanel>, Subscription)>,
 }
 
 impl Shell {
@@ -75,6 +80,7 @@ impl Shell {
             open_name: None,
             palette: None,
             history: None,
+            scene: None,
         }
     }
 
@@ -148,10 +154,54 @@ impl Shell {
         cx.observe(&screen, |_, _, cx| cx.notify()).detach();
         self.writing = Some(screen);
         self.open_name = Some(name.clone());
+        self.scene = None;
+        if cx.global::<Store>().get("outlineOpen") == Some("true") {
+            self.open_scene(window, cx);
+        }
         cx.update_global::<Store, _>(|store, _| store.set("lastWriting", name));
         self.refresh_history(cx);
         self.sync_toolbar(cx);
         cx.notify();
+    }
+
+    // ----- scene panel ----------------------------------------------------
+
+    /// ⌘⇧O: the scene panel at the paper's right, remembered across writings.
+    fn toggle_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.scene.is_none();
+        cx.update_global::<Store, _>(|store, _| store.set("outlineOpen", open.to_string()));
+        if open {
+            self.open_scene(window, cx);
+        } else {
+            self.scene = None;
+        }
+        if let Some(screen) = &self.writing {
+            screen.update(cx, |_, cx| cx.notify());
+        }
+        cx.notify();
+    }
+
+    fn open_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(screen), Some(name)) = (&self.writing, &self.open_name) else {
+            return;
+        };
+        let editor = screen.read(cx).editor().clone();
+        let files = self
+            .library
+            .writings
+            .iter()
+            .map(|w| (w.name.clone(), w.path.clone()))
+            .collect();
+        let name = name.clone();
+        let panel = cx.new(|cx| ScenePanel::new(editor, name, files, window, cx));
+        let subscription =
+            cx.subscribe_in(&panel, window, |shell, _, OpenWriting(name), window, cx| {
+                if let Some(writing) = shell.library.find(name) {
+                    let path = writing.path.clone();
+                    shell.open(path, name.clone(), window, cx);
+                }
+            });
+        self.scene = Some((panel, subscription));
     }
 
     // ----- history --------------------------------------------------------
@@ -231,6 +281,7 @@ impl Shell {
     /// Goes home, to every writing or one binder's.
     pub fn go_home(&mut self, binder: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.history = None;
+        self.scene = None;
         if self.leave_writing(cx) {
             // Its save moved it to the top of the recent writings.
             self.library = Rc::new(Library::load(self.content_dir.as_deref()));
@@ -309,6 +360,7 @@ impl Shell {
             }
             Choice::ToggleLibrary => self.toggle_library(cx),
             Choice::ToggleHistory => self.toggle_history(window, cx),
+            Choice::ToggleScene => self.toggle_scene(window, cx),
         }
     }
 
@@ -428,6 +480,9 @@ impl Render for Shell {
                 }),
             )
             .on_action(cx.listener(|shell, _: &ToggleLibrary, _, cx| shell.toggle_library(cx)))
+            .on_action(
+                cx.listener(|shell, _: &ToggleScene, window, cx| shell.toggle_scene(window, cx)),
+            )
             .on_action(cx.listener(|shell, _: &NewWriting, window, cx| {
                 shell.close_palette(window, cx);
                 let target = match &shell.open_name {
@@ -448,6 +503,12 @@ impl Render for Shell {
             .children(sidebar)
             .children(history)
             .child(screen)
+            .children(
+                self.writing
+                    .as_ref()
+                    .and(self.scene.as_ref())
+                    .map(|(panel, _)| panel.clone()),
+            )
             .children(palette)
     }
 }
