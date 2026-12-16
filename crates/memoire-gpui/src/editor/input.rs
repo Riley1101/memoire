@@ -130,7 +130,15 @@ impl EntityInputHandler for EditorView {
         if let Some(target) = target.filter(|t| Some(t) != marked.as_ref()) {
             self.select_display(target, cx);
         }
-        if text.is_empty() {
+        let mut typed = text.chars();
+        let rule = match (typed.next(), typed.next(), &marked) {
+            // One keystroke, not an input method's commit: it may be a rule.
+            (Some(character), None, None) => self.typing_rule(character, cx),
+            _ => None,
+        };
+        if let Some(commands) = rule {
+            self.apply_all(commands, cx);
+        } else if text.is_empty() {
             self.delete_selection(cx);
         } else {
             self.apply(EditorCommand::InsertText(text.to_string()), cx);

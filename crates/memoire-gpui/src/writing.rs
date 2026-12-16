@@ -2,18 +2,18 @@
 //! desk, its toolbar, the writing, and the command bar floating over it.
 
 use gpui::{
-    Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, ParentElement, Render,
-    Styled, Window, div, prelude::*, px,
+    AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, ParentElement,
+    Render, SharedString, Styled, Window, div, prelude::*, px,
 };
 
 use std::path::Path;
 
-use crate::editor::EditorView;
+use crate::editor::{EditorView, SaveStatus};
 use crate::icons::IconName;
 use crate::library;
 use crate::store::Store;
 use crate::theme;
-use crate::ui::{Chrome, capsule, tb_btn};
+use crate::ui::{Chrome, Tooltip, capsule, tb_btn};
 
 /// Paper's byline, as md-editor builds it: the folder, then when the writing
 /// was last modified (`Dec 15, 12:48 PM`).
@@ -55,15 +55,28 @@ pub struct WritingScreen {
     editor: Entity<EditorView>,
     /// The history panel is open beside the paper.
     history_open: bool,
+    /// Redraws now and then, so "Saved 2 min ago" stays true.
+    _tick: gpui::Task<()>,
 }
 
 impl WritingScreen {
     pub fn new(editor: Entity<EditorView>, cx: &mut Context<Self>) -> Self {
         // The title and the word count follow the writing.
         cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+        let tick = cx.spawn(async move |screen, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(30))
+                    .await;
+                if screen.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        });
         Self {
             editor,
             history_open: false,
+            _tick: tick,
         }
     }
 
@@ -92,11 +105,53 @@ impl Render for WritingScreen {
         let outline_open = store.get("outlineOpen") == Some("true");
         let docked = library::docked_beside_writing(store, window);
         let library_open = store.get("libraryOpen") == Some("true") && !self.history_open;
-        let (name, words, save_error) = {
+        let (name, words, status) = {
             let editor = self.editor.read(cx);
-            let error = editor.save_error().map(str::to_string);
-            (editor.name(), editor.word_count(), error)
+            (editor.name(), editor.word_count(), editor.save_status())
         };
+        // `saveLabel`: quiet unless a save failed, which is the one state that
+        // needs the writer; clicking it tries again.
+        let failed = matches!(status, SaveStatus::Failed(_));
+        let save_label = match &status {
+            SaveStatus::Untouched => None,
+            SaveStatus::Editing => Some("Editing…".to_string()),
+            SaveStatus::Saved(at) => Some(format!("Saved {}", crate::home::when(*at))),
+            SaveStatus::Failed(_) => Some("Couldn’t save · Try again".to_string()),
+        };
+        let save_tip: Option<SharedString> = match &status {
+            SaveStatus::Failed(error) => Some(format!("Not saved: {error}").into()),
+            _ => None,
+        };
+        let editor = self.editor.clone();
+        let save_label = save_label.map(|label| {
+            div()
+                .id("save-status")
+                .flex_none()
+                // Wide enough for "Saved 40 min ago", so the title doesn't
+                // shift as the label changes.
+                .min_w(px(120.))
+                .max_w(px(28. * 7.))
+                .text_right()
+                .truncate()
+                .text_size(px(12.))
+                .text_color(if failed {
+                    c.destructive
+                } else {
+                    c.muted_foreground
+                })
+                .when(failed, |label| {
+                    label
+                        .cursor_pointer()
+                        .hover(|l| l.underline())
+                        .on_click(move |_, _, cx| {
+                            editor.update(cx, |editor, cx| editor.save_if_dirty(cx));
+                        })
+                })
+                .when_some(save_tip, |label, tip| {
+                    label.tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone())).into())
+                })
+                .child(label)
+        });
 
         // The paper's own toolbar: the library on the left, the writing's
         // title in the middle, its panels and export on the right. Without
@@ -148,6 +203,7 @@ impl Render for WritingScreen {
                             }),
                     ),
             )
+            .children(save_label)
             .child(
                 capsule(&theme)
                     .child(
@@ -203,19 +259,10 @@ impl Render for WritingScreen {
                     .px(px(4.))
                     .rounded_full()
                     .meta(&theme)
-                    // A failed save outranks the count: closing waits on it.
-                    .child(match save_error {
-                        Some(error) => div()
-                            .px(px(8.))
-                            .max_w(px(420.))
-                            .truncate()
-                            .text_color(c.destructive)
-                            .child(format!("Not saved: {error}")),
-                        None => div().px(px(8.)).child(format!(
-                            "{words} {}",
-                            if words == 1 { "word" } else { "words" }
-                        )),
-                    })
+                    .child(div().px(px(8.)).child(format!(
+                        "{words} {}",
+                        if words == 1 { "word" } else { "words" }
+                    )))
                     .child(
                         div()
                             .id("commands")

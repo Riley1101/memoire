@@ -12,6 +12,7 @@ mod popover;
 mod prose;
 mod slash;
 mod text;
+mod typing;
 
 use editor_core::{
     Block, BlockId, BlockKind, Change, Direction, Document, Editor, EditorCommand, EditorError,
@@ -234,6 +235,24 @@ pub struct EditorView {
     save_error: Option<String>,
     /// The window title last set, so a frame only sets a changed one.
     window_title: String,
+    /// The pending autosave, and the revision it was scheduled for.
+    autosave: Option<gpui::Task<()>>,
+    autosave_for: u64,
+    /// When this writing was last saved here.
+    last_saved: Option<std::time::SystemTime>,
+}
+
+/// Saved this long after the last change.
+const AUTOSAVE_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What the toolbar says about saving.
+pub enum SaveStatus {
+    /// Opened, nothing changed yet: nothing to say.
+    Untouched,
+    /// Changes not yet saved; the autosave is a beat behind.
+    Editing,
+    Saved(std::time::SystemTime),
+    Failed(String),
 }
 
 /// A heading, for the scene panel's contents.
@@ -332,6 +351,9 @@ impl EditorView {
             front,
             save_error: None,
             window_title: String::new(),
+            autosave: None,
+            autosave_for: saved_revision,
+            last_saved: None,
         }
     }
 
@@ -355,14 +377,48 @@ impl EditorView {
     /// Applies one command. Refusals the engine reports (nothing to do, an
     /// edit it doesn't support here) leave the document as it was.
     fn apply(&mut self, command: EditorCommand, cx: &mut Context<Self>) {
-        match self.editor.apply_at(command, Some(now_millis())) {
+        let result = self.editor.apply_at(command, Some(now_millis()));
+        self.after_edit(result, cx);
+    }
+
+    /// What follows every command: the list learns what changed, the caret
+    /// is brought into view, and a changed writing is saved once typing pauses.
+    fn after_edit(&mut self, result: editor_core::Result<Change>, cx: &mut Context<Self>) {
+        match result {
             Ok(change) => self.sync_list(&change),
             Err(EditorError::NothingToDo) => {}
             Err(error) => eprintln!("memoire-gpui: {error}"),
         }
         self.reveal_caret = true;
         self.reveal_frames = 0;
+        if self.editor.revision() != self.autosave_for {
+            self.schedule_autosave(cx);
+        }
         cx.notify();
+    }
+
+    /// Saves `AUTOSAVE_DELAY` after the last change; each change restarts
+    /// the wait, so a save never lands mid-sentence.
+    fn schedule_autosave(&mut self, cx: &mut Context<Self>) {
+        self.autosave_for = self.editor.revision();
+        if !self.is_dirty() {
+            self.autosave = None;
+            return;
+        }
+        self.autosave = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(AUTOSAVE_DELAY).await;
+            let _ = view.update(cx, |view, cx| view.save_if_dirty(cx));
+        }));
+    }
+
+    /// How the last save went, for the toolbar.
+    pub fn save_status(&self) -> SaveStatus {
+        match (&self.save_error, self.is_dirty(), self.last_saved) {
+            (Some(error), _, _) => SaveStatus::Failed(error.clone()),
+            (None, true, _) => SaveStatus::Editing,
+            (None, false, Some(at)) => SaveStatus::Saved(at),
+            (None, false, None) => SaveStatus::Untouched,
+        }
     }
 
     /// Tells the list what an edit did to the top-level blocks: the run that
@@ -824,6 +880,9 @@ impl EditorView {
     // ----- actions --------------------------------------------------------
 
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(commands) = self.with_typing_context(cx, typing::backspace_through_pair) {
+            return self.apply_all(commands, cx);
+        }
         let selection = self.editor.selection();
         if selection.is_collapsed() && selection.head.offset > 0 {
             // A whole grapheme, not the last code point of it.
@@ -969,6 +1028,54 @@ impl EditorView {
         }
     }
 
+    // ----- typing rules ---------------------------------------------------
+
+    /// What typing `character` means beyond inserting it: a Markdown
+    /// shortcut, smart punctuation, a bracket pair. `None` to just insert it.
+    fn typing_rule(&self, character: char, cx: &App) -> Option<Vec<EditorCommand>> {
+        self.with_typing_context(cx, |context| typing::for_character(character, context))
+    }
+
+    /// Runs a typing rule on what's around the caret. Never in code, where
+    /// every character means itself, nor across blocks.
+    fn with_typing_context(
+        &self,
+        cx: &App,
+        rule: impl FnOnce(&typing::Context) -> Option<Vec<EditorCommand>>,
+    ) -> Option<Vec<EditorCommand>> {
+        let selection = self.editor.selection();
+        if selection.anchor.block != selection.head.block
+            || self.block(selection.head.block)?.kind.code().is_some()
+            || self.editor.active_marks().contains(MarkSet::CODE)
+        {
+            return None;
+        }
+        // Tauri's writing preferences, both on unless turned off.
+        let prefs = cx
+            .try_global::<crate::store::Store>()
+            .and_then(|store| store.get("writing"))
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+        let pref = |key: &str| {
+            prefs
+                .as_ref()
+                .and_then(|p| p.get(key)?.as_bool())
+                .unwrap_or(true)
+        };
+        let text = self.engine_text(selection.head.block);
+        let (start, end) = (
+            selection.anchor.offset.min(selection.head.offset),
+            selection.anchor.offset.max(selection.head.offset),
+        );
+        rule(&typing::Context {
+            block: selection.head.block,
+            start,
+            end,
+            text: &text,
+            smart_punctuation: pref("smartPunctuation"),
+            auto_pair: pref("autoPair"),
+        })
+    }
+
     // ----- popovers -------------------------------------------------------
 
     /// The popover the editor shows now, if any. The slash menu answers a
@@ -1066,14 +1173,8 @@ impl EditorView {
 
     /// Several commands as one edit: one undo takes them all back.
     fn apply_all(&mut self, commands: Vec<EditorCommand>, cx: &mut Context<Self>) {
-        match self.editor.apply_all(commands, Some(now_millis())) {
-            Ok(change) => self.sync_list(&change),
-            Err(EditorError::NothingToDo) => {}
-            Err(error) => eprintln!("memoire-gpui: {error}"),
-        }
-        self.reveal_caret = true;
-        self.reveal_frames = 0;
-        cx.notify();
+        let result = self.editor.apply_all(commands, Some(now_millis()));
+        self.after_edit(result, cx);
     }
 
     // ----- links ----------------------------------------------------------
@@ -1275,11 +1376,6 @@ impl EditorView {
         !self.is_dirty() || self.save_now(cx)
     }
 
-    /// Why the last save failed, while it's unresolved.
-    pub fn save_error(&self) -> Option<&str> {
-        self.save_error.as_deref()
-    }
-
     /// Writes the writing and records the version. Whether it worked; if
     /// not, the error stays on show until a save does.
     fn save_now(&mut self, cx: &mut Context<Self>) -> bool {
@@ -1301,6 +1397,8 @@ impl EditorView {
             Ok(()) => {
                 self.saved_revision = self.editor.revision();
                 self.save_error = None;
+                self.autosave = None;
+                self.last_saved = Some(std::time::SystemTime::now());
                 self.front.saved();
                 if let Some(name) = &self.library_name {
                     cx.update_global::<crate::versions::Versions, _>(|versions, _| {
