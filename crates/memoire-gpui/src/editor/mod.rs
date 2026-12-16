@@ -6,7 +6,9 @@
 //! uncommitted text. Every edit is an engine command, applied directly.
 
 mod input;
+mod popover;
 mod prose;
+mod slash;
 mod text;
 
 use editor_core::{
@@ -17,8 +19,8 @@ use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, Entity,
     FocusHandle, Focusable, FontStyle, FontWeight, Hsla, KeyBinding, ListAlignment, ListOffset,
     ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
-    StrikethroughStyle, StyledText, TextLayout, TextRun, TextStyle, UnderlineStyle, Window,
-    actions, canvas, div, fill, font, list, point, prelude::*, px, size,
+    ScrollHandle, StrikethroughStyle, StyledText, TextLayout, TextRun, TextStyle, UnderlineStyle,
+    Window, actions, canvas, div, fill, font, list, point, prelude::*, px, size,
 };
 use prose::Prose;
 use std::cell::{Cell, RefCell};
@@ -48,7 +50,7 @@ fn ornament(theme: &Theme) -> gpui::Div {
 }
 
 /// The empty document's placeholder (Milkdown's, `plugins/placeholder.js`).
-const PLACEHOLDER: &str = "Start writing…  type : for commands";
+const PLACEHOLDER: &str = "Start writing…  type / for commands";
 
 /// The end of a writing as plain text: its last block of text, where the
 /// writer most likely stopped.
@@ -108,6 +110,7 @@ actions!(
         Cut,
         Paste,
         Save,
+        Dismiss,
     ]
 );
 
@@ -170,6 +173,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(os("cmd-x", "ctrl-x"), Cut, context),
         KeyBinding::new(os("cmd-v", "ctrl-v"), Paste, context),
         KeyBinding::new(os("cmd-s", "ctrl-s"), Save, context),
+        KeyBinding::new("escape", Dismiss, context),
     ]);
 }
 
@@ -209,6 +213,30 @@ pub struct EditorView {
     /// The first and last item the list laid out last frame, overdraw included.
     drawn: Rc<Cell<Option<(usize, usize)>>>,
     saved_revision: u64,
+    /// The slash menu's highlighted row, and what it's for.
+    menu: Menu,
+    /// What the open popover hangs from, in window coordinates: the caret, or
+    /// the selection in the caret's block. Measured as that block paints.
+    anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+/// The slash menu between keystrokes. The row resets when the query changes,
+/// and Escape keeps the menu shut until it does.
+#[derive(Default)]
+struct Menu {
+    selected: usize,
+    scroll: ScrollHandle,
+    shown_for: Option<MenuKey>,
+    dismissed: Option<MenuKey>,
+}
+
+/// One trigger: its block, where its `/` is, and the query after it.
+type MenuKey = (BlockId, usize, String);
+
+/// What floats over the writing this frame.
+enum Popover {
+    Slash(slash::Trigger, Vec<&'static slash::Item>),
+    Selection,
 }
 
 impl EditorView {
@@ -242,6 +270,8 @@ impl EditorView {
             wide: true,
             drawn: Rc::default(),
             saved_revision,
+            menu: Menu::default(),
+            anchor: Rc::default(),
         }
     }
 
@@ -690,7 +720,9 @@ impl EditorView {
     }
 
     fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
-        self.apply(EditorCommand::SplitBlock, cx);
+        if !self.pick(cx) {
+            self.apply(EditorCommand::SplitBlock, cx);
+        }
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
@@ -718,10 +750,14 @@ impl EditorView {
         self.horizontal(true, true, true, cx);
     }
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
-        self.vertical(false, false, cx);
+        if !self.step_menu(false, cx) {
+            self.vertical(false, false, cx);
+        }
     }
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
-        self.vertical(true, false, cx);
+        if !self.step_menu(true, cx) {
+            self.vertical(true, false, cx);
+        }
     }
     fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
         self.vertical(false, true, cx);
@@ -769,7 +805,113 @@ impl EditorView {
         self.apply(EditorCommand::ToggleMark(MarkSet::ITALIC), cx);
     }
     fn indent(&mut self, _: &Indent, _: &mut Window, cx: &mut Context<Self>) {
-        self.apply(EditorCommand::IndentListItem, cx);
+        if !self.pick(cx) {
+            self.apply(EditorCommand::IndentListItem, cx);
+        }
+    }
+
+    /// Escape: shuts the slash menu, or else lets go of the selection.
+    fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Popover::Slash(trigger, _)) = self.popover() {
+            self.menu.dismissed = Some(self.menu_key(&trigger));
+            cx.notify();
+        } else if !self.editor.selection().is_collapsed() {
+            let head = self.editor.selection().head;
+            self.collapse_to(head, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
+    // ----- popovers -------------------------------------------------------
+
+    /// The popover the editor shows now, if any. The slash menu answers a
+    /// `/` the caret sits after in a paragraph or heading; the formatting
+    /// pill, a selection the writer has finished making.
+    fn popover(&self) -> Option<Popover> {
+        let selection = self.editor.selection();
+        if !selection.is_collapsed() {
+            return (!self.selecting).then_some(Popover::Selection);
+        }
+        if self.composition.is_some() {
+            return None;
+        }
+        let head = selection.head;
+        let block = self.block(head.block)?;
+        if !matches!(
+            block.kind,
+            BlockKind::Paragraph { .. } | BlockKind::Heading { .. }
+        ) {
+            return None;
+        }
+        let trigger = slash::trigger(&self.engine_text(head.block), head.offset)?;
+        if self.menu.dismissed.as_ref() == Some(&self.menu_key(&trigger)) {
+            return None;
+        }
+        let items = slash::filter(&trigger.query);
+        (!items.is_empty()).then_some(Popover::Slash(trigger, items))
+    }
+
+    fn menu_key(&self, trigger: &slash::Trigger) -> MenuKey {
+        let block = self.editor.selection().head.block;
+        (block, trigger.start, trigger.query.clone())
+    }
+
+    /// ↑ and ↓ while the slash menu is open move its highlight, wrapping.
+    fn step_menu(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
+        let Some(Popover::Slash(_, items)) = self.popover() else {
+            return false;
+        };
+        let n = items.len();
+        self.menu.selected = if down {
+            (self.menu.selected + 1) % n
+        } else {
+            (self.menu.selected + n - 1) % n
+        };
+        self.menu.scroll.scroll_to_item(self.menu.selected);
+        cx.notify();
+        true
+    }
+
+    /// Enter and Tab while the slash menu is open run the highlighted item.
+    fn pick(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(Popover::Slash(_, items)) = self.popover() else {
+            return false;
+        };
+        let ix = self.menu.selected.min(items.len() - 1);
+        self.run_item(ix, cx);
+        true
+    }
+
+    /// Runs the menu's `ix`th item: the `/query` goes, then the command, as
+    /// one edit, so one undo takes back both the typing and what it became.
+    fn run_item(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(Popover::Slash(trigger, items)) = self.popover() else {
+            return;
+        };
+        let Some(item) = items.get(ix) else { return };
+        let head = self.editor.selection().head;
+        let commands = vec![
+            EditorCommand::SetSelection(SelectionRange::new(
+                Position::new(head.block, trigger.start),
+                head,
+            )),
+            EditorCommand::Delete(Direction::Forward),
+            (item.command)(),
+        ];
+        match self.editor.apply_all(commands, Some(now_millis())) {
+            Ok(change) => self.sync_list(&change),
+            Err(EditorError::NothingToDo) => {}
+            Err(error) => eprintln!("memoire-gpui: {error}"),
+        }
+        self.reveal_caret = true;
+        self.reveal_frames = 0;
+        cx.notify();
+    }
+
+    /// The pill's buttons: a mark over the selection.
+    fn toggle_mark(&mut self, mark: MarkSet, cx: &mut Context<Self>) {
+        self.apply(EditorCommand::ToggleMark(mark), cx);
     }
     fn outdent(&mut self, _: &Outdent, _: &mut Window, cx: &mut Context<Self>) {
         self.apply(EditorCommand::OutdentListItem, cx);
@@ -857,8 +999,12 @@ impl EditorView {
         }
     }
 
-    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.selecting = false;
+    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.selecting {
+            self.selecting = false;
+            // A finished selection brings up the formatting pill.
+            cx.notify();
+        }
     }
 
     /// Sends what the input method was composing to the engine, as if typed.
@@ -1207,6 +1353,7 @@ impl EditorView {
         let list_state = self.list.clone();
         let selection = frame.prose.selection;
         let caret_color = frame.caret;
+        let anchor = (has_caret && frame.popover).then(|| self.anchor.clone());
 
         div()
             .relative()
@@ -1219,10 +1366,11 @@ impl EditorView {
                     move |bounds, _, window, cx| {
                         layouts.borrow_mut().insert(id, layout.clone());
                         let line_height = layout.line_height();
-                        if let Some(range) = selected_bytes {
-                            for rect in range_rects(&layout, range, bounds, line_height) {
-                                window.paint_quad(fill(rect, selection));
-                            }
+                        let rects = selected_bytes.map_or_else(Vec::new, |range| {
+                            range_rects(&layout, range, bounds, line_height)
+                        });
+                        for rect in &rects {
+                            window.paint_quad(fill(*rect, selection));
                         }
                         let Some(byte) = caret_byte else { return };
                         window.handle_input(
@@ -1237,6 +1385,18 @@ impl EditorView {
                         );
                         if focused {
                             window.paint_quad(fill(caret, caret_color));
+                        }
+                        // The popover hangs from what is drawn; when that has
+                        // moved since it was placed, place it again.
+                        if let Some(anchor) = &anchor {
+                            let target = rects
+                                .iter()
+                                .copied()
+                                .reduce(|a, b| a.union(&b))
+                                .unwrap_or(caret);
+                            if anchor.replace(Some(target)) != Some(target) {
+                                entity.update(cx, |_, cx| cx.notify());
+                            }
                         }
                         if reveal {
                             reveal_in(&list_state, caret, window);
@@ -1263,6 +1423,8 @@ struct Frame {
     order: HashMap<BlockId, usize>,
     prose: Prose,
     caret: Hsla,
+    /// A popover is open, so the caret's block measures where it hangs.
+    popover: bool,
 }
 
 impl Frame {
@@ -1326,6 +1488,22 @@ impl Render for EditorView {
         }
         // Layouts are re-registered as this frame paints.
         self.layouts.borrow_mut().clear();
+        let popover = self.popover().filter(|_| self.focus.is_focused(window));
+        match &popover {
+            Some(Popover::Slash(trigger, _)) => {
+                let key = self.menu_key(trigger);
+                if self.menu.shown_for.as_ref() != Some(&key) {
+                    // A new query starts at the top of its own list.
+                    self.menu.selected = 0;
+                    self.menu.shown_for = Some(key);
+                }
+            }
+            Some(Popover::Selection) => self.menu.shown_for = None,
+            None => {
+                self.menu.shown_for = None;
+                self.anchor.set(None);
+            }
+        }
         let document = self.editor.document();
         let selection = self.editor.selection();
         let order: HashMap<BlockId, usize> = text_blocks(document)
@@ -1346,6 +1524,7 @@ impl Render for EditorView {
             order,
             prose: Prose::new(&theme),
             caret: theme.colors().primary.into(),
+            popover: popover.is_some(),
         });
         self.decorate
             .set((theme.flavour != Flavour::Paper, theme.indented));
@@ -1480,6 +1659,7 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(Self::dismiss))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
@@ -1491,6 +1671,7 @@ impl Render for EditorView {
             .text_color(body)
             .font_family(theme::SERIF)
             .child(blocks)
+            .children(self.render_popover(popover, &theme, cx))
     }
 }
 

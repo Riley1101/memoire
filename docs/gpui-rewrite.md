@@ -162,6 +162,18 @@ the library panel and which screen shows, and saves the open writing before
 it is left or the window closes. The sidebar's home and binder rows navigate
 (a binder shows its writings; choosing it again shows all).
 
+**Slash menu and selection pill.** `editor/slash.rs` is `slash-items.js`: the
+items in the engine's commands, the trigger (a `/` at a word start, no space
+since, in a paragraph or heading) and the fuzzy ranking. Link is left out
+until there is a link editor. `editor/popover.rs` draws the menu and, under a
+finished selection, the Bold/Italic pill (lit when the selection carries the
+mark). Both hang from what the caret's block painted (`EditorView::anchor`):
+when that moves, the paint asks for one more frame, and GPUI's `anchored`
+flips them above the line when there's no room below, which Tauri never did.
+While the menu is open it takes ↑ ↓ Enter Tab; Escape shuts it until the
+query changes, or lets go of a selection. An item runs as one edit with the
+`/query` it replaces. The placeholder says `/`, not Tauri's stale `:`.
+
 **Still to come in this phase:** the 79 Lucide icons as SVG assets; a small
 component kit matching the shadcn primitives the UI uses (button, field,
 tooltip, popover, menu, dialog, sheet, toast, resizable panels); the window

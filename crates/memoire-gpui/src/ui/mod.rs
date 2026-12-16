@@ -16,7 +16,7 @@ pub fn mix(color: Hsla, percent: f32) -> Hsla {
     color.opacity(percent / 100.)
 }
 
-fn shadow(
+pub fn shadow(
     x: f32,
     y: f32,
     blur: f32,
