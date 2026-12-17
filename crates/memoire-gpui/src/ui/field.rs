@@ -8,15 +8,16 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
+    AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div,
-    fill, point, prelude::*, px, relative, size,
+    ShapedLine, SharedString, Style, StyledText, TextLayout, TextRun, UTF16Selection, UnderlineStyle, Window, actions, canvas,
+    div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::theme;
+use crate::ui::text_layout;
 
 actions!(
     field,
@@ -41,11 +42,13 @@ actions!(
         Up,
         Down,
         Next,
+        Newline,
+        LineUp,
+        LineDown,
     ]
 );
 
 pub fn bind_keys(cx: &mut App) {
-    let context = Some("TextField");
     let os = |mac: &'static str, other: &'static str| {
         if cfg!(target_os = "macos") {
             mac
@@ -53,31 +56,48 @@ pub fn bind_keys(cx: &mut App) {
             other
         }
     };
+    // Editing keys, the same in one line and several.
+    for context in ["TextField", "TextArea"] {
+        let context = Some(context);
+        cx.bind_keys([
+            KeyBinding::new("backspace", Backspace, context),
+            KeyBinding::new("delete", Delete, context),
+            KeyBinding::new(
+                os("alt-backspace", "ctrl-backspace"),
+                DeleteWordBackward,
+                context,
+            ),
+            KeyBinding::new("left", Left, context),
+            KeyBinding::new("right", Right, context),
+            KeyBinding::new(os("alt-left", "ctrl-left"), WordLeft, context),
+            KeyBinding::new(os("alt-right", "ctrl-right"), WordRight, context),
+            KeyBinding::new("shift-left", SelectLeft, context),
+            KeyBinding::new("shift-right", SelectRight, context),
+            KeyBinding::new(os("cmd-a", "ctrl-a"), SelectAll, context),
+            KeyBinding::new("home", Home, context),
+            KeyBinding::new("end", End, context),
+            KeyBinding::new(os("cmd-v", "ctrl-v"), Paste, context),
+            KeyBinding::new(os("cmd-x", "ctrl-x"), Cut, context),
+            KeyBinding::new(os("cmd-c", "ctrl-c"), Copy, context),
+            KeyBinding::new("escape", Cancel, context),
+            KeyBinding::new("tab", Next, context),
+        ]);
+    }
+    let line = Some("TextField");
     cx.bind_keys([
-        KeyBinding::new("backspace", Backspace, context),
-        KeyBinding::new("delete", Delete, context),
-        KeyBinding::new(
-            os("alt-backspace", "ctrl-backspace"),
-            DeleteWordBackward,
-            context,
-        ),
-        KeyBinding::new("left", Left, context),
-        KeyBinding::new("right", Right, context),
-        KeyBinding::new(os("alt-left", "ctrl-left"), WordLeft, context),
-        KeyBinding::new(os("alt-right", "ctrl-right"), WordRight, context),
-        KeyBinding::new("shift-left", SelectLeft, context),
-        KeyBinding::new("shift-right", SelectRight, context),
-        KeyBinding::new(os("cmd-a", "ctrl-a"), SelectAll, context),
-        KeyBinding::new("home", Home, context),
-        KeyBinding::new("end", End, context),
-        KeyBinding::new(os("cmd-v", "ctrl-v"), Paste, context),
-        KeyBinding::new(os("cmd-x", "ctrl-x"), Cut, context),
-        KeyBinding::new(os("cmd-c", "ctrl-c"), Copy, context),
-        KeyBinding::new("enter", Submit, context),
-        KeyBinding::new("escape", Cancel, context),
-        KeyBinding::new("up", Up, context),
-        KeyBinding::new("down", Down, context),
-        KeyBinding::new("tab", Next, context),
+        KeyBinding::new("enter", Submit, line),
+        KeyBinding::new("up", Up, line),
+        KeyBinding::new("down", Down, line),
+    ]);
+    // Several lines: Enter breaks the line and the arrows move between rows;
+    // ⌘/Ctrl+Enter submits, as a form's text area does.
+    let area = Some("TextArea");
+    cx.bind_keys([
+        KeyBinding::new("enter", Newline, area),
+        KeyBinding::new("shift-enter", Newline, area),
+        KeyBinding::new(os("cmd-enter", "ctrl-enter"), Submit, area),
+        KeyBinding::new("up", LineUp, area),
+        KeyBinding::new("down", LineDown, area),
     ]);
 }
 
@@ -110,6 +130,10 @@ pub struct TextField {
     /// How far a line longer than the field is scrolled to keep the caret in.
     scroll_x: Pixels,
     selecting: bool,
+    /// Several lines, wrapped, at least this many tall: a text area.
+    rows: Option<usize>,
+    /// A text area's text as last laid out, for clicks and the caret.
+    layout: Option<TextLayout>,
 }
 
 impl EventEmitter<FieldEvent> for TextField {}
@@ -127,6 +151,30 @@ impl TextField {
             last_bounds: None,
             scroll_x: px(0.),
             selecting: false,
+            rows: None,
+            layout: None,
+        }
+    }
+
+    /// A text area: several lines, wrapped to the field's width, and at least
+    /// `rows` lines tall.
+    pub fn multiline(
+        placeholder: impl Into<SharedString>,
+        rows: usize,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            rows: Some(rows),
+            ..Self::new(placeholder, cx)
+        }
+    }
+
+    /// Text as this field holds it: one line, or line breaks as `\n`.
+    fn clean(&self, text: &str) -> String {
+        if self.rows.is_some() {
+            text.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            one_line(text)
         }
     }
 
@@ -136,7 +184,7 @@ impl TextField {
 
     /// Replaces the text, selecting all of it, as a form opening on a value does.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.content = one_line(text);
+        self.content = self.clean(text);
         self.selected = 0..self.content.len();
         self.reversed = false;
         self.marked = None;
@@ -280,7 +328,11 @@ impl TextField {
     }
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            let text = one_line(text.trim());
+            let text = if self.rows.is_some() {
+                self.clean(&text)
+            } else {
+                one_line(text.trim())
+            };
             self.replace(self.selected.clone(), &text, cx);
         }
     }
@@ -301,6 +353,14 @@ impl TextField {
     }
 
     fn index_at(&self, position: Point<Pixels>) -> usize {
+        if self.rows.is_some() {
+            return match &self.layout {
+                Some(layout) if !self.content.is_empty() => {
+                    text_layout::closest_index(layout, position).min(self.content.len())
+                }
+                _ => 0,
+            };
+        }
         let (Some(bounds), Some(line)) = (self.last_bounds, self.last_line.as_ref()) else {
             return 0;
         };
@@ -309,6 +369,37 @@ impl TextField {
         }
         line.closest_index_for_x(position.x - bounds.left())
             .min(self.content.len())
+    }
+
+    fn newline(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
+        self.replace(self.selected.clone(), "\n", cx);
+    }
+
+    /// The byte a row above (`rows` < 0) or below the caret holds at the
+    /// caret's x: the text's start or end past the first or last row.
+    fn vertical(&self, rows: f32) -> usize {
+        let Some(layout) = self.layout.as_ref().filter(|_| !self.content.is_empty()) else {
+            return 0;
+        };
+        let Some(origin) = text_layout::caret_origin(layout, self.cursor()) else {
+            return self.cursor();
+        };
+        let line_height = layout.line_height();
+        let y = origin.y + line_height * rows + line_height / 2.;
+        let bounds = layout.bounds();
+        if y < bounds.top() {
+            0
+        } else if y > bounds.bottom() {
+            self.content.len()
+        } else {
+            self.index_at(point(origin.x, y))
+        }
+    }
+    fn line_up(&mut self, _: &LineUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.vertical(-1.), cx);
+    }
+    fn line_down(&mut self, _: &LineDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.vertical(1.), cx);
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -410,7 +501,8 @@ impl EntityInputHandler for TextField {
             .map(|r| self.bytes_of_utf16(&r))
             .or(self.marked.clone())
             .unwrap_or(self.selected.clone());
-        self.replace(range, &one_line(text), cx);
+        let text = self.clean(text);
+        self.replace(range, &text, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -449,8 +541,13 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let line = self.last_line.as_ref()?;
         let range = self.bytes_of_utf16(&range);
+        if self.rows.is_some() {
+            let layout = self.layout.as_ref()?;
+            let start = text_layout::caret_origin(layout, range.start)?;
+            return Some(Bounds::new(start, size(px(1.), layout.line_height())));
+        }
+        let line = self.last_line.as_ref()?;
         Some(Bounds::from_corners(
             point(bounds.left() + line.x_for_index(range.start), bounds.top()),
             point(bounds.left() + line.x_for_index(range.end), bounds.bottom()),
@@ -463,6 +560,10 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
+        if self.rows.is_some() {
+            let byte = self.index_at(at);
+            return Some(self.byte_to_utf16(byte));
+        }
         let local = self.last_bounds?.localize(&at)?;
         let byte = self.last_line.as_ref()?.closest_index_for_x(local.x);
         Some(self.byte_to_utf16(byte))
@@ -476,10 +577,18 @@ impl Focusable for TextField {
 }
 
 impl Render for TextField {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = match self.rows {
+            Some(rows) => self.render_area(rows, window, cx),
+            None => Line { field: cx.entity() }.into_any_element(),
+        };
         div()
             .id("field")
-            .key_context("TextField")
+            .key_context(if self.rows.is_some() {
+                "TextArea"
+            } else {
+                "TextField"
+            })
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .w_full()
@@ -503,11 +612,100 @@ impl Render for TextField {
             .on_action(cx.listener(|_, _: &Up, _, cx| cx.emit(FieldEvent::Up)))
             .on_action(cx.listener(|_, _: &Down, _, cx| cx.emit(FieldEvent::Down)))
             .on_action(cx.listener(|_, _: &Next, _, cx| cx.emit(FieldEvent::Next)))
+            .on_action(cx.listener(Self::newline))
+            .on_action(cx.listener(Self::line_up))
+            .on_action(cx.listener(Self::line_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
-            .child(Line { field: cx.entity() })
+            .child(body)
+    }
+}
+
+impl TextField {
+    /// A text area: the text wrapped by GPUI's own layout, with the
+    /// selection and caret painted under and over it from that layout.
+    fn render_area(&mut self, rows: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let colors = theme::theme(cx).colors();
+        let empty = self.content.is_empty();
+        let style = window.text_style();
+        let text: SharedString = if empty {
+            self.placeholder.clone()
+        } else {
+            self.content.clone().into()
+        };
+        let run = |len: usize, underline: bool| TextRun {
+            len,
+            font: style.font(),
+            color: if empty {
+                colors.muted_foreground.into()
+            } else {
+                style.color
+            },
+            background_color: None,
+            underline: underline.then(|| UnderlineStyle {
+                color: Some(style.color),
+                thickness: px(1.),
+                wavy: false,
+            }),
+            strikethrough: None,
+        };
+        // What an input method is composing shows underlined.
+        let runs = match (&self.marked, empty) {
+            (Some(marked), false) => [
+                run(marked.start, false),
+                run(marked.len(), true),
+                run(text.len() - marked.end, false),
+            ]
+            .into_iter()
+            .filter(|r| r.len > 0)
+            .collect(),
+            _ => vec![run(text.len(), false)],
+        };
+        let styled = StyledText::new(text).with_runs(runs);
+        let layout = styled.layout().clone();
+        self.layout = Some(layout.clone());
+
+        let focus = self.focus.clone();
+        let focused = focus.is_focused(window);
+        let entity = cx.entity();
+        let (selected, cursor) = if empty {
+            (0..0, 0)
+        } else {
+            (self.selected.clone(), self.cursor())
+        };
+        let (selection, caret) = (colors.selection, colors.primary);
+        let overlay = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| {
+                window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
+                if !focused {
+                    return;
+                }
+                let line_height = layout.line_height();
+                if !selected.is_empty() {
+                    for rect in text_layout::range_rects(&layout, selected, bounds, line_height) {
+                        window.paint_quad(fill(rect, selection));
+                    }
+                    return;
+                }
+                let origin = text_layout::caret_origin(&layout, cursor).unwrap_or(bounds.origin);
+                window.paint_quad(fill(
+                    Bounds::new(point(origin.x - px(0.75), origin.y), size(px(1.5), line_height)),
+                    caret,
+                ));
+            },
+        )
+        .absolute()
+        .inset_0();
+        div()
+            .relative()
+            .w_full()
+            .min_h(window.line_height() * rows as f32)
+            .child(overlay)
+            .child(styled)
+            .into_any_element()
     }
 }
 

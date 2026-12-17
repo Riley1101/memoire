@@ -5,10 +5,6 @@
 //! store under `export`; settings for the book in the binder's
 //! `.compile.json`, so they travel with it. Both as the Svelte app keeps
 //! them, so either app picks up where the other left off.
-//!
-//! Front and back matter written in the dialog can't be edited here yet (a
-//! field of several lines isn't ported): pages already written are kept and
-//! exported, and a writing from the binder can be chosen for any page.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -90,8 +86,8 @@ const HEADING_PRESETS: [(&str, &str); 6] = [
     ("{n}", "1"),
 ];
 
-/// Front and back matter pages: kind, before the contents, label, what a
-/// new page starts with.
+/// Front and back matter pages: kind, before the contents, label, and the
+/// placeholder in its text box (a new copyright page starts from it).
 const MATTER: [(&str, bool, &str, &str); 7] = [
     (
         "copyright",
@@ -99,19 +95,23 @@ const MATTER: [(&str, bool, &str, &str); 7] = [
         "Copyright",
         "Copyright © {year} {author}\n\nAll rights reserved.",
     ),
-    ("dedication", true, "Dedication", ""),
-    ("epigraph", true, "Epigraph", ""),
+    ("dedication", true, "Dedication", "For …"),
+    (
+        "epigraph",
+        true,
+        "Epigraph",
+        "“A quotation.”\n\n— Its author",
+    ),
     ("foreword", true, "Foreword", ""),
     ("afterword", false, "Afterword", ""),
-    ("acknowledgments", false, "Acknowledgments", ""),
-    ("about_the_author", false, "About the Author", ""),
+    ("acknowledgments", false, "Acknowledgments", "Thank you to …"),
+    ("about_the_author", false, "About the Author", "{author} lives in …"),
 ];
 
 #[derive(Clone, Default)]
 struct MatterSlot {
     enabled: bool,
-    text: String,
-    /// A writing used for the page instead of `text`, content-relative.
+    /// A writing used for the page instead of its text, content-relative.
     name: String,
 }
 
@@ -163,6 +163,8 @@ pub struct ExportDialog {
     author: Entity<TextField>,
     separator: Entity<TextField>,
     custom_heading: Entity<TextField>,
+    /// Each matter page's own text, in `MATTER` order.
+    matter_text: Vec<Entity<TextField>>,
     /// The chosen preset, or `None` for a custom template.
     heading: Option<usize>,
     writing_titles: bool,
@@ -241,8 +243,17 @@ impl ExportDialog {
         let author = field("Optional", cx);
         let separator = field("Nothing", cx);
         let custom_heading = field("Chapter {n}: {title}", cx);
+        let matter_text: Vec<_> = MATTER
+            .iter()
+            .map(|(kind, _, _, placeholder)| {
+                let rows = if matches!(*kind, "foreword" | "afterword") { 5 } else { 3 };
+                let placeholder = placeholder.to_string();
+                cx.new(|cx| TextField::multiline(placeholder, rows, cx))
+            })
+            .collect();
         let subscriptions = [&title, &author, &separator, &custom_heading]
             .into_iter()
+            .chain(&matter_text)
             .map(|f| cx.subscribe_in(f, window, Self::field_event))
             .collect();
 
@@ -258,6 +269,7 @@ impl ExportDialog {
             author,
             separator,
             custom_heading,
+            matter_text,
             heading: Some(0),
             writing_titles: true,
             chapter_page_breaks: true,
@@ -382,12 +394,13 @@ impl ExportDialog {
         let matter: Map<String, Value> = MATTER
             .iter()
             .zip(&self.matter)
-            .map(|((kind, ..), slot)| {
+            .zip(&self.matter_text)
+            .map(|(((kind, ..), slot), text)| {
                 (
                     kind.to_string(),
                     json!({
                         "enabled": slot.enabled,
-                        "text": slot.text,
+                        "text": text.read(cx).text(),
                         "name": relative(&slot.name).unwrap_or_default(),
                     }),
                 )
@@ -455,11 +468,13 @@ impl ExportDialog {
         if let Some(list) = saved["excluded"].as_array() {
             self.excluded = strings(list).iter().map(|p| absolute(p)).collect();
         }
-        for ((kind, ..), slot) in MATTER.iter().zip(&mut self.matter) {
+        for (i, (kind, ..)) in MATTER.iter().enumerate() {
             let page = &saved["matter"][kind];
+            let text = page["text"].as_str().unwrap_or_default().to_string();
+            self.matter_text[i].update(cx, |f, cx| f.set_text(&text, cx));
+            let slot = &mut self.matter[i];
             if page.is_object() {
                 slot.enabled = page["enabled"] == true;
-                slot.text = page["text"].as_str().unwrap_or_default().to_string();
                 slot.name = page["name"]
                     .as_str()
                     .filter(|n| !n.is_empty())
@@ -605,11 +620,12 @@ impl ExportDialog {
             MATTER
                 .iter()
                 .zip(&self.matter)
-                .filter(|((_, f, ..), slot)| *f == front && slot.enabled)
-                .map(|((kind, ..), slot)| {
+                .zip(&self.matter_text)
+                .filter(|(((_, f, ..), slot), _)| *f == front && slot.enabled)
+                .map(|(((kind, ..), slot), text)| {
                     json!({
                         "kind": kind,
-                        "text": slot.text,
+                        "text": text.read(cx).text(),
                         "name": (!slot.name.is_empty()).then(|| slot.name.clone()),
                     })
                 })
@@ -1322,7 +1338,7 @@ impl ExportDialog {
             .flex_col()
             .gap(px(10.))
             .child(div().meta(theme).child(
-                "Pages before and after the chapters, each on its own. Use a writing from the binder, or text written for the page; {year}, {author} and {title} are filled in.",
+                "Pages before and after the chapters, each on its own. Write them here or use a writing from the binder; {year}, {author} and {title} are filled in.",
             ));
         for front in [true, false] {
             body = body.child(
@@ -1337,13 +1353,12 @@ impl ExportDialog {
                         "After the last chapter"
                     }),
             );
-            for (i, ((_, place, label, starter), slot)) in
+            for (i, ((_, place, label, _), slot)) in
                 MATTER.iter().zip(&self.matter).enumerate()
             {
                 if *place != front {
                     continue;
                 }
-                let starter = *starter;
                 let toggle = div()
                     .id(SharedString::from(format!("matter-{i}")))
                     .flex()
@@ -1352,18 +1367,23 @@ impl ExportDialog {
                     .cursor_pointer()
                     .child(checkbox(slot.enabled, theme))
                     .child(label.to_string())
-                    .on_click(cx.listener(move |d, _, _, cx| {
+                    .on_click(cx.listener(move |d, _, window, cx| {
                         let slot = &mut d.matter[i];
                         slot.enabled = !slot.enabled;
-                        // A new copyright page starts from the usual wording.
-                        if slot.enabled && slot.text.is_empty() && slot.name.is_empty() {
-                            slot.text = starter.to_string();
+                        let (enabled, from_writing) = (slot.enabled, !slot.name.is_empty());
+                        let field = d.matter_text[i].clone();
+                        if enabled && !from_writing {
+                            // A new copyright page starts from the usual wording.
+                            if i == 0 && field.read(cx).text().is_empty() {
+                                field.update(cx, |f, cx| f.set_text(MATTER[0].3, cx));
+                            }
+                            field.focus_handle(cx).focus(window, cx);
                         }
                         cx.notify();
                     }));
                 let source = slot.enabled.then(|| {
                     let mut options: Vec<MenuOption> = vec![(
-                        "Text for this page".into(),
+                        "Write here".into(),
                         slot.name.is_empty(),
                         Box::new(move |d: &mut Self, _: &mut Context<Self>| {
                             d.matter[i].name.clear()
@@ -1382,22 +1402,17 @@ impl ExportDialog {
                     let current = files
                         .iter()
                         .find(|(p, _)| *p == slot.name)
-                        .map_or("Text for this page".to_string(), |(_, l)| l.clone());
+                        .map_or("Write here".to_string(), |(_, l)| l.clone());
                     self.select(Menu::Matter(i), current, options, theme, cx)
                 });
                 let text = (slot.enabled && slot.name.is_empty()).then(|| {
-                    let shown = if slot.text.trim().is_empty() {
-                        "No text yet. Writing it here comes in a later version; choose a writing for now.".to_string()
-                    } else {
-                        slot.text.clone()
-                    };
                     div()
                         .p(px(8.))
                         .rounded(px(6.))
                         .bg(c.fill)
-                        .text_size(px(12.))
-                        .text_color(c.muted_foreground)
-                        .child(shown)
+                        .text_size(px(13.))
+                        .line_height(px(13. * 1.45))
+                        .child(self.matter_text[i].clone())
                 });
                 body = body.child(
                     div()

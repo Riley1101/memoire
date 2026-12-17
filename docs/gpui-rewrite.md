@@ -174,7 +174,11 @@ query changes, or lets go of a selection. An item runs as one edit with the
 `/query` it replaces. The placeholder says `/`, not Tauri's stale `:`.
 
 **Text field and links.** `ui/field.rs` is the one-line field GPUI lacks,
-on the platform input method like the editor. The link editor
+on the platform input method like the editor. `TextField::multiline` is the
+same field as a text area: wrapped by GPUI's own text layout, Enter breaks
+the line, ↑ ↓ move between rows, ⌘/Ctrl+Enter submits. Clicks and the caret
+go through `ui/text_layout.rs`, shared with the editor, which keeps them on
+the row a soft wrap draws them on. The link editor
 (`editor/links.rs`, `editor-link-popover.svelte`): ⌘K on a selection or a
 link opens the form (with nothing to edit, ⌘K goes on to the command menu);
 `/link` and the pill's Link button open it too, `/link` asking for the text as
@@ -373,9 +377,8 @@ into Downloads (home if there is none). Everything in the web dialog works:
 the five formats, title and author, chapter heading templates, writing
 titles, page breaks, contents page, separator, page size, manuscript format,
 running head, leaving out writings, folders and statuses, and front and back
-matter from a writing. The writer's settings go in the store under `export`
-and the book's in the binder's `.compile.json`, both as the web app keeps
-them. One gap: text typed for a matter page can't be edited here (no
-multi-line field yet); pages already written are kept, shown and exported.
+matter, written in the dialog or taken from a writing. The writer's settings
+go in the store under `export` and the book's in the binder's
+`.compile.json`, both as the web app keeps them.
 There's no toast system yet, so the dialog itself reports the file written,
 with "Show in folder".

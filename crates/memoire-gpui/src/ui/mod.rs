@@ -3,6 +3,7 @@
 //! side panel sits in, the `.lifted` paper, `.glass` capsules of `.tb-btn`s.
 
 pub mod field;
+pub mod text_layout;
 
 use gpui::{
     AnyElement, App, AppContext, BoxShadow, ClickEvent, Div, ElementId, Hsla, InteractiveElement,
