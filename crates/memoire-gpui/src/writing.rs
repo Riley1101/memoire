@@ -57,6 +57,9 @@ pub struct WritingScreen {
     history_open: bool,
     /// Redraws now and then, so "Saved 2 min ago" stays true.
     _tick: gpui::Task<()>,
+    /// Focus mode: the toolbar and the command bar fade out until the
+    /// pointer reaches them.
+    focus_mode: bool,
 }
 
 impl WritingScreen {
@@ -77,7 +80,15 @@ impl WritingScreen {
             editor,
             history_open: false,
             _tick: tick,
+            focus_mode: false,
         }
+    }
+
+    pub fn set_focus_mode(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.focus_mode = on;
+        self.editor
+            .update(cx, |editor, cx| editor.set_focus_mode(on, cx));
+        cx.notify();
     }
 
     pub fn set_history_open(&mut self, open: bool, cx: &mut Context<Self>) {
@@ -156,7 +167,11 @@ impl Render for WritingScreen {
         // The paper's own toolbar: the library on the left, the writing's
         // title in the middle, its panels and export on the right. Without
         // the library docked it starts at 20px rather than the toolbar's own.
+        // A failed save keeps the chrome up even in focus mode: it needs the writer.
+        let fade = self.focus_mode && !failed;
         let toolbar = div()
+            .id("toolbar")
+            .when(fade, |bar| bar.opacity(0.).hover(|bar| bar.opacity(1.)))
             .flex()
             .flex_none()
             .items_center()
@@ -251,6 +266,8 @@ impl Render for WritingScreen {
             .px(px(16.))
             .child(
                 div()
+                    .id("command-pill")
+                    .when(fade, |pill| pill.opacity(0.).hover(|pill| pill.opacity(1.)))
                     .glass(&theme)
                     .flex()
                     .items_center()

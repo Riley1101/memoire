@@ -309,3 +309,26 @@ as in Tauri.
   writing; a click outside it or Esc closes it.
 - The status menu closes on a click outside it or Esc; the custom status
   keeps what was typed when focus leaves it.
+
+## Writing experience (Dec 2026)
+
+- Autosave: two seconds after the last edit. The toolbar shows "Editing…",
+  "Saved just now" (refreshed every 30s), or "Couldn’t save · Try again" in
+  red, which retries on click.
+- Typing rules (`editor/typing.rs`, a port of `input-rules.js`): Markdown
+  shortcuts at a paragraph's start (`#`–`######`, `-`/`*`/`+`, `1.`/`1)`,
+  `>`, ```` ``` ````), smart punctuation (em dash, ellipsis, curly quotes)
+  and paired brackets that wrap a selection. Backspace removes an empty pair.
+  None of it applies in code. The `writing.smartPunctuation` and
+  `writing.autoPair` prefs turn it off.
+- Return in a list item starts a new item, which is unticked in a task list.
+  On an empty item it leaves the list (editor-core `split_list_item`).
+- Focus mode (Ctrl/⌘+. or the command menu): the panels go away, the
+  toolbar and word count fade until hovered, every block but the caret's
+  dims, and the caret line stays mid-screen. Esc or going home ends it. With
+  `writing.focusFullscreen` it also goes full screen, and leaves full screen
+  only if it was the one that entered it.
+- A caret on a soft wrap is drawn at the start of the lower row, where typing
+  puts the text. GPUI puts it at the end of the upper row, which also made
+  Down stick there. A click, End, or Up/Down aimed at a row's right edge
+  lands before the wrap.

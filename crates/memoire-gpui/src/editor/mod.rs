@@ -23,8 +23,8 @@ use gpui::{
     ElementInputHandler, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Hsla,
     KeyBinding, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, Render, ScrollHandle, StrikethroughStyle, StyledText,
-    Subscription, TextLayout, TextRun, TextStyle, UnderlineStyle, Window, actions, canvas, div,
-    fill, font, list, point, prelude::*, px, size,
+    Subscription, TextLayout, TextRun, TextStyle, UnderlineStyle, Window, WrapBoundary,
+    WrappedLineLayout, actions, canvas, div, fill, font, list, point, prelude::*, px, size,
 };
 use prose::Prose;
 use std::cell::{Cell, RefCell};
@@ -240,6 +240,9 @@ pub struct EditorView {
     autosave_for: u64,
     /// When this writing was last saved here.
     last_saved: Option<std::time::SystemTime>,
+    /// Focus mode: every block but the caret's dimmed, the caret's line kept
+    /// in the middle of the page.
+    focus_mode: bool,
 }
 
 /// Saved this long after the last change.
@@ -354,6 +357,7 @@ impl EditorView {
             autosave: None,
             autosave_for: saved_revision,
             last_saved: None,
+            focus_mode: false,
         }
     }
 
@@ -411,6 +415,19 @@ impl EditorView {
         }));
     }
 
+    /// Focus mode on or off. The room above the first line changes (so it
+    /// too can sit mid-page), and the caret comes to the middle at once.
+    pub fn set_focus_mode(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.focus_mode == on {
+            return;
+        }
+        self.focus_mode = on;
+        self.list.remeasure_items(0..HEADER);
+        self.reveal_caret = true;
+        self.reveal_frames = 0;
+        cx.notify();
+    }
+
     /// How the last save went, for the toolbar.
     pub fn save_status(&self) -> SaveStatus {
         match (&self.save_error, self.is_dirty(), self.last_saved) {
@@ -454,6 +471,16 @@ impl EditorView {
             }
         }
         self.items = new;
+    }
+
+    /// The top-level block holding `id`.
+    fn top_level_of(&self, id: BlockId) -> Option<BlockId> {
+        self.editor
+            .document()
+            .blocks()
+            .iter()
+            .find(|b| b.id == id || b.find(id).is_some())
+            .map(|b| b.id)
     }
 
     /// The list item of the top-level block holding `id`.
@@ -720,9 +747,7 @@ impl EditorView {
         let layout = layouts.get(&at.block)?;
         let display = self.display_of(at.block)?;
         let byte = text::char_to_byte(&display.text, display.display_offset(at.offset));
-        let origin = layout
-            .position_for_index(byte)
-            .unwrap_or(layout.bounds().origin);
+        let origin = caret_origin(layout, byte).unwrap_or(layout.bounds().origin);
         Some((origin, layout.line_height()))
     }
 
@@ -1454,6 +1479,11 @@ impl EditorView {
             self.collapse_to(at, cx);
         }
         self.selecting = true;
+        // The writer put the caret where they're looking: in focus mode the
+        // page stays put rather than jump the clicked line to the middle.
+        if self.focus_mode {
+            self.reveal_caret = false;
+        }
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1464,6 +1494,9 @@ impl EditorView {
             let anchor = self.editor.selection().anchor;
             if at != self.editor.selection().head {
                 self.select(anchor, at, cx);
+                if self.focus_mode {
+                    self.reveal_caret = false;
+                }
             }
         }
     }
@@ -1489,7 +1522,7 @@ impl EditorView {
 
     /// `.writing-area`: the title above the body (an input in the web app;
     /// renaming comes with the library).
-    fn render_header(&self, theme: &Theme) -> AnyElement {
+    fn render_header(&self, theme: &Theme, viewport: Pixels) -> AnyElement {
         let colors = theme.colors();
         let layout = theme.layout();
         let paper = theme.flavour == Flavour::Paper;
@@ -1527,8 +1560,13 @@ impl EditorView {
             .flex_col()
             // The surface's own top padding.
             .pt(px(layout.writer_padding_y))
-            // `.writing-area__body`'s margin, then the editor's own top padding.
-            .pb(px(layout.writer_gap_title + layout.writer_editor_pt))
+            // `.writing-area__body`'s margin, then the editor's own top
+            // padding: in focus mode `40vh`, so the first line can sit mid-page.
+            .pb(if self.focus_mode {
+                px(layout.writer_gap_title) + viewport * 0.4
+            } else {
+                px(layout.writer_gap_title + layout.writer_editor_pt)
+            })
             .child(title);
         if paper {
             header = header
@@ -1819,6 +1857,7 @@ impl EditorView {
         let focus = self.focus.clone();
         let focused = frame.focused;
         let reveal = frame.reveal_caret && has_caret;
+        let typewriter = frame.lit.is_some();
         let list_state = self.list.clone();
         let selection = frame.prose.selection;
         let caret_color = frame.caret;
@@ -1847,7 +1886,7 @@ impl EditorView {
                             ElementInputHandler::new(bounds, entity.clone()),
                             cx,
                         );
-                        let origin = layout.position_for_index(byte).unwrap_or(bounds.origin);
+                        let origin = caret_origin(&layout, byte).unwrap_or(bounds.origin);
                         let caret = Bounds::new(
                             point(origin.x - px(0.75), origin.y),
                             size(px(1.5), line_height),
@@ -1868,7 +1907,11 @@ impl EditorView {
                             }
                         }
                         if reveal {
-                            reveal_in(&list_state, caret, window);
+                            if typewriter {
+                                centre_in(&list_state, caret, window);
+                            } else {
+                                reveal_in(&list_state, caret, window);
+                            }
                             entity.update(cx, |view, _| view.reveal_caret = false);
                         }
                     },
@@ -1894,6 +1937,8 @@ struct Frame {
     caret: Hsla,
     /// A popover is open, so the caret's block measures where it hangs.
     popover: bool,
+    /// Focus mode: the top-level block holding the caret, the one not dimmed.
+    lit: Option<BlockId>,
 }
 
 impl Frame {
@@ -2004,6 +2049,10 @@ impl Render for EditorView {
             prose: Prose::new(&theme),
             caret: theme.colors().primary.into(),
             popover: popover.is_some(),
+            lit: self
+                .focus_mode
+                .then(|| self.top_level_of(selection.head.block))
+                .flatten(),
         });
         self.decorate
             .set((theme.flavour != Flavour::Paper, theme.indented));
@@ -2044,7 +2093,7 @@ impl Render for EditorView {
             let blocks = view.editor.document().blocks();
             let footer_ix = HEADER + blocks.len();
             let content = if ix < HEADER {
-                view.render_header(&theme)
+                view.render_header(&theme, viewport)
             } else if ix >= footer_ix {
                 view.render_footer(&theme, viewport)
             } else {
@@ -2062,9 +2111,12 @@ impl Render for EditorView {
                 } else {
                     view.render_block(block, &frame, Around::body(prose))
                 };
+                // Focus mode dims all but the block being written in.
+                let dimmed = frame.lit.is_some_and(|lit| lit != block.id);
                 div()
                     .pt(px(top))
                     .pb(px(bottom))
+                    .when(dimmed, |item| item.opacity(0.3))
                     .child(body)
                     .into_any_element()
             };
@@ -2440,15 +2492,65 @@ fn closest_index(layout: &TextLayout, at: Point<Pixels>) -> usize {
                 at.x - origin.x,
                 (at.y - origin.y).clamp(px(0.), height - px(1.)),
             );
-            return start
-                + match line.closest_index_for_position(local, line_height) {
-                    Ok(i) | Err(i) => i,
-                };
+            let (Ok(index) | Err(index)) = line.closest_index_for_position(local, line_height);
+            // The right edge of a wrapped row gives the index the next row
+            // starts at, which is drawn down there: keep to this row.
+            let row = (local.y / line_height) as usize;
+            let index = match line.wrap_boundaries().get(row) {
+                Some(wrap) if index == wrap_index(line, wrap) => {
+                    glyph_before(line, wrap).unwrap_or(index)
+                }
+                _ => index,
+            };
+            return start + index;
         }
         origin.y += height;
         start += line.len() + 1;
     }
     0
+}
+
+/// The byte a soft wrap's lower row starts at.
+fn wrap_index(line: &WrappedLineLayout, wrap: &WrapBoundary) -> usize {
+    line.runs()[wrap.run_ix].glyphs[wrap.glyph_ix].index
+}
+
+/// The byte of the last glyph on the row a soft wrap ends.
+fn glyph_before(line: &WrappedLineLayout, wrap: &WrapBoundary) -> Option<usize> {
+    let runs = line.runs();
+    if wrap.glyph_ix > 0 {
+        return Some(runs[wrap.run_ix].glyphs[wrap.glyph_ix - 1].index);
+    }
+    runs[..wrap.run_ix]
+        .iter()
+        .rev()
+        .find_map(|run| run.glyphs.last().map(|glyph| glyph.index))
+}
+
+/// Where the caret before `byte` is drawn. GPUI places a byte that starts a
+/// soft-wrapped row at the end of the row above; typing there lands on the
+/// lower row, so the caret goes at its start.
+fn caret_origin(layout: &TextLayout, byte: usize) -> Option<Point<Pixels>> {
+    let bounds = layout.bounds();
+    let line_height = layout.line_height();
+    let mut y = bounds.top();
+    let mut start = 0;
+    for line in layout.line_layouts() {
+        let end = start + line.len();
+        if byte <= end {
+            let row = line
+                .wrap_boundaries()
+                .iter()
+                .position(|wrap| wrap_index(&line, wrap) == byte - start);
+            return match row {
+                Some(row) => Some(point(bounds.left(), y + line_height * (row + 1) as f32)),
+                None => layout.position_for_index(byte),
+            };
+        }
+        y += line.size(line_height).height;
+        start = end + 1;
+    }
+    layout.position_for_index(byte)
 }
 
 /// Rectangles covering a byte range, one per visual line it touches.
@@ -2458,9 +2560,7 @@ fn range_rects(
     bounds: Bounds<Pixels>,
     line_height: Pixels,
 ) -> Vec<Bounds<Pixels>> {
-    let start = layout
-        .position_for_index(range.start)
-        .unwrap_or(bounds.origin);
+    let start = caret_origin(layout, range.start).unwrap_or(bounds.origin);
     let end = layout
         .position_for_index(range.end)
         .unwrap_or(point(bounds.right(), bounds.bottom() - line_height));
@@ -2508,6 +2608,16 @@ fn reveal_in(list: &ListState, caret: Bounds<Pixels>, window: &mut Window) {
     };
     list.scroll_by(distance);
     window.refresh();
+}
+
+/// Focus mode's typewriter scrolling: the caret's line mid-page.
+fn centre_in(list: &ListState, caret: Bounds<Pixels>, window: &mut Window) {
+    let viewport = list.viewport_bounds();
+    let distance = caret.center().y - viewport.center().y;
+    if distance.abs() > px(1.) {
+        list.scroll_by(distance);
+        window.refresh();
+    }
 }
 
 fn now_millis() -> i64 {

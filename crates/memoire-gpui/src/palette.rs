@@ -43,6 +43,7 @@ pub enum Choice {
     ToggleLibrary,
     ToggleHistory,
     ToggleScene,
+    ToggleFocusMode,
     /// Move the open writing to the trash.
     Trash,
     /// Recently deleted.
@@ -235,6 +236,13 @@ impl Palette {
                     "history versions restore go back",
                     Some(shortcut("U")),
                     Choice::ToggleHistory,
+                ),
+                (
+                    IconName::Focus,
+                    "Focus mode",
+                    "focus zen distraction free typewriter dim",
+                    Some(shortcut(".")),
+                    Choice::ToggleFocusMode,
                 ),
                 (
                     IconName::PanelRight,

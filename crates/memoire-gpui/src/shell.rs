@@ -30,7 +30,8 @@ actions!(
         ToggleHistory,
         ToggleLibrary,
         ToggleScene,
-        CloseLibrarySheet,
+        Escape,
+        ToggleFocusMode,
     ]
 );
 
@@ -49,7 +50,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(os("cmd-n", "ctrl-n"), NewWriting, context),
         KeyBinding::new(os("cmd-u", "ctrl-u"), ToggleHistory, context),
         KeyBinding::new(os("cmd-shift-o", "ctrl-shift-o"), ToggleScene, context),
-        KeyBinding::new("escape", CloseLibrarySheet, context),
+        KeyBinding::new("escape", Escape, context),
+        KeyBinding::new(os("cmd-.", "ctrl-."), ToggleFocusMode, context),
     ]);
 }
 
@@ -72,6 +74,10 @@ pub struct Shell {
     scene: Option<(Entity<ScenePanel>, Subscription)>,
     /// Recently deleted, while it's open.
     trash: Option<(Entity<TrashSheet>, Subscription)>,
+    /// Focus mode: only the paper, its chrome faded, the panels away.
+    focus_mode: bool,
+    /// Focus mode took the window full screen, so leaving it gives it back.
+    entered_fullscreen: bool,
 }
 
 /// The open writing couldn't be saved, so it wasn't closed.
@@ -100,6 +106,8 @@ impl Shell {
             history: None,
             scene: None,
             trash: None,
+            focus_mode: false,
+            entered_fullscreen: false,
         }
     }
 
@@ -178,6 +186,9 @@ impl Shell {
         let screen = cx.new(|cx| WritingScreen::new(editor, cx));
         // The toolbar's library button changes what the shell draws.
         cx.observe(&screen, |_, _, cx| cx.notify()).detach();
+        // Focus mode carries on into the next writing.
+        let focus_mode = self.focus_mode;
+        screen.update(cx, |screen, cx| screen.set_focus_mode(focus_mode, cx));
         self.writing = Some(screen);
         self.open_name = Some(name.clone());
         self.scene = None;
@@ -187,6 +198,35 @@ impl Shell {
         cx.update_global::<Store, _>(|store, _| store.set("lastWriting", name));
         self.refresh_history(cx);
         self.sync_toolbar(cx);
+        cx.notify();
+    }
+
+    // ----- focus mode -----------------------------------------------------
+
+    /// ⌘.: focus mode on or off. Only with a writing open. Full screen too
+    /// when the writer asked for that (`writing.focusFullscreen`, off by
+    /// default: it takes the whole desktop with it on macOS).
+    fn set_focus_mode(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let on = on && self.writing.is_some();
+        if self.focus_mode == on {
+            return;
+        }
+        self.focus_mode = on;
+        if let Some(screen) = &self.writing {
+            screen.update(cx, |screen, cx| screen.set_focus_mode(on, cx));
+        }
+        let wants_fullscreen = cx
+            .global::<Store>()
+            .get("writing")
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .and_then(|prefs| prefs.get("focusFullscreen")?.as_bool())
+            .unwrap_or(false);
+        if on && wants_fullscreen && !window.is_fullscreen() {
+            window.toggle_fullscreen();
+            self.entered_fullscreen = true;
+        } else if !on && std::mem::take(&mut self.entered_fullscreen) && window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
         cx.notify();
     }
 
@@ -265,6 +305,7 @@ impl Shell {
     /// The library is open over a writing, the window too narrow to dock it.
     fn library_sheet_open(&self, store: &Store, window: &Window) -> bool {
         self.writing.is_some()
+            && !self.focus_mode
             && self.history.is_none()
             && store.get("libraryOpen") == Some("true")
             && !library::docked_beside_writing(store, window)
@@ -316,6 +357,7 @@ impl Shell {
 
     /// Goes home, to every writing or one binder's.
     pub fn go_home(&mut self, binder: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_focus_mode(false, window, cx);
         match self.leave_writing(cx) {
             // Its save moved it to the top of the recent writings.
             Ok(true) => self.reload_library(cx),
@@ -401,6 +443,10 @@ impl Shell {
             Choice::ToggleLibrary => self.toggle_library(cx),
             Choice::ToggleHistory => self.toggle_history(window, cx),
             Choice::ToggleScene => self.toggle_scene(window, cx),
+            Choice::ToggleFocusMode => {
+                let on = !self.focus_mode;
+                self.set_focus_mode(on, window, cx);
+            }
             Choice::Trash => self.trash_writing(window, cx),
             Choice::OpenTrash => self.open_trash(None, window, cx),
         }
@@ -564,8 +610,13 @@ impl Render for Shell {
             // The open writing titles the window with its name.
             window.set_window_title("Memoire");
         }
-        let history = self.history.as_ref().map(|(panel, _)| panel.clone());
-        let docked = docked && history.is_none();
+        // Focus mode puts every panel away; they come back as they were.
+        let history = self
+            .history
+            .as_ref()
+            .filter(|_| !self.focus_mode)
+            .map(|(panel, _)| panel.clone());
+        let docked = docked && self.history.is_none() && !self.focus_mode;
         let sidebar =
             docked.then(|| library::sidebar(&self.library, &theme, store, place, cx.weak_entity()));
         // Too narrow to dock beside a writing, the library opens as a sheet
@@ -647,12 +698,20 @@ impl Render for Shell {
                 }),
             )
             .on_action(cx.listener(|shell, _: &ToggleLibrary, _, cx| shell.toggle_library(cx)))
-            .on_action(cx.listener(|shell, _: &CloseLibrarySheet, window, cx| {
-                if shell.library_sheet_open(cx.global::<Store>(), window) {
+            // Escape that nothing deeper wanted: out of focus mode, or the
+            // library sheet closes.
+            .on_action(cx.listener(|shell, _: &Escape, window, cx| {
+                if shell.focus_mode {
+                    shell.set_focus_mode(false, window, cx);
+                } else if shell.library_sheet_open(cx.global::<Store>(), window) {
                     shell.toggle_library(cx);
                 } else {
                     cx.propagate();
                 }
+            }))
+            .on_action(cx.listener(|shell, _: &ToggleFocusMode, window, cx| {
+                let on = !shell.focus_mode;
+                shell.set_focus_mode(on, window, cx);
             }))
             .on_action(
                 cx.listener(|shell, _: &ToggleScene, window, cx| shell.toggle_scene(window, cx)),
@@ -681,6 +740,7 @@ impl Render for Shell {
                 self.writing
                     .as_ref()
                     .and(self.scene.as_ref())
+                    .filter(|_| !self.focus_mode)
                     .map(|(panel, _)| panel.clone()),
             )
             .children(sheet)
