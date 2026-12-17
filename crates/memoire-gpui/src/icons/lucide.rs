@@ -17,6 +17,8 @@ pub enum IconName {
     ChevronRight,
     ChevronUp,
     Circle,
+    CircleAlert,
+    CircleCheck,
     CirclePlus,
     Cloud,
     Copy,
@@ -41,6 +43,7 @@ pub enum IconName {
     HelpCircle,
     History,
     House,
+    Info,
     Italic,
     Keyboard,
     LayoutGrid,
@@ -102,6 +105,8 @@ impl IconName {
             Self::ChevronRight => "chevron-right",
             Self::ChevronUp => "chevron-up",
             Self::Circle => "circle",
+            Self::CircleAlert => "circle-alert",
+            Self::CircleCheck => "circle-check",
             Self::CirclePlus => "circle-plus",
             Self::Cloud => "cloud",
             Self::Copy => "copy",
@@ -126,6 +131,7 @@ impl IconName {
             Self::HelpCircle => "help-circle",
             Self::History => "history",
             Self::House => "house",
+            Self::Info => "info",
             Self::Italic => "italic",
             Self::Keyboard => "keyboard",
             Self::LayoutGrid => "layout-grid",
@@ -186,6 +192,8 @@ impl IconName {
             "chevron-right" => Self::ChevronRight,
             "chevron-up" => Self::ChevronUp,
             "circle" => Self::Circle,
+            "circle-alert" => Self::CircleAlert,
+            "circle-check" => Self::CircleCheck,
             "circle-plus" => Self::CirclePlus,
             "cloud" => Self::Cloud,
             "copy" => Self::Copy,
@@ -210,6 +218,7 @@ impl IconName {
             "help-circle" => Self::HelpCircle,
             "history" => Self::History,
             "house" => Self::House,
+            "info" => Self::Info,
             "italic" => Self::Italic,
             "keyboard" => Self::Keyboard,
             "layout-grid" => Self::LayoutGrid,
@@ -282,6 +291,12 @@ impl IconName {
             Self::ChevronRight => r#"<path d="m9 18 6-6-6-6"/>"#,
             Self::ChevronUp => r#"<path d="m18 15-6-6-6 6"/>"#,
             Self::Circle => r#"<circle cx="12" cy="12" r="10"/>"#,
+            Self::CircleAlert => {
+                r#"<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>"#
+            }
+            Self::CircleCheck => {
+                r#"<circle cx="12" cy="12" r="10"/><path d="m16 9-5.5 5.5L8 12"/>"#
+            }
             Self::CirclePlus => {
                 r#"<circle cx="12" cy="12" r="10"/><path d="M8 12h8"/><path d="M12 8v8"/>"#
             }
@@ -351,6 +366,9 @@ impl IconName {
             }
             Self::House => {
                 r#"<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>"#
+            }
+            Self::Info => {
+                r#"<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>"#
             }
             Self::Italic => {
                 r#"<line x1="19" x2="10" y1="4" y2="4"/><line x1="14" x2="5" y1="20" y2="20"/><line x1="15" x2="9" y1="4" y2="20"/>"#

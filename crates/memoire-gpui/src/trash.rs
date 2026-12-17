@@ -69,8 +69,35 @@ pub struct TrashScreen {
 
 impl EventEmitter<TrashEvent> for TrashScreen {}
 
+/// Takes an item out of the trash to where it was, its versions with it:
+/// what to tell the writer, either way.
+pub fn put_back(
+    content_dir: &std::path::Path,
+    entry: &TrashEntry,
+    cx: &mut App,
+) -> Result<String, String> {
+    let name = label(&entry.original_path);
+    match trash::restore(content_dir, &entry.id) {
+        Ok(path) => {
+            // Its versions come back with it, under the name it came back as.
+            cx.update_global::<Versions, _>(|versions, _| {
+                versions.update(|history| trash::unstash_history(entry, &path, history))
+            });
+            Ok(if path == entry.original_path {
+                format!("Put “{name}” back.")
+            } else {
+                format!(
+                    "Put “{name}” back. The old name was taken, so it came back as “{}”.",
+                    label(&path)
+                )
+            })
+        }
+        Err(error) => Err(format!("Couldn't put “{name}” back: {error}")),
+    }
+}
+
 /// "Chapters/Draft.md" → "Draft".
-fn label(path: &str) -> String {
+pub fn label(path: &str) -> String {
     let base = path.rsplit('/').next().unwrap_or(path);
     base.strip_suffix(".md")
         .or_else(|| base.strip_suffix(".MD"))
@@ -78,12 +105,12 @@ fn label(path: &str) -> String {
         .to_string()
 }
 
-fn plural(n: usize, word: &str) -> String {
+pub fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
 impl TrashScreen {
-    pub fn new(content_dir: PathBuf, notice: Option<String>, cx: &mut Context<Self>) -> Self {
+    pub fn new(content_dir: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut screen = Self {
             content_dir,
             entries: Vec::new(),
@@ -91,12 +118,18 @@ impl TrashScreen {
             hovered: None,
             confirming: None,
             armed: false,
-            notice,
+            notice: None,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
         };
         screen.refresh();
         screen
+    }
+
+    /// Reads the trash again: something was put back from elsewhere.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.refresh();
+        cx.notify();
     }
 
     fn refresh(&mut self) {
@@ -121,21 +154,8 @@ impl TrashScreen {
         let Some(entry) = self.entries.get(ix).cloned() else {
             return;
         };
-        let name = label(&entry.original_path);
-        let restored = trash::restore(&self.content_dir, &entry.id);
-        if let Ok(path) = &restored {
-            // Its versions come back with it, under the name it came back as.
-            cx.update_global::<Versions, _>(|versions, _| {
-                versions.update(|history| trash::unstash_history(&entry, path, history))
-            });
-        }
-        self.notice = Some(match restored {
-            Ok(path) if path == entry.original_path => format!("Put “{name}” back."),
-            Ok(path) => format!(
-                "Put “{name}” back. The old name was taken, so it came back as “{}”.",
-                label(&path)
-            ),
-            Err(error) => format!("Couldn't put “{name}” back: {error}"),
+        self.notice = Some(match put_back(&self.content_dir, &entry, cx) {
+            Ok(said) | Err(said) => said,
         });
         self.refresh();
         cx.emit(TrashEvent::Restored);

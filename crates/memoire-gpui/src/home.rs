@@ -282,8 +282,8 @@ impl HomeScreen {
             Tile::Folder(path) => (path.clone(), true),
             Tile::Writing(name) => (name.clone(), false),
         };
-        self.with_shell(window, cx, move |shell, window, cx| {
-            shell.trash_item(&name, folder, window, cx)
+        self.with_shell(window, cx, move |shell, _, cx| {
+            shell.trash_item(&name, folder, cx)
         });
     }
 

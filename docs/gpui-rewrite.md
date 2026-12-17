@@ -280,9 +280,20 @@ page, with Cancel lit; Tab lights Delete forever instead. Double-click puts an
 item back.
 
 "Move to trash" in the command menu (shown only once typed for), or on a tile,
-trashes it and shows the trash with it at the top and selected, so undoing is
-one ↵ and Esc goes to its folder; the port has no toasts yet. Anything past
-the 30 days goes at startup, as in Tauri.
+trashes it and says so in a toast with Undo (`offerUndo` in
+`trash.svelte.js`); trashing the open writing goes to its folder first.
+Anything past the 30 days goes at startup, as in Tauri.
+
+## Toasts
+
+`toast.rs`, after `toast.js` over svelte-sonner: a stack in the bottom-right
+corner, newest at the bottom, three at most. Success and error kinds, each a
+message, an optional line under it and an optional button (Undo). Each goes
+after 4 s, but not while the pointer is over the stack; ones that came due go
+1.5 s after it leaves. A close button shows on hover. `toast::show(Toast, cx)`
+from anywhere. Failures that only went to stderr before (opening, making,
+renaming or moving a writing or folder, a link to a missing writing) are error
+toasts now. Sticky toasts, keys and Try again come when something needs them.
 
 ## Review fixes (Dec 2026)
 

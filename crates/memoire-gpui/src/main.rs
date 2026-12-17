@@ -20,6 +20,7 @@ mod shell;
 mod store;
 mod theme;
 mod tiles;
+mod toast;
 mod trash;
 mod ui;
 mod versions;

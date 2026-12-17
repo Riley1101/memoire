@@ -274,7 +274,7 @@ pub fn sidebar(
         let shell = shell.clone();
         move |_: &gpui::ClickEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
             shell
-                .update(cx, |shell, cx| shell.open_trash(None, window, cx))
+                .update(cx, |shell, cx| shell.open_trash(window, cx))
                 .ok();
         }
     };

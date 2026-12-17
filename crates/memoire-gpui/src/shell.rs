@@ -19,6 +19,7 @@ use crate::scene_panel::ScenePanel;
 use crate::settings::SettingsScreen;
 use crate::store::Store;
 use crate::theme;
+use crate::toast::{self, Toast};
 use crate::trash::{TrashEvent, TrashScreen};
 use crate::versions::Versions;
 use crate::writing::{self, WritingScreen};
@@ -84,6 +85,8 @@ pub struct Shell {
     export: Option<(Entity<ExportDialog>, Subscription)>,
     /// Settings, in place of home and the library while it shows.
     settings: Option<Entity<SettingsScreen>>,
+    /// What just happened, in the corner.
+    toasts: Entity<crate::toast::Toasts>,
     /// Focus mode: only the paper, its chrome faded, the panels away.
     focus_mode: bool,
     /// Focus mode took the window full screen, so leaving it gives it back.
@@ -105,6 +108,7 @@ impl Shell {
         ));
         let shell = cx.weak_entity();
         let home = cx.new(|cx| HomeScreen::new(library.clone(), shell, cx));
+        let toasts = crate::toast::init(cx);
         Self {
             content_dir,
             history_dir,
@@ -118,6 +122,7 @@ impl Shell {
             trash: None,
             settings: None,
             export: None,
+            toasts,
             focus_mode: false,
             entered_fullscreen: false,
         }
@@ -151,7 +156,10 @@ impl Shell {
         let text = match version.map_or_else(|| std::fs::read_to_string(&path), Ok) {
             Ok(text) => text,
             Err(error) => {
-                eprintln!("memoire-gpui: can't read {}: {error}", path.display());
+                toast::show(
+                    Toast::error("Couldn't open that writing").description(error.to_string()),
+                    cx,
+                );
                 return;
             }
         };
@@ -191,7 +199,11 @@ impl Shell {
                     let path = writing.path.clone();
                     shell.open(path, name.clone(), window, cx);
                 }
-                None => eprintln!("memoire-gpui: no writing called {name}"),
+                None => toast::show(
+                    Toast::error("That link goes nowhere")
+                        .description(format!("There's no writing called “{name}”.")),
+                    cx,
+                ),
             },
         )
         .detach();
@@ -523,7 +535,7 @@ impl Shell {
                 }
             }
             Choice::Trash => self.trash_writing(window, cx),
-            Choice::OpenTrash => self.open_trash(None, window, cx),
+            Choice::OpenTrash => self.open_trash(window, cx),
             Choice::Settings => self.open_settings(window, cx),
             Choice::Export => self.open_export(window, cx),
         }
@@ -569,7 +581,10 @@ impl Shell {
                     .open(&path)
             });
         if let Err(error) = made {
-            eprintln!("memoire-gpui: can't create {}: {error}", path.display());
+            toast::show(
+                Toast::error("Couldn't make the writing").description(error.to_string()),
+                cx,
+            );
             return;
         }
         // A writing deleted before its history went to the trash with it may
@@ -606,7 +621,10 @@ impl Shell {
             path = path_for(&format!("{base} {n}"));
         }
         if let Err(error) = memoire_core::fs::create_folder(&root, &path) {
-            eprintln!("memoire-gpui: can't make {path}: {error}");
+            toast::show(
+                Toast::error("Couldn't make the folder").description(error.to_string()),
+                cx,
+            );
             return None;
         }
         self.reload_library(cx);
@@ -662,12 +680,18 @@ impl Shell {
             return false;
         }
         if let Err(error) = memoire_core::codex::ensure_not_reserved(to, !folder) {
-            eprintln!("memoire-gpui: can't use {to}: {error}");
+            toast::show(
+                Toast::error("Couldn't use that name").description(error.to_string()),
+                cx,
+            );
             return false;
         }
         let moved = if folder {
             if root.join(to).exists() && !from.eq_ignore_ascii_case(to) {
-                Err(format!("{to} already exists"))
+                Err(format!(
+                    "There's already one called “{}”.",
+                    to.rsplit('/').next().unwrap_or(to)
+                ))
             } else {
                 memoire_core::fs::rename_binder(&root, from, to).map_err(|e| e.to_string())
             }
@@ -677,7 +701,13 @@ impl Shell {
                 .map_err(|e| e.to_string())
         };
         if let Err(error) = moved {
-            eprintln!("memoire-gpui: can't move {from} to {to}: {error}");
+            let what = if from.rsplit_once('/').map(|(d, _)| d) == to.rsplit_once('/').map(|(d, _)| d)
+            {
+                "Couldn't rename that"
+            } else {
+                "Couldn't move that"
+            };
+            toast::show(Toast::error(what).description(error), cx);
             return false;
         }
         cx.update_global::<Versions, _>(|versions, _| {
@@ -756,13 +786,8 @@ impl Shell {
     // ----- trash ----------------------------------------------------------
 
     /// Recently deleted, in place of whatever was showing, the open writing
-    /// saved and closed first; `notice` says what just went.
-    pub fn open_trash(
-        &mut self,
-        notice: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// saved and closed first.
+    pub fn open_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.content_dir.clone() else {
             return;
         };
@@ -773,7 +798,7 @@ impl Shell {
             Err(SaveFailed) => return,
         }
         self.settings = None;
-        let screen = cx.new(|cx| TrashScreen::new(root, notice, cx));
+        let screen = cx.new(|cx| TrashScreen::new(root, cx));
         let subscription =
             cx.subscribe_in(&screen, window, |shell, _, event, window, cx| match event {
                 TrashEvent::Restored => shell.reload_library(cx),
@@ -788,8 +813,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// Moves the open writing to the trash and shows the trash, it at the
-    /// top, so putting it back is one ↵ away; Esc goes to its folder.
+    /// Moves the open writing to the trash and goes to its folder.
     fn trash_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self.open_name.clone() else {
             return;
@@ -799,42 +823,76 @@ impl Shell {
         }
         let folder = name.rsplit_once('/').map(|(dir, _)| dir.to_string());
         self.go_home(folder, window, cx);
-        self.trash_item(&name, false, window, cx);
+        self.trash_item(&name, false, cx);
     }
 
     /// Moves a writing, or a folder with everything in it, to the trash, its
-    /// versions with it, and shows the trash with it at the top.
-    pub fn trash_item(
-        &mut self,
-        name: &str,
-        folder: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// versions with it, and says so with an Undo.
+    pub fn trash_item(&mut self, name: &str, folder: bool, cx: &mut Context<Self>) {
+        use memoire_core::trash::{RETENTION_DAYS, TrashKind};
         let Some(root) = self.content_dir.clone() else {
             return;
         };
         let kind = if folder {
-            memoire_core::trash::TrashKind::Folder
+            TrashKind::Folder
         } else {
-            memoire_core::trash::TrashKind::File
+            TrashKind::File
         };
-        let notice = match memoire_core::trash::send_to_trash(&root, name, kind) {
-            Ok(entry) => {
-                // Its versions go with it, and come back if it does.
-                cx.update_global::<Versions, _>(|versions, _| {
-                    versions.update(|history| memoire_core::trash::stash_history(&entry, history))
-                });
-                let title = name.rsplit('/').next().unwrap_or(name);
-                format!(
-                    "Moved “{}” to the trash.",
-                    title.strip_suffix(".md").unwrap_or(title)
-                )
+        let entry = match memoire_core::trash::send_to_trash(&root, name, kind) {
+            Ok(entry) => entry,
+            Err(error) => {
+                toast::show(
+                    Toast::error("Couldn't move that to the trash").description(error.to_string()),
+                    cx,
+                );
+                return;
             }
-            Err(error) => format!("Couldn't move that to the trash: {error}"),
         };
+        // Its versions go with it, and come back if it does.
+        cx.update_global::<Versions, _>(|versions, _| {
+            versions.update(|history| memoire_core::trash::stash_history(&entry, history))
+        });
         self.reload_library(cx);
-        self.open_trash(Some(notice), window, cx);
+        let description = match entry.kind {
+            TrashKind::Folder => format!(
+                "{} moved to the trash.",
+                crate::trash::plural(entry.item_count, "writing")
+            ),
+            TrashKind::File => format!("In the trash for {RETENTION_DAYS} days."),
+        };
+        let shell = cx.weak_entity();
+        toast::show(
+            Toast::success(format!(
+                "Deleted “{}”",
+                crate::trash::label(&entry.original_path)
+            ))
+            .description(description)
+            .action("Undo", move |_, cx| {
+                shell
+                    .update(cx, |shell, cx| shell.put_back(&entry, cx))
+                    .ok();
+            }),
+            cx,
+        );
+    }
+
+    /// Takes something out of the trash again, from its toast's Undo.
+    fn put_back(&mut self, entry: &memoire_core::trash::TrashEntry, cx: &mut Context<Self>) {
+        let Some(root) = self.content_dir.clone() else {
+            return;
+        };
+        let said = crate::trash::put_back(&root, entry, cx);
+        self.reload_library(cx);
+        if let Some((screen, _)) = &self.trash {
+            screen.update(cx, |screen, cx| screen.reload(cx));
+        }
+        toast::show(
+            match said {
+                Ok(said) => Toast::success(said),
+                Err(said) => Toast::error(said),
+            },
+            cx,
+        );
     }
 
     fn reload_library(&mut self, cx: &mut Context<Self>) {
@@ -1045,6 +1103,7 @@ impl Render for Shell {
             .children(sheet)
             .children(palette)
             .children(export)
+            .child(self.toasts.clone())
     }
 }
 
