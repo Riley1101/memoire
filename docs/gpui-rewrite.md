@@ -352,8 +352,10 @@ and clickable), the scene panel and a ⋯ menu (History, Export…) on the right
 The tile menu and the ⋯ menu share `ui::menu` and `ui::menu_item`.
 
 The library's top bar is the trail from the binder (the sidebar's Home is the
-way out), its count, the export and new-folder icons, and New as the one
-filled button. Section headings show only when a page holds both folders and
+way out), slash-separated with no count. Past three names the middle folds into
+a "…" whose menu lists the folders it hides, so the trail never grows wider than
+Binder / … / Parent / Folder. Then the export and new-folder icons, and New as
+the one filled button. Section headings show only when a page holds both folders and
 writings. A selected tile wears a ring; hovering only fills it.
 
 ## Review fixes (Dec 2026)
@@ -468,7 +470,7 @@ style the writer picks.
 - **Home** (`home.rs`): the binders as folders, then the ten writings edited
   last as pages. A binder or a folder in one shows its folders, then its
   writings in book order (`Library::children`, the order the export uses).
-  A breadcrumb (Binders › Novel › Part 1) leads back up.
+  A trail (Novel / Part 1) leads back up.
 - **Tiles** (`tiles.rs`): an open folder drawn with paths in its binder's
   colour, with up to two pages tucked in and a badge for when it was last
   edited; a page with its top corner folded down, showing the writing's

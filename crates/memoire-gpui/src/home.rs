@@ -90,6 +90,10 @@ pub struct HomeScreen {
     hovered: Option<usize>,
     /// The ⋯ menu: which tile, and where it opens.
     menu: Option<(usize, Point<Pixels>)>,
+    /// The trail's "…" menu, where it opens; and where the press that
+    /// closed it from outside was, so that press doesn't reopen it.
+    fold: Option<Point<Pixels>>,
+    fold_closed_at: Option<Point<Pixels>>,
     renaming: Option<Rename>,
 }
 
@@ -103,6 +107,8 @@ impl HomeScreen {
             selected: None,
             hovered: None,
             menu: None,
+            fold: None,
+            fold_closed_at: None,
             renaming: None,
         }
     }
@@ -119,6 +125,7 @@ impl HomeScreen {
         self.selected = None;
         self.hovered = None;
         self.menu = None;
+        self.fold = None;
         cx.notify();
     }
 
@@ -128,6 +135,7 @@ impl HomeScreen {
         self.selected = None;
         self.hovered = None;
         self.menu = None;
+        self.fold = None;
         self.renaming = None;
         cx.notify();
     }
@@ -306,8 +314,9 @@ impl HomeScreen {
             return;
         }
         let key = keystroke.key.as_str();
-        if key == "escape" && self.menu.is_some() {
+        if key == "escape" && (self.menu.is_some() || self.fold.is_some()) {
             self.menu = None;
+            self.fold = None;
             cx.notify();
             cx.stop_propagation();
             return;
@@ -416,15 +425,19 @@ impl HomeScreen {
                             });
                         }))
                 };
-                let chevron = || {
-                    icon(IconName::ChevronRight, 12., 2.)
-                        .flex_none()
-                        .text_color(c.placeholder)
-                };
-                // The sidebar's Home is the way out of the binders: the
-                // trail starts at the binder.
+                let slash = || div().flex_none().text_color(c.placeholder).child("/");
+                // Past three, the middle folds into a "…" that lists it.
+                let last = parts.len() - 1;
+                let folded = parts.len() > 3;
                 for (i, part) in parts.iter().enumerate() {
-                    if i + 1 == parts.len() {
+                    // The "…" stands for 1..last - 1, at 1.
+                    if folded && i > 1 && i < last - 1 {
+                        continue;
+                    }
+                    if i > 0 {
+                        crumbs = crumbs.child(slash());
+                    }
+                    if i == last {
                         crumbs = crumbs.child(
                             div()
                                 .min_w_0()
@@ -433,25 +446,44 @@ impl HomeScreen {
                                 .text_color(c.foreground)
                                 .child(part.to_string()),
                         );
+                    } else if folded && i == 1 {
+                        let foreground = c.foreground;
+                        crumbs = crumbs.child(
+                            div()
+                                .id("crumb-fold")
+                                .flex_none()
+                                // Room for the pressed fill, not more gap.
+                                .px(px(4.))
+                                .mx(px(-4.))
+                                .rounded(px(4.))
+                                .text_color(c.muted_foreground)
+                                .cursor_pointer()
+                                .hover(move |s| s.text_color(foreground))
+                                .when(self.fold.is_some(), |s| s.bg(c.fill))
+                                .child("…")
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                        if this.fold_closed_at.take() == Some(event.position) {
+                                            return;
+                                        }
+                                        this.fold = match this.fold {
+                                            Some(_) => None,
+                                            None => Some(event.position),
+                                        };
+                                        cx.notify();
+                                    }),
+                                ),
+                        );
                     } else {
                         let target = parts[..=i].join("/");
-                        crumbs = crumbs
-                            .child(link(
-                                format!("crumb-{i}").into(),
-                                part.to_string(),
-                                Some(target),
-                            ))
-                            .child(chevron());
+                        crumbs = crumbs.child(link(
+                            format!("crumb-{i}").into(),
+                            part.to_string(),
+                            Some(target),
+                        ));
                     }
                 }
-                let count = self.library.inside(dir).count();
-                crumbs = crumbs.child(
-                    div()
-                        .flex_none()
-                        .text_size(px(12.))
-                        .text_color(c.placeholder)
-                        .child(format!("· {count}")),
-                );
             }
         }
 
@@ -820,6 +852,46 @@ impl HomeScreen {
     }
 }
 
+impl HomeScreen {
+    /// The folders the trail folded away, under its "…".
+    fn fold_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let at = self.fold?;
+        let parts: Vec<&str> = self.dir.as_deref()?.split('/').collect();
+        let mut list = crate::ui::menu(theme)
+            .id("fold-menu")
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                this.fold = None;
+                this.fold_closed_at = Some(event.position);
+                cx.notify();
+            }));
+        for i in 1..parts.len().saturating_sub(2) {
+            let target = parts[..=i].join("/");
+            list = list.child(
+                crate::ui::menu_item(i, parts[i].to_string(), "", false, theme).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.fold = None;
+                        let target = target.clone();
+                        this.with_shell(window, cx, move |shell, window, cx| {
+                            shell.go_home(Some(target), window, cx)
+                        });
+                    }),
+                ),
+            );
+        }
+        Some(
+            deferred(
+                anchored()
+                    .position(at + gpui::point(px(-12.), px(14.)))
+                    .snap_to_window()
+                    .child(list),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
+    }
+}
+
 impl Focusable for HomeScreen {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -948,6 +1020,7 @@ impl Render for HomeScreen {
 
         let top = self.top_bar(&theme, cx);
         let menu = self.menu(&theme, cx);
+        let fold = self.fold_menu(&theme, cx);
         div()
             .id("home")
             .key_context("Home")
@@ -974,6 +1047,7 @@ impl Render for HomeScreen {
                     .child(body),
             )
             .children(menu)
+            .children(fold)
     }
 }
 
