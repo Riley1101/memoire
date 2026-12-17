@@ -412,6 +412,8 @@ style the writer picks.
   deleted and Settings.
 - **Keys**: arrows move between tiles (up and down to the nearest tile in
   the row above or below), ↵ opens, ⌫ or esc goes up a level.
+- **Back**: the writing's toolbar has a back arrow (Alt+←, ⌘[ on macOS) to
+  the binder or folder the writing is in, Home for one at the top.
 
 Not yet: reordering writings by drag (it means writing `order` into each
 writing's front matter), setting a status, duplicating or "Move to…" from

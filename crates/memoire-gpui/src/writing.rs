@@ -216,6 +216,12 @@ impl Render for WritingScreen {
         // the library docked it starts at 20px rather than the toolbar's own.
         // A failed save keeps the chrome up even in focus mode: it needs the writer.
         let fade = self.focus_mode && !failed;
+        let back = self
+            .editor
+            .read(cx)
+            .folder()
+            .map_or("Home", |dir| dir.rsplit('/').next().unwrap_or(dir))
+            .to_string();
         let toolbar = div()
             .id("toolbar")
             .when(fade, |bar| bar.opacity(0.).hover(|bar| bar.opacity(1.)))
@@ -231,6 +237,19 @@ impl Render for WritingScreen {
                 20.
             }))
             .pr(px(l.toolbar_pad_right))
+            .child(
+                capsule(&theme).child(
+                    tb_btn(
+                        "back",
+                        IconName::ArrowLeft,
+                        format!("Back to {back} · {}", shortcut_back()),
+                    )
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(crate::shell::GoBack), cx)
+                    })
+                    .render(&theme),
+                ),
+            )
             .child(
                 capsule(&theme).child(
                     tb_btn(
@@ -408,5 +427,14 @@ impl Render for WritingScreen {
                             }),
                     ),
             )
+    }
+}
+
+/// The back shortcut as the platform writes it.
+fn shortcut_back() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘["
+    } else {
+        "Alt+←"
     }
 }

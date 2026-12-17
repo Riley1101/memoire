@@ -773,6 +773,15 @@ impl EditorView {
         self.library_name = Some(name);
     }
 
+    /// The binder or folder the writing is in, content-relative; none for a
+    /// writing at the top of the library.
+    pub fn folder(&self) -> Option<&str> {
+        self.library_name
+            .as_deref()?
+            .rsplit_once('/')
+            .map(|(dir, _)| dir)
+    }
+
     pub fn set_byline(&mut self, byline: String) {
         self.byline = byline;
     }

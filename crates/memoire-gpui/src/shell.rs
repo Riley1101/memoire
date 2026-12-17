@@ -28,6 +28,7 @@ actions!(
     [
         OpenPalette,
         GoHome,
+        GoBack,
         NewWriting,
         ToggleHistory,
         ToggleLibrary,
@@ -50,6 +51,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(os("cmd-k", "ctrl-k"), OpenPalette, context),
         KeyBinding::new(os("cmd-shift-h", "ctrl-shift-h"), GoHome, context),
+        KeyBinding::new(os("cmd-[", "alt-left"), GoBack, context),
         KeyBinding::new(os("cmd-n", "ctrl-n"), NewWriting, context),
         KeyBinding::new(os("cmd-u", "ctrl-u"), ToggleHistory, context),
         KeyBinding::new(os("cmd-shift-o", "ctrl-shift-o"), ToggleScene, context),
@@ -966,6 +968,15 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &GoHome, window, cx| {
                 shell.close_palette(window, cx);
                 shell.go_home(None, window, cx);
+            }))
+            // From a writing, back to the binder or folder it's in.
+            .on_action(cx.listener(|shell, _: &GoBack, window, cx| {
+                let Some(name) = shell.open_name.clone() else {
+                    return;
+                };
+                shell.close_palette(window, cx);
+                let folder = name.rsplit_once('/').map(|(dir, _)| dir.to_string());
+                shell.go_home(folder, window, cx);
             }))
             .on_action(
                 cx.listener(|shell, _: &ToggleHistory, window, cx| {
