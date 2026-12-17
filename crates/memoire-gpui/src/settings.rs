@@ -101,6 +101,20 @@ pub struct SettingsScreen {
 }
 
 impl SettingsScreen {
+    fn show(&mut self, pane: Pane, cx: &mut Context<Self>) {
+        self.pane = pane;
+        // The session and what's changed, fresh each time it shows.
+        if pane == Pane::Sync {
+            self.with_sync(cx, |sync, cx| sync.refresh(cx));
+        }
+        cx.notify();
+    }
+
+    /// Opens on the cloud sync pane, from the sidebar's sync button.
+    pub fn show_sync(&mut self, cx: &mut Context<Self>) {
+        self.show(Pane::Sync, cx);
+    }
+
     pub fn new(
         content_dir: Option<PathBuf>,
         history_dir: Option<PathBuf>,
@@ -208,14 +222,7 @@ impl SettingsScreen {
                 library::row_icon(theme, glyph),
                 label.to_string(),
             )
-            .on_click(cx.listener(move |screen, _, _, cx| {
-                screen.pane = pane;
-                // The session and what's changed, fresh each time it shows.
-                if pane == Pane::Sync {
-                    screen.with_sync(cx, |sync, cx| sync.refresh(cx));
-                }
-                cx.notify();
-            }));
+            .on_click(cx.listener(move |screen, _, _, cx| screen.show(pane, cx)));
             if self.pane == pane {
                 row = row.raised(theme).font_weight(FontWeight::MEDIUM);
             }
@@ -601,41 +608,41 @@ impl SettingsScreen {
                     })),
             );
         }
-        let mut storage = vec![
-            inset_row(theme)
-                .flex_wrap()
-                .child(row_label(
-                    theme,
-                    "Preferred storage",
-                    Some("One backend is active at a time; the other keeps its settings and stays idle."),
-                ))
-                .child(picker)
-                .into_any_element(),
-        ];
-        if provider == SyncProvider::None {
-            storage.push(
-                inset_row(theme)
-                    .child(div().flex_1().min_w_0().meta(theme).child(
-                        "Nothing leaves your machine. Pick GitHub or Dropbox to sync your writing; whichever you've already set up stays configured.",
-                    ))
-                    .into_any_element(),
-            );
-        }
-        let mut out = vec![
-            group_head(theme, "Sync").into_any_element(),
-            inset_group(theme, storage).into_any_element(),
-        ];
+        // One card that reads top-down: where to sync, then the account
+        // there. Switching keeps the other one's settings.
+        let head = inset_row(theme)
+            .flex_wrap()
+            .child(row_label(theme, "Sync with", None))
+            .child(picker)
+            .into_any_element();
         match provider {
-            SyncProvider::Github => out.extend(self.github_groups(&sync, theme, cx)),
-            SyncProvider::Dropbox => out.extend(self.dropbox_groups(&sync, theme, cx)),
-            SyncProvider::None => {}
+            SyncProvider::Github => self.github_groups(&sync, head, theme, cx),
+            SyncProvider::Dropbox => self.dropbox_groups(&sync, head, theme, cx),
+            SyncProvider::None => vec![
+                inset_group(
+                    theme,
+                    [
+                        head,
+                        inset_row(theme)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .meta(theme)
+                                    .child("Your writing stays on this machine."),
+                            )
+                            .into_any_element(),
+                    ],
+                )
+                .into_any_element(),
+            ],
         }
-        out
     }
 
     fn github_groups(
         &self,
         sync: &Entity<Sync>,
+        head: AnyElement,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -660,7 +667,7 @@ impl SettingsScreen {
             .map(|f| (f.path.clone(), f.status.clone()))
             .collect();
 
-        let account: Vec<AnyElement> = if checking {
+        let mut account: Vec<AnyElement> = if checking {
             vec![waiting_row(theme, "Checking session…")]
         } else if let Some(user) = user {
             vec![
@@ -675,7 +682,7 @@ impl SettingsScreen {
                         button(
                             "gh-logout",
                             None,
-                            "Disconnect",
+                            "Sign out",
                             ButtonKind::Secondary,
                             true,
                             theme,
@@ -689,9 +696,7 @@ impl SettingsScreen {
                     .child(row_label(
                         theme,
                         "Auto-push on exit",
-                        Some(
-                            "Commit and push any pending changes to GitHub when you close Memoire.",
-                        ),
+                        Some("Push what's changed when you close Memoire."),
                     ))
                     .child(switch("gh-auto", auto_push, theme).on_click(cx.listener(
                         move |screen, _, _, cx| {
@@ -762,9 +767,9 @@ impl SettingsScreen {
                 if connecting {
                     "Connecting…"
                 } else {
-                    "Login with GitHub"
+                    "Sign in"
                 },
-                ButtonKind::Secondary,
+                ButtonKind::Primary,
                 !connecting,
                 theme,
             );
@@ -775,22 +780,16 @@ impl SettingsScreen {
             }
             vec![
                 inset_row(theme)
-                    .child(row_label(
-                        theme,
-                        "Not connected",
-                        Some("Sign in to sync your content directory with a GitHub repository."),
-                    ))
+                    .child(row_label(theme, "Not signed in", None))
                     .child(login)
                     .into_any_element(),
             ]
         };
         let signed_in = sync.read(cx).github.user.is_some();
         let session_error = sync.read(cx).github.session_error.clone();
-        let mut out = vec![
-            group_head(theme, "GitHub account").into_any_element(),
-            notice(session_error, theme),
-            inset_group(theme, account).into_any_element(),
-        ];
+        account.insert(0, head);
+        let mut out: Vec<AnyElement> = notice(session_error, theme).into_iter().collect();
+        out.push(inset_group(theme, account).into_any_element());
         if !signed_in {
             return out;
         }
@@ -825,7 +824,7 @@ impl SettingsScreen {
                     .child(row_label(
                         theme,
                         "owner/repo",
-                        Some("Writing in your content directory is committed and pushed here. Already have writing on GitHub? Import pulls it into this content directory."),
+                        Some("Where your writing is pushed. Import brings writing already there into Memoire."),
                     ))
                     .child(
                         div()
@@ -904,6 +903,7 @@ impl SettingsScreen {
     fn dropbox_groups(
         &self,
         sync: &Entity<Sync>,
+        head: AnyElement,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -931,7 +931,7 @@ impl SettingsScreen {
             .map(|f| (f.path.clone(), f.status.replace('_', " ")))
             .collect();
 
-        let rows: Vec<AnyElement> = if checking {
+        let mut rows: Vec<AnyElement> = if checking {
             vec![waiting_row(theme, "Checking session…")]
         } else if let Some(account) = &account {
             vec![
@@ -946,7 +946,7 @@ impl SettingsScreen {
                         button(
                             "db-logout",
                             None,
-                            "Disconnect",
+                            "Sign out",
                             ButtonKind::Secondary,
                             true,
                             theme,
@@ -960,7 +960,7 @@ impl SettingsScreen {
                     .child(row_label(
                         theme,
                         "Auto-push on exit",
-                        Some("Upload any changed writing to Dropbox when you close Memoire."),
+                        Some("Push what's changed when you close Memoire."),
                     ))
                     .child(switch("db-auto", auto_push, theme).on_click(cx.listener(
                         move |screen, _, _, cx| {
@@ -994,17 +994,13 @@ impl SettingsScreen {
         } else {
             vec![
                 inset_row(theme)
-                    .child(row_label(
-                        theme,
-                        "Not connected",
-                        Some("Connect to sync your content directory with a Dropbox folder."),
-                    ))
+                    .child(row_label(theme, "Not signed in", None))
                     .child(
                         button(
                             "db-login",
                             Some(IconName::Box),
-                            "Connect Dropbox",
-                            ButtonKind::Secondary,
+                            "Sign in",
+                            ButtonKind::Primary,
                             true,
                             theme,
                         )
@@ -1016,11 +1012,9 @@ impl SettingsScreen {
             ]
         };
         let session_error = sync.read(cx).dropbox.session_error.clone();
-        let mut out = vec![
-            group_head(theme, "Dropbox account").into_any_element(),
-            notice(session_error, theme),
-            inset_group(theme, rows).into_any_element(),
-        ];
+        rows.insert(0, head);
+        let mut out: Vec<AnyElement> = notice(session_error, theme).into_iter().collect();
+        out.push(inset_group(theme, rows).into_any_element());
         if account.is_none() {
             return out;
         }
@@ -1054,7 +1048,7 @@ impl SettingsScreen {
                     .child(row_label(
                         theme,
                         "Dropbox folder",
-                        Some("Writing in your content directory is uploaded here; the folder is created if it doesn't exist yet. Pull brings writing from Dropbox down into this content directory."),
+                        Some("Where your writing is pushed; made if it isn't there. Pull brings writing already there into Memoire."),
                     ))
                     .child(
                         div()
@@ -1343,19 +1337,28 @@ fn changes_list(
 }
 
 /// A failure to read the session, over the account it's about.
-fn notice(error: Option<String>, theme: &Theme) -> AnyElement {
+fn notice(error: Option<String>, theme: &Theme) -> Option<AnyElement> {
     let c = theme.colors();
-    div()
-        .children(error.map(|error| {
-            div()
-                .mb(px(8.))
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(8.))
-                .bg(crate::ui::mix(c.destructive.into(), 10.))
-                .text_size(px(12.))
-                .text_color(c.destructive)
-                .child(format!("Couldn't read the session: {error}"))
-        }))
-        .into_any_element()
+    error.map(|error| {
+        // The text in a full-width child, so it wraps at the box's width
+        // and the box is as tall as the lines it holds.
+        div()
+            .flex()
+            .w_full()
+            .mb(px(8.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(8.))
+            .bg(crate::ui::mix(c.destructive.into(), 10.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .text_color(c.destructive)
+                    .child(format!("Couldn't read the session: {error}")),
+            )
+            .into_any_element()
+    })
 }

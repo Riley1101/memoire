@@ -34,6 +34,8 @@ pub struct StatsPopover {
     daily: Entity<TextField>,
     scene: Entity<TextField>,
     project: Entity<TextField>,
+    /// The goal fields are showing; otherwise only the goals that are set.
+    editing: bool,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -75,6 +77,7 @@ impl StatsPopover {
             daily,
             scene,
             project,
+            editing: false,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -106,53 +109,52 @@ impl StatsPopover {
         }
     }
 
-    fn section(
-        &self,
-        theme: &Theme,
-        title: String,
-        field: &Entity<TextField>,
-        line: String,
-        bar: Option<(usize, usize)>,
-    ) -> AnyElement {
-        let c = theme.colors();
+    /// A goal that's set: its name, how far along, and a bar.
+    fn progress(theme: &Theme, title: String, value: usize, goal: usize) -> AnyElement {
         div()
             .flex()
             .flex_col()
             .gap(px(6.))
-            .pt(px(14.))
-            .mt(px(14.))
-            .border_t_1()
-            .border_color(c.hair)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(12.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .w(px(96.))
-                            .h(px(28.))
-                            .px(px(8.))
-                            .rounded(px(6.))
-                            .bg(c.fill)
-                            .text_size(px(12.))
-                            .overflow_hidden()
-                            .child(field.clone()),
-                    ),
+                    .child(div().min_w_0().truncate().child(title))
+                    .child(div().flex_none().meta(theme).child(format!(
+                        "{} of {}",
+                        grouped(value),
+                        grouped(goal)
+                    ))),
             )
-            .child(div().meta(theme).child(line))
-            .children(bar.map(|(value, goal)| progress_bar(value, goal, theme)))
+            .child(progress_bar(value, goal, theme))
+            .into_any_element()
+    }
+
+    /// A goal's name and its field, while editing.
+    fn goal_field(theme: &Theme, title: String, field: &Entity<TextField>) -> AnyElement {
+        let c = theme.colors();
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(div().min_w_0().truncate().child(title))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .w(px(96.))
+                    .h(px(28.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .bg(c.fill)
+                    .text_size(px(12.))
+                    .overflow_hidden()
+                    .child(field.clone()),
+            )
             .into_any_element()
     }
 }
@@ -182,6 +184,15 @@ pub fn grouped(n: usize) -> String {
         out.push(ch);
     }
     out
+}
+
+/// "271 min" reads better as "4 h 31 min" past the hour.
+fn reading_label(words: usize) -> String {
+    match reading_minutes(words) {
+        m if m < 60 => format!("{m} min"),
+        m if m.is_multiple_of(60) => format!("{} h", m / 60),
+        m => format!("{} h {} min", m / 60, m % 60),
+    }
 }
 
 fn reading_minutes(words: usize) -> usize {
@@ -292,44 +303,66 @@ impl Render for StatsPopover {
 
         let daily = goals::daily(&store);
         let today = goals::today_words(&store);
-        let today_section = self.section(
-            &theme,
-            "Today".into(),
-            &self.daily,
-            if daily > 0 {
-                format!("{} of {} words", grouped(today), grouped(daily))
-            } else {
-                format!("{} words written today", grouped(today))
-            },
-            (daily > 0).then_some((today, daily)),
-        );
         let scene = self.name.as_deref().map_or(0, |n| goals::scene(&store, n));
-        let scene_section = self.section(
-            &theme,
-            "This writing".into(),
-            &self.scene,
-            if scene > 0 {
-                format!("{} of {} words", grouped(words), grouped(scene))
-            } else {
-                "A target for the scene in front of you".into()
-            },
-            (scene > 0).then_some((words, scene)),
-        );
-        let project_section = self.binder.as_ref().map(|binder| {
-            let goal = goals::project(&store, binder);
-            let total = self.others + words;
-            self.section(
-                &theme,
-                binder.clone(),
-                &self.project,
-                if goal > 0 {
-                    format!("{} of {} words", grouped(total), grouped(goal))
-                } else {
-                    format!("{} words in this binder", grouped(total))
-                },
-                (goal > 0).then_some((total, goal)),
-            )
-        });
+        let project = self
+            .binder
+            .as_ref()
+            .map(|b| (b.clone(), goals::project(&store, b)));
+        let total = self.others + words;
+
+        // Editing: a field for each goal. Otherwise only the goals that are
+        // set, with a way in to the rest.
+        let mut goals_part = div().flex().flex_col().gap(px(12.));
+        if self.editing {
+            goals_part =
+                goals_part
+                    .child(Self::goal_field(&theme, "Today".into(), &self.daily))
+                    .children(
+                        self.name
+                            .is_some()
+                            .then(|| Self::goal_field(&theme, "This writing".into(), &self.scene)),
+                    )
+                    .children(project.as_ref().map(|(binder, _)| {
+                        Self::goal_field(&theme, binder.clone(), &self.project)
+                    }));
+        } else {
+            let set = [
+                (daily > 0).then(|| ("Today".to_string(), today, daily)),
+                (self.name.is_some() && scene > 0)
+                    .then(|| ("This writing".to_string(), words, scene)),
+                project
+                    .as_ref()
+                    .filter(|(_, goal)| *goal > 0)
+                    .map(|(binder, goal)| (binder.clone(), total, *goal)),
+            ];
+            let any = set.iter().any(Option::is_some);
+            goals_part = goals_part
+                .children(
+                    set.into_iter()
+                        .flatten()
+                        .map(|(title, value, goal)| Self::progress(&theme, title, value, goal)),
+                )
+                .children((!any).then(|| {
+                    div()
+                        .meta(&theme)
+                        .child(format!("{} written today", crate::home::words_label(today)))
+                }))
+                .child(
+                    div()
+                        .id("edit-goals")
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c.primary)
+                        .cursor_pointer()
+                        .hover(|s| s.underline())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.editing = true;
+                            this.daily.focus_handle(cx).focus(window, cx);
+                            cx.notify();
+                        }))
+                        .child(if any { "Edit goals" } else { "Set a goal…" }),
+                );
+        }
 
         div()
             .id("stats")
@@ -353,11 +386,10 @@ impl Render for StatsPopover {
                     .justify_between()
                     .child(figure("Words", grouped(words)))
                     .child(figure("Characters", grouped(chars)))
-                    .child(figure("Reading", format!("{} min", reading_minutes(words)))),
+                    .child(figure("Reading", reading_label(words))),
             )
-            .child(today_section)
-            .children(self.name.is_some().then_some(scene_section))
-            .children(project_section)
+            .child(div().h(px(1.)).my(px(14.)).bg(c.hair))
+            .child(goals_part)
     }
 }
 
@@ -374,5 +406,8 @@ mod tests {
         assert_eq!(reading_minutes(0), 0);
         assert_eq!(reading_minutes(10), 1);
         assert_eq!(reading_minutes(2380), 10);
+        assert_eq!(reading_label(2380), "10 min");
+        assert_eq!(reading_label(238 * 60), "1 h");
+        assert_eq!(reading_label(64_573), "4 h 31 min");
     }
 }

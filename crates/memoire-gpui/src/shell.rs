@@ -465,6 +465,14 @@ impl Shell {
 
     /// Settings, in place of whatever was showing; the open writing is saved
     /// and closed first, as the web app leaves it for its settings page.
+    /// Settings, on the cloud sync pane.
+    pub fn open_sync_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(window, cx);
+        if let Some(screen) = &self.settings {
+            screen.update(cx, |screen, cx| screen.show_sync(cx));
+        }
+    }
+
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_focus_mode(false, window, cx);
         match self.leave_writing(cx) {

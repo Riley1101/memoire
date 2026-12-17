@@ -438,82 +438,79 @@ pub fn sidebar(
         }
     }
 
-    let mut trash_row = row(
-        theme,
-        "trash",
-        row_icon(theme, IconName::Trash2),
-        "Recently deleted".into(),
-    )
-    .on_click(trash);
-    if place == Place::Trash {
-        trash_row = trash_row.raised(theme).font_weight(FontWeight::MEDIUM);
-    }
-    // Publish goes to the preferred storage only, as `:sync` and auto-push
-    // on exit do: a button while there's something to send, else how it is.
-    let sync_row = sync
+    // The footer: settings, the trash and cloud sync as one strip of
+    // icons. Sync wears its state as a badge: changes to publish, or a dot
+    // while it's not set up; a click publishes, or opens its settings.
+    let sync_button = sync
         .filter(|t| t.provider != memoire_core::config::SyncProvider::None)
         .map(|t| {
-            if t.ready && t.pending > 0 {
-                row(
-                    theme,
-                    "publish",
-                    row_icon(theme, IconName::UploadCloud),
-                    if t.busy { "Publishing…" } else { "Publish" }.into(),
-                )
-                .tooltip(move |_, cx| {
-                    gpui::AppContext::new(cx, |_| {
-                        crate::ui::Tooltip(format!("Publish to {}", t.label).into())
-                    })
-                    .into()
-                })
-                .on_click(|_, _, cx| {
-                    if let Some(sync) = crate::sync::sync(cx) {
-                        sync.update(cx, |sync, cx| sync.publish(cx));
-                    }
-                })
-                .child(
+            let tip = match (t.ready, t.busy, t.pending) {
+                (false, _, _) => format!("{} not set up", t.label),
+                (true, true, _) => format!("Publishing to {}…", t.label),
+                (true, false, 0) => format!("Synced to {}", t.label),
+                (true, false, 1) => format!("Publish 1 change to {}", t.label),
+                (true, false, n) => format!("Publish {n} changes to {}", t.label),
+            };
+            let shell = shell.clone();
+            let badge = if !t.ready {
+                Some(div().size(px(7.)).rounded_full().bg(c.warning))
+            } else if t.pending > 0 && !t.busy {
+                Some(
                     div()
-                        .ml_auto()
-                        .text_size(px(12.))
-                        .text_color(c.muted_foreground)
-                        .child(t.pending.to_string()),
+                        .px(px(4.))
+                        .rounded_full()
+                        .bg(c.primary)
+                        .text_color(c.primary_foreground)
+                        .text_size(px(9.5))
+                        .line_height(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(t.pending.min(99).to_string()),
                 )
             } else {
-                // How it stands: a line, not a button, so no hover.
-                div()
-                    .id("synced")
-                    .flex()
-                    .items_center()
-                    .gap(px(l.row_gap))
-                    .w_full()
-                    .h(px(l.row_height))
-                    .px(px(l.row_pad_x))
-                    .text_color(c.muted_foreground)
-                    .child(row_icon(theme, IconName::Cloud))
-                    .child(div().flex_1().min_w_0().truncate().child(if t.ready {
-                        format!("Synced to {}", t.label)
-                    } else {
-                        format!("{} not set up", t.label)
-                    }))
-            }
+                None
+            };
+            div()
+                .relative()
+                .child(
+                    crate::ui::tb_btn("sync", IconName::Cloud, tip)
+                        .on_click(move |_, window, cx| {
+                            if t.ready {
+                                if let Some(sync) = crate::sync::sync(cx) {
+                                    sync.update(cx, |sync, cx| sync.publish(cx));
+                                }
+                            } else {
+                                shell
+                                    .update(cx, |shell, cx| shell.open_sync_settings(window, cx))
+                                    .ok();
+                            }
+                        })
+                        .render(theme),
+                )
+                .children(
+                    badge.map(|badge| div().absolute().top(px(2.)).right(px(1.)).child(badge)),
+                )
         });
     let bottom = div()
         .flex()
-        .flex_col()
-        .gap(px(1.))
-        .pt(px(8.))
         .flex_none()
-        .child(trash_row)
-        .children(sync_row)
+        .items_center()
+        .gap(px(2.))
+        .mt(px(8.))
+        .pt(px(8.))
+        .border_t_1()
+        .border_color(c.hair)
         .child(
-            row(
-                theme,
-                "settings",
-                row_icon(theme, IconName::Settings),
-                "Settings".into(),
-            )
-            .on_click(settings),
-        );
+            crate::ui::tb_btn("settings", IconName::Settings, "Settings")
+                .on_click(settings)
+                .render(theme),
+        )
+        .child(
+            crate::ui::tb_btn("trash", IconName::Trash2, "Recently deleted")
+                .pressed(place == Place::Trash)
+                .on_click(trash)
+                .render(theme),
+        )
+        .children(sync_button);
 
     div()
         .well(theme)

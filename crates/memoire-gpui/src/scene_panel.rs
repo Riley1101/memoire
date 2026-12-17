@@ -3,19 +3,17 @@
 //! Margin notes and the codex's "in this scene" wait for those features.
 
 use gpui::{
-    AnyElement, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight, Hsla,
+    AnyElement, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, anchored, deferred, div, point,
-    prelude::*, px,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 use std::path::PathBuf;
 
 use crate::editor::{EditorView, OpenWriting};
-use crate::icons::{IconName, icon};
 use crate::scene::{self, Backlink, STATUS_PRESETS};
 use crate::theme::{self, Theme};
+use crate::ui::Chrome;
 use crate::ui::field::{FieldEvent, TextField};
-use crate::ui::{Chrome, mix};
 
 /// Untouched, the panel takes this share of the window, within these bounds.
 const SHARE: f32 = 0.3;
@@ -26,12 +24,6 @@ pub struct ScenePanel {
     editor: Entity<EditorView>,
     /// `None` until the first scan finishes.
     backlinks: Option<Vec<Backlink>>,
-    menu_open: bool,
-    /// Where the press that closed the menu from outside was: that same
-    /// press landing on the chip mustn't open it again.
-    closed_at: Option<gpui::Point<gpui::Pixels>>,
-    /// The open menu takes focus, so Escape can close it.
-    menu_focus: gpui::FocusHandle,
     /// The custom status field, while it's asked for.
     custom: Option<(Entity<TextField>, [Subscription; 2])>,
     synopsis: Entity<TextField>,
@@ -102,9 +94,6 @@ impl ScenePanel {
         Self {
             editor,
             backlinks: None,
-            menu_open: false,
-            closed_at: None,
-            menu_focus: cx.focus_handle(),
             custom: None,
             synopsis,
             _subscriptions: subscriptions,
@@ -113,7 +102,6 @@ impl ScenePanel {
     }
 
     fn set_status(&mut self, status: &str, cx: &mut Context<Self>) {
-        self.menu_open = false;
         self.custom = None;
         self.editor
             .update(cx, |editor, cx| editor.set_meta("status", status, cx));
@@ -122,7 +110,6 @@ impl ScenePanel {
 
     /// "Custom…": a field for a status of the writer's own.
     fn start_custom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu_open = false;
         let field = cx.new(|cx| TextField::new("Name this status", cx));
         let status = self.editor.read(cx).meta().get("status").to_string();
         field.update(cx, |f, cx| f.set_text(&status, cx));
@@ -156,145 +143,78 @@ impl ScenePanel {
         cx.notify();
     }
 
+    /// The status as a row of chips: one click sets it, a second clears
+    /// it. A status of the writer's own shows as a chip of its own, and
+    /// "+" asks for one.
     fn render_status(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let c = theme.colors();
         let status = self.editor.read(cx).meta().get("status").to_string();
-        let tone = scene::status_colour(&status, c);
-        let set = !status.is_empty();
-        let chip = div()
-            .id("status")
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .h(px(32.))
-            .w_full()
-            .pl(px(10.))
-            .pr(px(8.))
-            .rounded_full()
-            .text_size(px(14.))
-            .font_weight(FontWeight::MEDIUM)
-            .border_1()
-            .map(|chip| {
-                if set {
-                    let tint = if tone.a < 1. {
-                        Hsla::from(c.muted)
-                    } else {
-                        tone
-                    };
-                    chip.bg(tint.opacity(if tone.a < 1. { 1. } else { 0.15 }))
-                        .text_color(if tone.a < 1. {
-                            c.muted_foreground.into()
+        let custom = (!status.is_empty() && !STATUS_PRESETS.contains(&status.as_str()))
+            .then(|| status.clone());
+        let chip = |id: SharedString, text: String, on: bool| {
+            let tone = scene::status_colour(&text, c);
+            let toned = tone.a >= 1.;
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(24.))
+                .px(px(9.))
+                .rounded_full()
+                .text_size(px(12.))
+                .border_1()
+                .map(|chip| {
+                    if on {
+                        chip.bg(if toned {
+                            tone.opacity(0.15)
                         } else {
-                            tone
+                            c.fill.into()
                         })
-                        .border_color(tone.opacity(0.25))
-                } else {
-                    chip.bg(c.fill)
-                        .text_color(c.muted_foreground)
-                        .border_color(c.hair)
-                }
-            })
-            .child(div().flex_none().size(px(8.)).rounded_full().bg(tone))
-            .child(div().flex_1().min_w_0().truncate().child(if set {
-                status.clone()
-            } else {
-                "No status".into()
-            }))
-            .child(
-                icon(IconName::ChevronDown, 14., 1.8)
-                    .text_color(mix(c.muted_foreground.into(), 70.)),
-            )
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(|panel, event: &gpui::MouseDownEvent, window, cx| {
-                    if panel.closed_at.take() == Some(event.position) {
-                        return;
+                        .border_color(gpui::transparent_black())
+                        .text_color(if toned { tone } else { c.foreground.into() })
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(div().flex_none().size(px(6.)).rounded_full().bg(tone))
+                    } else {
+                        chip.border_color(c.hair)
+                            .text_color(c.muted_foreground)
+                            .hover(|r| r.bg(c.fill).text_color(c.foreground))
                     }
-                    panel.menu_open = !panel.menu_open;
-                    if panel.menu_open {
-                        panel.menu_focus.focus(window, cx);
-                    }
-                    cx.notify();
-                }),
-            );
-        let menu = self.menu_open.then(|| {
-            let item = |id: &'static str| {
-                div()
-                    .id(id)
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(32.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .text_size(px(14.))
-                    .hover(|r| r.bg(c.fill))
-            };
-            let mut list = div()
-                .id("status-menu")
-                .track_focus(&self.menu_focus)
-                .occlude()
-                // A press anywhere else, or Escape, closes it.
-                .on_mouse_down_out(cx.listener(|panel, event: &gpui::MouseDownEvent, _, cx| {
-                    panel.menu_open = false;
-                    panel.closed_at = Some(event.position);
-                    cx.notify();
-                }))
-                .on_key_down(
-                    cx.listener(|panel, event: &gpui::KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "escape" {
-                            panel.menu_open = false;
-                            panel.editor.focus_handle(cx).focus(window, cx);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    }),
-                )
-                .w(px(224.))
-                .p(px(4.))
-                .rounded(px(12.))
-                .glass(theme)
-                .bg(c.glass_solid);
-            for preset in STATUS_PRESETS {
-                list = list.child(
-                    item(preset)
-                        .child(
-                            div()
-                                .flex_none()
-                                .size(px(8.))
-                                .rounded_full()
-                                .bg(scene::status_colour(preset, c)),
-                        )
-                        .child(div().flex_1().child(preset))
-                        .children(
-                            (status == preset).then(|| {
-                                icon(IconName::Check, 14., 2.).text_color(c.muted_foreground)
-                            }),
-                        )
-                        .on_click(cx.listener(move |panel, _, _, cx| panel.set_status(preset, cx))),
-                );
-            }
-            list =
-                list.child(div().my(px(4.)).h(px(1.)).bg(c.hair))
-                    .child(item("custom").child("Custom…").on_click(
-                        cx.listener(|panel, _, window, cx| panel.start_custom(window, cx)),
-                    ))
-                    .child(
-                        item("clear")
-                            .when(!set, |r| r.opacity(0.5))
-                            .child("Clear status")
-                            .when(set, |r| {
-                                r.on_click(cx.listener(|panel, _, _, cx| panel.set_status("", cx)))
-                            }),
-                    );
-            deferred(anchored().offset(point(px(0.), px(4.))).child(list)).with_priority(1)
-        });
+                })
+                .child(text)
+        };
         div()
             .flex()
             .flex_col()
-            .gap(px(4.))
-            .child(label("Status", theme))
-            .child(div().child(chip).children(menu))
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(STATUS_PRESETS.iter().map(|preset| {
+                        let on = status == *preset;
+                        chip(SharedString::from(*preset), preset.to_string(), on).on_click(
+                            cx.listener(move |panel, _, _, cx| {
+                                panel.set_status(if on { "" } else { preset }, cx)
+                            }),
+                        )
+                    }))
+                    .children(custom.map(|text| {
+                        chip("custom-status".into(), text, true)
+                            .on_click(cx.listener(|panel, _, _, cx| panel.set_status("", cx)))
+                    }))
+                    .child(
+                        chip("custom".into(), "+".into(), false)
+                            .tooltip(|_, cx| {
+                                cx.new(|_| crate::ui::Tooltip("A status of your own".into()))
+                                    .into()
+                            })
+                            .on_click(
+                                cx.listener(|panel, _, window, cx| panel.start_custom(window, cx)),
+                            ),
+                    ),
+            )
             .children(self.custom.as_ref().map(|(field, _)| {
                 div()
                     .raised(theme)
@@ -309,6 +229,8 @@ impl ScenePanel {
             .into_any_element()
     }
 
+    /// The synopsis as text on the panel, not a box: read wrapped, edited
+    /// on one line.
     fn render_synopsis(
         &self,
         theme: &Theme,
@@ -318,53 +240,32 @@ impl ScenePanel {
         let c = theme.colors();
         let editing = self.synopsis.focus_handle(cx).is_focused(window);
         let text = self.editor.read(cx).meta().get("synopsis").to_string();
-        // Read wrapped, as the textarea shows it; edited on one line.
-        let body = if editing {
-            div()
-                .flex()
-                .items_center()
-                .h(px(32.))
-                .child(self.synopsis.clone())
-                .into_any_element()
-        } else {
-            let empty = text.is_empty();
-            div()
-                .min_h(px(84.))
-                .font_family(theme::SERIF)
-                .line_height(px(19.))
-                .text_color(if empty {
-                    c.muted_foreground
-                } else {
-                    c.foreground
-                })
-                .child(if empty {
-                    "What happens here, in a line or two".to_string()
-                } else {
-                    text
-                })
-                .into_any_element()
-        };
+        let empty = text.is_empty();
         let focus = self.synopsis.focus_handle(cx);
         div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .child(label("Synopsis", theme))
-            .child(
-                div()
-                    .id("synopsis")
-                    .raised(theme)
-                    .rounded(px(6.))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .text_size(px(14.))
-                    .cursor_text()
-                    .child(body)
-                    .on_click(move |_, window, cx| focus.focus(window, cx)),
-            )
+            .id("synopsis")
+            .min_h(px(22.))
+            .font_family(theme::SERIF)
+            .text_size(px(15.))
+            .line_height(px(22.))
+            .cursor_text()
+            .map(|body| {
+                if editing {
+                    body.child(self.synopsis.clone())
+                } else if empty {
+                    body.italic()
+                        .text_color(c.placeholder)
+                        .child("What happens here, in a line or two")
+                } else {
+                    body.text_color(c.foreground).child(text)
+                }
+            })
+            .on_click(move |_, window, cx| focus.focus(window, cx))
             .into_any_element()
     }
 
+    /// The writing's headings, two levels deep; the one in view is marked
+    /// by a hairline.
     fn render_contents(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let c = theme.colors();
         let editor = self.editor.read(cx);
@@ -372,37 +273,48 @@ impl ScenePanel {
         if headings.is_empty() {
             return empty("No headings yet", theme);
         }
-        let active = editor.heading_in_view(&headings);
+        let in_view = editor.heading_in_view(&headings);
         let top = headings.iter().map(|h| h.level).min().unwrap_or(1);
+        // The heading in view, or the shown one it falls under.
+        let active = in_view.and_then(|i| (0..=i).rev().find(|&j| headings[j].level <= top + 1));
         div()
             .flex()
             .flex_col()
             .gap(px(2.))
             .px(px(16.))
             .pb(px(24.))
-            .children(headings.into_iter().enumerate().map(|(i, heading)| {
-                let id = heading.id;
-                div()
-                    .id(("heading", i))
-                    .truncate()
-                    .rounded(px(4.))
-                    .py(px(4.))
-                    .pr(px(8.))
-                    .pl(px(8. + (heading.level - top) as f32 * 12.))
-                    .text_size(px(14.))
-                    .text_color(if Some(i) == active {
-                        c.foreground
-                    } else {
-                        c.muted_foreground
-                    })
-                    .hover(|r| r.bg(c.fill).text_color(c.foreground))
-                    .child(heading.text)
-                    .on_click(cx.listener(move |panel, _, window, cx| {
-                        panel
-                            .editor
-                            .update(cx, |editor, cx| editor.reveal_heading(id, window, cx));
-                    }))
-            }))
+            .children(
+                headings
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(_, heading)| heading.level <= top + 1)
+                    .map(|(i, heading)| {
+                        let id = heading.id;
+                        let on = Some(i) == active;
+                        div()
+                            .id(("heading", i))
+                            .truncate()
+                            .rounded_r(px(4.))
+                            .py(px(4.))
+                            .pr(px(8.))
+                            .pl(px(10. + (heading.level - top) as f32 * 12.))
+                            .border_l_2()
+                            .border_color(if on {
+                                c.primary.into()
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .text_size(px(14.))
+                            .text_color(if on { c.foreground } else { c.muted_foreground })
+                            .hover(|r| r.bg(c.fill).text_color(c.foreground))
+                            .child(heading.text)
+                            .on_click(cx.listener(move |panel, _, window, cx| {
+                                panel
+                                    .editor
+                                    .update(cx, |editor, cx| editor.reveal_heading(id, window, cx));
+                            }))
+                    }),
+            )
             .into_any_element()
     }
 
@@ -448,13 +360,6 @@ impl ScenePanel {
     }
 }
 
-fn label(text: &'static str, theme: &Theme) -> impl IntoElement {
-    div()
-        .text_size(px(12.))
-        .text_color(theme.colors().muted_foreground)
-        .child(text)
-}
-
 fn heading(text: &'static str, theme: &Theme) -> impl IntoElement {
     div()
         .pt(px(14.))
@@ -495,14 +400,14 @@ impl Render for ScenePanel {
             .overflow_y_scroll()
             .font_family(theme::system_ui())
             .pb(px(12.))
-            .child(heading("Scene", &theme))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(12.))
+                    .gap(px(14.))
+                    .pt(px(16.))
                     .px(px(16.))
-                    .pb(px(16.))
+                    .pb(px(10.))
                     .child(self.render_status(&theme, cx))
                     .child(self.render_synopsis(&theme, window, cx)),
             )

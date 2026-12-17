@@ -22,7 +22,7 @@ use crate::store::Store;
 use crate::theme::{self, Theme};
 use crate::tiles;
 use crate::ui::field::{FieldEvent, TextField};
-use crate::ui::{Chrome, Tooltip, capsule, tb_btn};
+use crate::ui::{Chrome, Tooltip, tb_btn};
 
 /// How many writings Home shows under the binders.
 const RECENT: usize = 10;
@@ -421,9 +421,8 @@ impl HomeScreen {
                         .flex_none()
                         .text_color(c.placeholder)
                 };
-                crumbs = crumbs
-                    .child(link("crumb-home".into(), "Binders".into(), None))
-                    .child(chevron());
+                // The sidebar's Home is the way out of the binders: the
+                // trail starts at the binder.
                 for (i, part) in parts.iter().enumerate() {
                     if i + 1 == parts.len() {
                         crumbs = crumbs.child(
@@ -449,10 +448,9 @@ impl HomeScreen {
                 crumbs = crumbs.child(
                     div()
                         .flex_none()
-                        .ml(px(6.))
                         .text_size(px(12.))
-                        .text_color(c.muted_foreground)
-                        .child(writings_label(count)),
+                        .text_color(c.placeholder)
+                        .child(format!("· {count}")),
                 );
             }
         }
@@ -488,27 +486,21 @@ impl HomeScreen {
                 }))
                 .render(theme)
         };
-        let primary_fg = c.primary_foreground;
-        let hover = c.primary_hover;
-        let new_writing = div()
-            .id("new-writing")
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(l.control_height + 8.))
-            .rounded_full()
-            .bg(c.primary)
-            .hover(move |s| s.bg(hover))
-            .cursor_pointer()
-            .child(icon(IconName::Plus, 16., 2.).text_color(primary_fg))
-            .tooltip(|_, cx| cx.new(|_| Tooltip("New writing".into())).into())
-            .on_click(cx.listener(move |this, _, window, cx| {
-                let dir = in_dir.clone().unwrap_or_default();
-                this.with_shell(window, cx, move |shell, window, cx| {
-                    shell.create(&dir, "Untitled", window, cx)
-                });
-            }));
+        let new_writing = crate::ui::button(
+            "new-writing",
+            Some(IconName::Plus),
+            "New",
+            crate::ui::ButtonKind::Primary,
+            true,
+            theme,
+        )
+        .tooltip(|_, cx| cx.new(|_| Tooltip("New writing".into())).into())
+        .on_click(cx.listener(move |this, _, window, cx| {
+            let dir = in_dir.clone().unwrap_or_default();
+            this.with_shell(window, cx, move |shell, window, cx| {
+                shell.create(&dir, "Untitled", window, cx)
+            });
+        }));
 
         div()
             .flex()
@@ -520,8 +512,9 @@ impl HomeScreen {
             .pr(px(l.toolbar_pad_right))
             .text_size(px(13.))
             .child(crumbs.flex_1())
-            .child(capsule(theme).children(export).child(new_folder))
-            .child(div().w(px(8.)))
+            .children(export)
+            .child(new_folder)
+            .child(div().w(px(6.)))
             .child(new_writing)
             .into_any_element()
     }
@@ -559,9 +552,10 @@ impl HomeScreen {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let c = theme.colors();
-        let lit = self.selected == Some(index)
-            || self.hovered == Some(index)
-            || self.menu.is_some_and(|(i, _)| i == index);
+        // Selected wears a ring, hovered only the fill, so the two read
+        // apart; the ⋯ button shows on either.
+        let selected = self.selected == Some(index) || self.menu.is_some_and(|(i, _)| i == index);
+        let lit = selected || self.hovered == Some(index);
         let open = tile.clone();
         let menu_at = move |this: &mut Self, at: Point<Pixels>, cx: &mut Context<Self>| {
             this.menu = Some((index, at));
@@ -579,7 +573,13 @@ impl HomeScreen {
             .pb(px(10.))
             .px(px(8.))
             .rounded(px(14.))
-            .when(lit, |d| d.bg(c.fill))
+            .border_2()
+            .border_color(if selected {
+                crate::ui::mix(c.primary.into(), 45.)
+            } else {
+                gpui::transparent_black()
+            })
+            .when(self.hovered == Some(index), |d| d.bg(c.fill))
             .cursor_pointer()
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 let now = if *hovered {
@@ -777,22 +777,13 @@ impl HomeScreen {
     fn menu(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (index, at) = self.menu?;
         let tile = self.all_tiles().get(index)?.clone();
-        let c = theme.colors();
-        let fill = c.fill;
-        let mut list = div()
+        let mut list = crate::ui::menu(theme)
             .id("tile-menu")
             .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.menu = None;
                 cx.notify();
-            }))
-            .w(px(200.))
-            .p(px(4.))
-            .rounded(px(12.))
-            .glass(theme)
-            .bg(c.glass_solid)
-            .font_family(theme::system_ui())
-            .text_size(px(13.));
+            }));
         type Act = fn(&mut HomeScreen, &Tile, &mut Window, &mut Context<HomeScreen>);
         let items: [(&str, &str, bool, Act); 4] = [
             ("Open", "↵", false, |this, tile, window, cx| {
@@ -810,32 +801,16 @@ impl HomeScreen {
         ];
         for (i, (label, key, danger, act)) in items.into_iter().enumerate() {
             if danger {
-                list = list.child(div().h(px(1.)).mx(px(4.)).my(px(4.)).bg(c.hair));
+                list = list.child(crate::ui::menu_rule(theme));
             }
             let tile = tile.clone();
-            list = list.child(
-                div()
-                    .id(i)
-                    .flex()
-                    .items_center()
-                    .h(px(30.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .hover(move |s| s.bg(fill))
-                    .text_color(if danger { c.destructive } else { c.foreground })
-                    .child(div().flex_1().child(label))
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(c.placeholder)
-                            .child(key),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.menu = None;
-                        act(this, &tile, window, cx);
-                        cx.notify();
-                    })),
-            );
+            list = list.child(crate::ui::menu_item(i, label, key, danger, theme).on_click(
+                cx.listener(move |this, _, window, cx| {
+                    this.menu = None;
+                    act(this, &tile, window, cx);
+                    cx.notify();
+                }),
+            ));
         }
         Some(
             deferred(anchored().position(at).snap_to_window().child(list))
@@ -863,7 +838,7 @@ fn writings_label(count: usize) -> String {
     }
 }
 
-fn words_label(words: usize) -> String {
+pub fn words_label(words: usize) -> String {
     match words {
         1 => "1 word".into(),
         _ => format!("{} words", crate::stats::grouped(words)),
@@ -925,6 +900,10 @@ impl Render for HomeScreen {
         } else {
             ("Binders", "Recent")
         };
+        // A heading only tells the two kinds apart: with one, the grid
+        // speaks for itself.
+        let both = !folders.is_empty() && !writings.is_empty();
+        body = body.when(!both, |b| b.pt(px(20.)));
         if !folders.is_empty() {
             let mut grid = div().flex().flex_wrap().gap(px(GAP)).mb(px(26.));
             for (i, tile) in folders.iter().enumerate() {
@@ -933,7 +912,9 @@ impl Render for HomeScreen {
                 }
             }
             body = body
-                .child(Self::section(&theme, folder_title, Some(folders.len())))
+                .when(both, |b| {
+                    b.child(Self::section(&theme, folder_title, Some(folders.len())))
+                })
                 .child(grid);
         }
         if !writings.is_empty() {
@@ -948,12 +929,12 @@ impl Render for HomeScreen {
             }
             let count = self.dir.is_some().then_some(writings.len());
             body = body
-                .child(Self::section(&theme, page_title, count))
+                .when(both, |b| b.child(Self::section(&theme, page_title, count)))
                 .child(grid);
         }
         if folders.is_empty() && writings.is_empty() {
             let empty = if self.dir.is_some() {
-                "Nothing here yet. + makes a writing."
+                "Nothing here yet. New makes a writing."
             } else {
                 "No binders yet. The folder button makes one."
             };

@@ -15,7 +15,7 @@ use crate::library;
 use crate::stats::{StatsEvent, StatsPopover};
 use crate::store::Store;
 use crate::theme;
-use crate::ui::{Chrome, Tooltip, capsule, tb_btn};
+use crate::ui::{Chrome, Tooltip, tb_btn};
 
 /// Paper's byline, as md-editor builds it: the folder, then when the writing
 /// was last modified (`Dec 15, 12:48 PM`).
@@ -76,6 +76,10 @@ pub struct WritingScreen {
     /// Where the press that closed the popover from outside was: that same
     /// press landing on the word count mustn't open it again.
     stats_closed_at: Option<gpui::Point<gpui::Pixels>>,
+    /// The toolbar's ⋯ menu (history, export) is open; and where the press
+    /// that closed it from outside was, as for the popover.
+    more_open: bool,
+    more_closed_at: Option<gpui::Point<gpui::Pixels>>,
 }
 
 impl WritingScreen {
@@ -113,6 +117,8 @@ impl WritingScreen {
             others: 0,
             stats: None,
             stats_closed_at: None,
+            more_open: false,
+            more_closed_at: None,
         }
     }
 
@@ -197,6 +203,51 @@ impl WritingScreen {
         cx.notify();
     }
 
+    /// The ⋯ menu under its button: the rarer things a writing does.
+    fn more_menu(&self, theme: &crate::theme::Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        use crate::ui::{menu, menu_item};
+        let item = |id: &'static str,
+                    label: &'static str,
+                    key: String,
+                    action: fn() -> Box<dyn gpui::Action>| {
+            menu_item(id, label, key, false, theme).on_click(cx.listener(
+                move |screen, _, window, cx| {
+                    screen.more_open = false;
+                    window.dispatch_action(action(), cx);
+                    cx.notify();
+                },
+            ))
+        };
+        div()
+            .absolute()
+            .top(px(40.))
+            .right_0()
+            .child(
+                gpui::deferred(
+                    gpui::anchored().anchor(gpui::Anchor::TopRight).child(
+                        menu(theme)
+                            .id("more-menu")
+                            .occlude()
+                            .on_mouse_down_out(cx.listener(
+                                |screen, event: &gpui::MouseDownEvent, _, cx| {
+                                    screen.more_open = false;
+                                    screen.more_closed_at = Some(event.position);
+                                    cx.notify();
+                                },
+                            ))
+                            .child(item("history", "History", shortcut("U"), || {
+                                Box::new(crate::shell::ToggleHistory)
+                            }))
+                            .child(item("export", "Export…", String::new(), || {
+                                Box::new(crate::shell::Export)
+                            })),
+                    ),
+                )
+                .with_priority(1),
+            )
+            .into_any_element()
+    }
+
     pub fn editor(&self) -> &Entity<EditorView> {
         &self.editor
     }
@@ -228,51 +279,50 @@ impl Render for WritingScreen {
             )
         };
         let goal = crate::stats::active_goal(store, library_name.as_deref(), words);
-        // `saveLabel`: quiet unless a save failed, which is the one state that
-        // needs the writer; clicking it tries again.
+        // `saveLabel`, as a dot beside the title: muted while editing, green
+        // once saved, its words in the tooltip. A failed save is the one
+        // state that needs the writer, so it's spelled out and clicking it
+        // tries again.
         let failed = matches!(status, SaveStatus::Failed(_));
-        let save_label = match &status {
-            SaveStatus::Untouched => None,
-            SaveStatus::Editing => Some("Editing…".to_string()),
-            SaveStatus::Saved(at) => Some(format!("Saved {}", crate::home::when(*at))),
-            SaveStatus::Failed(_) => Some("Couldn’t save · Try again".to_string()),
-        };
-        let save_tip: Option<SharedString> = match &status {
-            SaveStatus::Failed(error) => Some(format!("Not saved: {error}").into()),
-            _ => None,
-        };
         let editor = self.editor.clone();
-        // Always there, empty until the first edit, so the title doesn't
-        // move when the label appears.
-        let save_label = {
-            let label = save_label.unwrap_or_default();
-            div()
-                .id("save-status")
-                .flex_none()
-                // Wide enough for "Saved 40 min ago", so the title doesn't
-                // shift as the label changes.
-                .min_w(px(120.))
-                .max_w(px(28. * 7.))
-                .text_right()
-                .truncate()
-                .text_size(px(12.))
-                .text_color(if failed {
-                    c.destructive
-                } else {
-                    c.muted_foreground
-                })
-                .when(failed, |label| {
-                    label
+        let save_status: Option<gpui::AnyElement> = match &status {
+            SaveStatus::Untouched => None,
+            SaveStatus::Failed(error) => {
+                let tip: SharedString = format!("Not saved: {error}").into();
+                Some(
+                    div()
+                        .id("save-status")
+                        .flex_none()
+                        .text_size(px(12.))
+                        .text_color(c.destructive)
                         .cursor_pointer()
                         .hover(|l| l.underline())
                         .on_click(move |_, _, cx| {
                             editor.update(cx, |editor, cx| editor.save_if_dirty(cx));
                         })
-                })
-                .when_some(save_tip, |label, tip| {
-                    label.tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone())).into())
-                })
-                .child(label)
+                        .tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone())).into())
+                        .child("Couldn’t save · Try again")
+                        .into_any_element(),
+                )
+            }
+            SaveStatus::Editing | SaveStatus::Saved(_) => {
+                let (colour, tip): (gpui::Hsla, SharedString) = match &status {
+                    SaveStatus::Saved(at) => (
+                        gpui::Hsla::from(c.success).opacity(0.7),
+                        format!("Saved {}", crate::home::when(*at)).into(),
+                    ),
+                    _ => (c.placeholder.into(), "Editing…".into()),
+                };
+                Some(
+                    div()
+                        .id("save-status")
+                        .flex_none()
+                        .p(px(4.))
+                        .tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone())).into())
+                        .child(div().size(px(6.)).rounded_full().bg(colour))
+                        .into_any_element(),
+                )
+            }
         };
 
         // The paper's own toolbar: the library on the left, the writing's
@@ -302,7 +352,11 @@ impl Render for WritingScreen {
             }))
             .pr(px(l.toolbar_pad_right))
             .child(
-                capsule(&theme)
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(2.))
                     .child(
                         tb_btn(
                             "back",
@@ -349,23 +403,16 @@ impl Render for WritingScreen {
                             } else {
                                 name
                             }),
-                    ),
-            )
-            .child(save_label)
-            .child(
-                capsule(&theme)
-                    .child(
-                        tb_btn(
-                            "history",
-                            IconName::History,
-                            format!("History · {}", shortcut("U")),
-                        )
-                        .pressed(self.history_open)
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(crate::shell::ToggleHistory), cx)
-                        })
-                        .render(&theme),
                     )
+                    .children(save_status),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(2.))
                     .child(
                         tb_btn(
                             "scene",
@@ -377,16 +424,26 @@ impl Render for WritingScreen {
                             window.dispatch_action(Box::new(crate::shell::ToggleScene), cx)
                         })
                         .render(&theme),
-                    ),
-            )
-            .child(
-                capsule(&theme).child(
-                    tb_btn("export", IconName::Share, "Export")
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(crate::shell::Export), cx)
-                        })
-                        .render(&theme),
-                ),
+                    )
+                    .child(
+                        div()
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|screen, event: &gpui::MouseDownEvent, _, cx| {
+                                    if screen.more_closed_at.take() == Some(event.position) {
+                                        return;
+                                    }
+                                    screen.more_open = !screen.more_open;
+                                    cx.notify();
+                                }),
+                            )
+                            .child(
+                                tb_btn("more", IconName::Ellipsis, "More")
+                                    .pressed(self.more_open || self.history_open)
+                                    .render(&theme),
+                            ),
+                    )
+                    .children(self.more_open.then(|| self.more_menu(&theme, cx))),
             );
 
         // Floats over the last lines of the page, so the text shows through.
@@ -413,13 +470,14 @@ impl Render for WritingScreen {
             .child(
                 div()
                     .id("command-pill")
+                    .group("command-pill")
                     // Its clicks are its own, not the writing's under it.
                     .occlude()
                     .when(fade, |pill| pill.opacity(0.).hover(|pill| pill.opacity(1.)))
                     .glass(&theme)
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(4.))
                     .h(px(40.))
                     .px(px(4.))
                     .rounded_full()
@@ -479,7 +537,10 @@ impl Render for WritingScreen {
                     .child(
                         div()
                             .id("commands")
-                            .flex()
+                            // Shown on the pill's hover: the count is what
+                            // stays on the page.
+                            .hidden()
+                            .group_hover("command-pill", |s| s.flex())
                             .items_center()
                             .h(px(32.))
                             .px(px(12.))

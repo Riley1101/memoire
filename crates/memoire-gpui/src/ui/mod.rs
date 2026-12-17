@@ -1,6 +1,6 @@
 //! The Svelte app's chrome classes (`app.css`), one helper each and with the
 //! same values, so screens are assembled from the same parts: the `.well` a
-//! side panel sits in, the `.lifted` paper, `.glass` capsules of `.tb-btn`s.
+//! side panel sits in, the `.lifted` paper, `.tb-btn`s.
 
 pub mod field;
 pub mod text_layout;
@@ -92,23 +92,6 @@ pub trait Chrome: Styled + Sized {
 }
 
 impl<E: Styled> Chrome for E {}
-
-/// `.capsule.glass`: a pill of toolbar buttons. Only the rim shadow, as
-/// `.capsule.glass` overrides `.glass`'s drop shadow.
-pub fn capsule(theme: &Theme) -> Div {
-    let c = theme.colors();
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(3.))
-        .p(px(3.))
-        .rounded_full()
-        .bg(c.glass)
-        .border_1()
-        .border_color(c.hair)
-        .shadow(vec![shadow(0., 1., 0., 0., c.glass_rim, true)])
-}
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -417,4 +400,55 @@ pub fn button(
     } else {
         b.opacity(0.5)
     }
+}
+
+/// A context menu's panel: the tile menu's and the writing's ⋯ menu. The
+/// caller adds the id, the close on a press outside, and its items.
+pub fn menu(theme: &Theme) -> Div {
+    let c = theme.colors();
+    div()
+        .w(px(200.))
+        .p(px(4.))
+        .rounded(px(12.))
+        .glass(theme)
+        .bg(c.glass_solid)
+        .font_family(theme::system_ui())
+        .text_size(px(13.))
+}
+
+/// One item in a [`menu`]: its label and shortcut. The caller adds the click.
+pub fn menu_item(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    key: impl Into<SharedString>,
+    danger: bool,
+    theme: &Theme,
+) -> gpui::Stateful<Div> {
+    let c = theme.colors();
+    let fill = c.fill;
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .h(px(30.))
+        .px(px(8.))
+        .rounded(px(6.))
+        .hover(move |s| s.bg(fill))
+        .text_color(if danger { c.destructive } else { c.foreground })
+        .child(div().flex_1().child(label.into()))
+        .child(
+            div()
+                .text_size(px(11.5))
+                .text_color(c.placeholder)
+                .child(key.into()),
+        )
+}
+
+/// The hairline before a [`menu`]'s destructive item.
+pub fn menu_rule(theme: &Theme) -> Div {
+    div()
+        .h(px(1.))
+        .mx(px(4.))
+        .my(px(4.))
+        .bg(theme.colors().hair)
 }

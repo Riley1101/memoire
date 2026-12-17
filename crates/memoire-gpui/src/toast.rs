@@ -195,20 +195,20 @@ impl Render for Toasts {
             };
             let action = toast.action.as_ref().map(|(label, f)| {
                 let f = f.clone();
-                let hover = c.primary_hover;
+                // Text, not a filled button: a toast never outweighs the page.
+                let (hover, fill) = (c.primary_hover, c.fill);
                 div()
                     .id(("toast-action", id))
                     .flex()
                     .flex_none()
                     .items_center()
                     .h(px(26.))
-                    .px(px(10.))
+                    .px(px(8.))
                     .rounded(px(6.))
-                    .bg(c.primary)
-                    .text_color(c.primary_foreground)
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .hover(move |s| s.bg(hover))
+                    .text_color(c.primary)
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .hover(move |s| s.bg(fill).text_color(hover))
                     .cursor_pointer()
                     .child(label.clone())
                     .on_click(cx.listener(move |toasts, _, window, cx| {

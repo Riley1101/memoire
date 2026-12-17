@@ -1,7 +1,7 @@
 //! Recently deleted, a page in Home's place with the library beside it: what
 //! was deleted, put back or gone for good. Deleting forever is the one thing
 //! in the app that can't be undone, so it asks first, in a bar at the foot of
-//! the page, with Cancel as the default.
+//! the page, with Cancel as the default. What's done is said in a toast.
 //!
 //! Keys: ↑ ↓ pick an item, ↵ puts it back, ⌫ deletes it forever (after
 //! asking), Esc goes back. While asking, Tab moves between Cancel and Delete
@@ -17,7 +17,8 @@ use std::path::PathBuf;
 
 use crate::icons::{IconName, icon};
 use crate::theme::{self, Theme};
-use crate::ui::{Chrome, Tooltip, capsule};
+use crate::toast::{self, Toast};
+use crate::ui::{Chrome, Tooltip};
 use crate::versions::Versions;
 
 actions!(trash, [Up, Down, PutBack, DeleteForever, Toggle, Cancel]);
@@ -61,8 +62,6 @@ pub struct TrashScreen {
     confirming: Option<Confirm>,
     /// While asking: whether Delete, not Cancel, is the lit button.
     armed: bool,
-    /// The last thing done, said in the footer.
-    notice: Option<String>,
     scroll: ScrollHandle,
     focus: FocusHandle,
 }
@@ -118,23 +117,25 @@ impl TrashScreen {
             hovered: None,
             confirming: None,
             armed: false,
-            notice: None,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
         };
-        screen.refresh();
+        screen.refresh(cx);
         screen
     }
 
     /// Reads the trash again: something was put back from elsewhere.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        self.refresh();
+        self.refresh(cx);
         cx.notify();
     }
 
-    fn refresh(&mut self) {
+    fn refresh(&mut self, cx: &mut App) {
         self.entries = trash::list(&self.content_dir).unwrap_or_else(|error| {
-            self.notice = Some(format!("Couldn't read the trash: {error}"));
+            toast::show(
+                Toast::error("Couldn't read the trash").description(error.to_string()),
+                cx,
+            );
             Vec::new()
         });
         self.selected = self.selected.min(self.entries.len().saturating_sub(1));
@@ -154,10 +155,14 @@ impl TrashScreen {
         let Some(entry) = self.entries.get(ix).cloned() else {
             return;
         };
-        self.notice = Some(match put_back(&self.content_dir, &entry, cx) {
-            Ok(said) | Err(said) => said,
-        });
-        self.refresh();
+        toast::show(
+            match put_back(&self.content_dir, &entry, cx) {
+                Ok(said) => Toast::success(said),
+                Err(said) => Toast::error(said),
+            },
+            cx,
+        );
+        self.refresh(cx);
         cx.emit(TrashEvent::Restored);
         cx.notify();
     }
@@ -165,7 +170,6 @@ impl TrashScreen {
     fn ask(&mut self, confirm: Confirm, cx: &mut Context<Self>) {
         self.confirming = Some(confirm);
         self.armed = false;
-        self.notice = None;
         cx.notify();
     }
 
@@ -174,27 +178,32 @@ impl TrashScreen {
             return;
         };
         if delete {
-            self.notice = Some(match confirm {
+            let said = match confirm {
                 Confirm::One(entry) => match trash::purge(&self.content_dir, &entry.id) {
                     Ok(_) => {
                         cx.update_global::<Versions, _>(|versions, _| {
                             versions.update(|history| trash::forget_history(&entry.id, history))
                         });
-                        format!("Deleted “{}” forever.", label(&entry.original_path))
+                        Toast::success(format!("Deleted “{}” forever", label(&entry.original_path)))
                     }
-                    Err(error) => format!("Couldn't delete that for good: {error}"),
+                    Err(error) => {
+                        Toast::error("Couldn't delete that for good").description(error.to_string())
+                    }
                 },
                 Confirm::All => match trash::purge_all(&self.content_dir) {
                     Ok(n) => {
                         cx.update_global::<Versions, _>(|versions, _| {
                             versions.update(trash::forget_all_histories)
                         });
-                        format!("Trash emptied: {} removed.", plural(n, "item"))
+                        Toast::success(format!("Trash emptied: {} removed", plural(n, "item")))
                     }
-                    Err(error) => format!("Couldn't empty the trash: {error}"),
+                    Err(error) => {
+                        Toast::error("Couldn't empty the trash").description(error.to_string())
+                    }
                 },
-            });
-            self.refresh();
+            };
+            toast::show(said, cx);
+            self.refresh(cx);
         }
         cx.notify();
     }
@@ -250,38 +259,39 @@ impl TrashScreen {
             TrashKind::File => IconName::FileText,
         };
         let busy = self.confirming.is_some();
+        // Quiet text, shown on the row in hand: Put back in the accent,
+        // Delete red only under the pointer.
         let actions = (lit && !busy).then(|| {
-            let (destructive, muted) = (c.destructive, c.muted_foreground);
-            let group: gpui::SharedString = format!("forever-{ix}").into();
+            let (destructive, primary_hover) = (c.destructive, c.primary_hover);
+            let link = |id: (&'static str, usize), text: &'static str| {
+                div()
+                    .id(id)
+                    .px(px(6.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .cursor_pointer()
+                    .child(text)
+            };
             div()
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(4.))
+                .gap(px(6.))
                 .child(
-                    small_button(theme, ("back", ix), "Put back").on_click(cx.listener(
-                        move |screen, _, _, cx| {
+                    link(("back", ix), "Put back")
+                        .text_color(c.primary)
+                        .hover(move |s| s.text_color(primary_hover))
+                        .on_click(cx.listener(move |screen, _, _, cx| {
                             screen.selected = ix;
                             screen.put_back(ix, cx);
-                        },
-                    )),
+                        })),
                 )
                 .child(
-                    div()
-                        .id(("forever", ix))
-                        .group(group.clone())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(26.))
-                        .rounded(px(6.))
-                        .hover(move |s| s.bg(c.fill))
-                        .cursor_pointer()
-                        .child(
-                            icon(IconName::Trash2, 14., 1.7)
-                                .text_color(muted)
-                                .group_hover(group, move |s| s.text_color(destructive)),
-                        )
+                    link(("forever", ix), "Delete")
+                        .text_color(c.muted_foreground)
+                        .hover(move |s| s.text_color(destructive))
                         .tooltip(|_, cx| cx.new(|_| Tooltip("Delete forever…".into())).into())
                         .on_click(cx.listener(move |screen, _, _, cx| {
                             if let Some(entry) = screen.entries.get(ix).cloned() {
@@ -385,7 +395,7 @@ impl TrashScreen {
                 ),
                 true,
             )),
-            None => self.notice.clone().map(|n| (n, false)),
+            None => None,
         }
     }
 
@@ -393,28 +403,18 @@ impl TrashScreen {
         let c = theme.colors();
         let l = theme.layout();
         let empty = (!self.entries.is_empty()).then(|| {
-            let (foreground, muted) = (c.foreground, c.muted_foreground);
-            capsule(theme).child(
-                div()
-                    .id("empty")
-                    .group("empty")
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .h(px(l.control_height))
-                    .px(px(12.))
-                    .rounded_full()
-                    .text_color(c.muted_foreground)
-                    .hover(move |s| s.text_color(foreground))
-                    .cursor_pointer()
-                    .child(
-                        icon(IconName::Trash2, 14., 1.7)
-                            .text_color(muted)
-                            .group_hover("empty", move |s| s.text_color(foreground)),
-                    )
-                    .child("Empty trash…")
-                    .on_click(cx.listener(|screen, _, _, cx| screen.ask(Confirm::All, cx))),
-            )
+            let foreground = c.foreground;
+            div()
+                .id("empty")
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .text_size(px(12.5))
+                .text_color(c.muted_foreground)
+                .hover(move |s| s.text_color(foreground))
+                .cursor_pointer()
+                .child("Empty trash…")
+                .on_click(cx.listener(|screen, _, _, cx| screen.ask(Confirm::All, cx)))
         });
         div()
             .flex()
@@ -435,7 +435,14 @@ impl TrashScreen {
                     .ml(px(6.))
                     .text_size(px(12.))
                     .text_color(c.muted_foreground)
-                    .child(plural(self.entries.len(), "item")),
+                    .child(if self.entries.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "{} · kept {RETENTION_DAYS} days",
+                            plural(self.entries.len(), "item")
+                        )
+                    }),
             )
             .children(empty)
             .into_any_element()
@@ -528,30 +535,6 @@ fn button(
         .child(label)
 }
 
-/// A row's own button.
-fn small_button(
-    theme: &Theme,
-    id: impl Into<gpui::ElementId>,
-    label: &'static str,
-) -> gpui::Stateful<gpui::Div> {
-    let c = theme.colors();
-    let hover = c.primary_hover;
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .h(px(26.))
-        .px(px(10.))
-        .rounded(px(6.))
-        .bg(c.primary)
-        .text_color(c.primary_foreground)
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .hover(move |b| b.bg(hover))
-        .cursor_pointer()
-        .child(label)
-}
-
 impl Focusable for TrashScreen {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -599,16 +582,7 @@ impl Render for TrashScreen {
                 .track_scroll(&self.scroll)
                 .px(px(24.))
                 .pb(px(24.))
-                .child(
-                    div()
-                        .px(px(12.))
-                        .pb(px(10.))
-                        .text_size(px(12.))
-                        .text_color(c.muted_foreground)
-                        .child(format!(
-                            "Kept for {RETENTION_DAYS} days, then gone for good."
-                        )),
-                )
+                .pt(px(4.))
                 .children(rows)
                 .into_any_element()
         };

@@ -261,19 +261,22 @@ same format, so:
 
 Ctrl+Shift+O, the toolbar's panel button or the command menu opens it at the
 paper's right; whether it's open is remembered across writings (`outlineOpen`).
-It holds the scene's status (presets, a custom one, or none) and synopsis, both
-written to the writing's front matter (`scene.rs` keeps every other field as it
-was); the contents, with the heading in view lit; and the writings that link
-here, found on a background thread. Notes and "In this scene" wait for the
+It holds the scene's status as a row of chips (a click sets a preset, a second
+clears it; + asks for one of the writer's own, which shows as a chip of its
+own) and the synopsis as plain serif text, edited in place, both written to
+the writing's front matter (`scene.rs` keeps every other field as it was); the
+contents, two levels deep, with a hairline at the heading in view; and the
+writings that link here, found on a background thread. Notes and "In this scene" wait for the
 features behind them.
 
 ## Trash
 
-"Recently deleted" in the library, or the command menu, opens the trash as a
-page in Home's place, the library beside it with its row lit (an open writing
+The trash icon at the library's foot, or the command menu, opens the trash as
+a page in Home's place, the library beside it with the icon lit (an open writing
 is saved and closed first, as for settings). Each item is a row: what it was,
 where it lived, when it went; the row under the pointer or selected shows Put
-back and a delete-forever button. Empty trash… sits in the top bar. Keys: ↑ ↓
+back and Delete as text. The top bar says how many and that they're kept 30
+days, with Empty trash… at its end. What's done is said in a toast. Keys: ↑ ↓
 pick, ↵ puts back, ⌫ asks to delete forever, Esc goes back to the binder or
 folder Home was showing. Deleting forever asks in a bar at the foot of the
 page, with Cancel lit; Tab lights Delete forever instead. Double-click puts an
@@ -288,7 +291,7 @@ Anything past the 30 days goes at startup, as in Tauri.
 
 `toast.rs`, after `toast.js` over svelte-sonner: a stack in the bottom-right
 corner, newest at the bottom, three at most. Success and error kinds, each a
-message, an optional line under it and an optional button (Undo). Each goes
+message, an optional line under it and an optional text action (Undo). Each goes
 after 4 s, but not while the pointer is over the stack; ones that came due go
 1.5 s after it leaves. A close button shows on hover. `toast::show(Toast, cx)`
 from anywhere. Failures that only went to stderr before (opening, making,
@@ -299,10 +302,13 @@ toasts now. Sticky toasts, keys and Try again come when something needs them.
 ## Word count and goals
 
 `stats.rs` and `goals.rs`, after `editor-stats.svelte` and `writingState`.
-The command bar's count ("N of M words" with a selection) opens a popover:
-words, characters other than whitespace, reading time at 238 words a minute,
-then Today, This writing and the binder, each with a goal field (saved as
-typed; Enter or Escape closes), a line and a bar that turns green when met.
+The command bar is one pill, the count ("N of M words" with a selection), with
+⌘K beside it only while the pointer is over it. The count opens a popover:
+words, characters other than whitespace, reading time at 238 words a minute
+("4 h 31 min" past the hour), then only the goals that are set, each a line
+and a bar that turns green when met. "Set a goal…" (or "Edit goals") shows a
+field for Today, This writing and the binder, saved as typed; Enter or Escape
+closes.
 A ring beside the count shows this writing's goal, else today's. Goals and
 the daily tally are where the Svelte app keeps them in the `writing` object
 (`dailyGoal`, `sceneGoals`, `projectGoals`, `log`), so both apps share them.
@@ -320,20 +326,35 @@ and writing the same `config.yaml` (`sync_provider`, `github_repo`,
 network calls need tokio: they run on a two-thread runtime of their own and
 are awaited from GPUI; git's blocking calls go to its blocking pool.
 
-- Settings → Cloud sync: preferred storage (This machine, GitHub, Dropbox).
-  GitHub signs in with the device code (the page opens, the code shows with
+- Settings → Cloud sync: one card, "Sync with" (This machine, GitHub,
+  Dropbox) at its head and the account under it. GitHub signs in with the device code (the page opens, the code shows with
   Copy, Cancel), then owner/repo with Save and Import, the changes and a
   commit message with Commit & Push. Dropbox signs in through the browser,
   then its folder with Save and Pull, the changes and Push. Each has
   auto-push on exit. A session that can't be read says why in the pane, not
   in a toast at every launch.
-- The library's foot: Publish with the count to send while there's
-  something, else "Synced to …" or "… not set up". Publish in ⌘K too. Both go
-  to the preferred storage only.
+- The library's foot is a strip of icons: Settings, the trash and, with a
+  provider picked, sync. Sync wears a badge, the count to publish or a dot
+  while not set up; its tooltip says which. A click publishes, or opens the
+  Cloud sync pane when not set up. Publish in ⌘K too. Both go to the
+  preferred storage only.
 - Closing the window with auto-push on: the window waits for the push, a
   toast says so, then the app quits; closing again quits at once.
 - Results and failures are toasts. Avatars are the initial: fetching the
   picture isn't worth it.
+
+## Writing toolbar and library header
+
+The writing's toolbar is plain icons, no capsules: back and the library on the
+left, the title with the save state as a dot beside it (grey while editing,
+green once saved, the time in its tooltip; a failed save is still spelled out
+and clickable), the scene panel and a ⋯ menu (History, Export…) on the right.
+The tile menu and the ⋯ menu share `ui::menu` and `ui::menu_item`.
+
+The library's top bar is the trail from the binder (the sidebar's Home is the
+way out), its count, the export and new-folder icons, and New as the one
+filled button. Section headings show only when a page holds both folders and
+writings. A selected tile wears a ring; hovering only fills it.
 
 ## Review fixes (Dec 2026)
 
