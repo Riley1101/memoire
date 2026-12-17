@@ -22,7 +22,7 @@ use crate::store::Store;
 use crate::theme::{self, Theme};
 use crate::tiles;
 use crate::ui::field::{FieldEvent, TextField};
-use crate::ui::{Chrome, Tooltip, tb_btn};
+use crate::ui::{Chrome, Tooltip, capsule, tb_btn};
 
 /// How many writings Home shows under the binders.
 const RECENT: usize = 10;
@@ -496,7 +496,7 @@ impl HomeScreen {
             .flex_none()
             .items_center()
             .justify_center()
-            .size(px(l.control_height))
+            .size(px(l.control_height + 8.))
             .rounded_full()
             .bg(c.primary)
             .hover(move |s| s.bg(hover))
@@ -520,9 +520,8 @@ impl HomeScreen {
             .pr(px(l.toolbar_pad_right))
             .text_size(px(13.))
             .child(crumbs.flex_1())
-            .children(export)
-            .child(new_folder)
-            .child(div().w(px(4.)))
+            .child(capsule(theme).children(export).child(new_folder))
+            .child(div().w(px(8.)))
             .child(new_writing)
             .into_any_element()
     }

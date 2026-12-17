@@ -1235,7 +1235,9 @@ impl ExportDialog {
                         .rounded_full()
                         .cursor_pointer()
                         .text_size(px(12.))
-                        .when(on, |chip| chip.bg(c.foreground).text_color(c.paper))
+                        .when(on, |chip| {
+                            chip.bg(c.primary).text_color(c.primary_foreground)
+                        })
                         .when(!on, |chip| chip.bg(c.fill))
                         .child(label)
                         .child(div().opacity(0.6).child(count.to_string()))

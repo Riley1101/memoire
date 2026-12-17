@@ -134,7 +134,7 @@ impl SettingsScreen {
                         .flex_none()
                         .text_color(c.muted_foreground)
                         .into_any_element(),
-                    "Writings".to_string(),
+                    "Home".to_string(),
                 )
                 .text_color(c.muted_foreground)
                 .on_click(move |_, window, cx| {

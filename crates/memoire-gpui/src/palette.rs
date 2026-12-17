@@ -39,6 +39,8 @@ pub enum Choice {
     /// A new untitled writing there.
     NewWriting,
     GoHome,
+    /// Back to the binder or folder the open writing is in.
+    GoBack,
     Save,
     ToggleLibrary,
     ToggleHistory,
@@ -227,6 +229,13 @@ impl Palette {
                     "home leave close :q",
                     Some(shortcut("Shift+H")),
                     Choice::GoHome,
+                ),
+                (
+                    IconName::ArrowLeft,
+                    "Back to its folder",
+                    "back folder binder up return",
+                    Some(crate::writing::shortcut_back().to_string()),
+                    Choice::GoBack,
                 ),
                 (
                     IconName::Save,

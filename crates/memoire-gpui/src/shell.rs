@@ -409,6 +409,16 @@ impl Shell {
         cx.notify();
     }
 
+    /// From a writing, back to the binder or folder it's in (Home for one at
+    /// the top).
+    pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.open_name.clone() else {
+            return;
+        };
+        let folder = name.rsplit_once('/').map(|(dir, _)| dir.to_string());
+        self.go_home(folder, window, cx);
+    }
+
     /// Closes the open writing, saving it first: whether one was open. A
     /// writing that couldn't be saved stays open, its error showing, rather
     /// than go with its edits.
@@ -491,6 +501,7 @@ impl Shell {
             Choice::Create(title) => self.create(target, &title, window, cx),
             Choice::NewWriting => self.create(target, "Untitled", window, cx),
             Choice::GoHome => self.go_home(None, window, cx),
+            Choice::GoBack => self.go_back(window, cx),
             Choice::Save => {
                 if let Some(screen) = &self.writing {
                     let editor = screen.read(cx).editor().clone();
@@ -971,12 +982,8 @@ impl Render for Shell {
             }))
             // From a writing, back to the binder or folder it's in.
             .on_action(cx.listener(|shell, _: &GoBack, window, cx| {
-                let Some(name) = shell.open_name.clone() else {
-                    return;
-                };
                 shell.close_palette(window, cx);
-                let folder = name.rsplit_once('/').map(|(dir, _)| dir.to_string());
-                shell.go_home(folder, window, cx);
+                shell.go_back(window, cx);
             }))
             .on_action(
                 cx.listener(|shell, _: &ToggleHistory, window, cx| {

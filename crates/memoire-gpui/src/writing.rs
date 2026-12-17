@@ -238,32 +238,31 @@ impl Render for WritingScreen {
             }))
             .pr(px(l.toolbar_pad_right))
             .child(
-                capsule(&theme).child(
-                    tb_btn(
-                        "back",
-                        IconName::ArrowLeft,
-                        format!("Back to {back} · {}", shortcut_back()),
+                capsule(&theme)
+                    .child(
+                        tb_btn(
+                            "back",
+                            IconName::ArrowLeft,
+                            format!("Back to {back} · {}", shortcut_back()),
+                        )
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::shell::GoBack), cx)
+                        })
+                        .render(&theme),
                     )
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(crate::shell::GoBack), cx)
-                    })
-                    .render(&theme),
-                ),
-            )
-            .child(
-                capsule(&theme).child(
-                    tb_btn(
-                        "library",
-                        IconName::PanelLeft,
-                        format!("Library · {}", shortcut("\\")),
-                    )
-                    // Docked beside the paper, or open over it as a sheet.
-                    .pressed(library_open)
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(crate::shell::ToggleLibrary), cx)
-                    })
-                    .render(&theme),
-                ),
+                    .child(
+                        tb_btn(
+                            "library",
+                            IconName::PanelLeft,
+                            format!("Library · {}", shortcut("\\")),
+                        )
+                        // Docked beside the paper, or open over it as a sheet.
+                        .pressed(library_open)
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::shell::ToggleLibrary), cx)
+                        })
+                        .render(&theme),
+                    ),
             )
             .child(
                 div()
@@ -431,10 +430,10 @@ impl Render for WritingScreen {
 }
 
 /// The back shortcut as the platform writes it.
-fn shortcut_back() -> &'static str {
+pub fn shortcut_back() -> &'static str {
     if cfg!(target_os = "macos") {
         "⌘["
     } else {
-        "Alt+←"
+        "Alt+Left"
     }
 }
