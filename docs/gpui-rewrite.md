@@ -38,7 +38,7 @@ Run: `cargo run -p memoire-gpui -- path/to/writing.md`
 | 1 | **Editor spike**: caret, selection, typing, IME, undo, marks through `editor-core` commands; virtualised scrolling | done; IME confirmed on Hyprland |
 | 2 | **Foundations for an identical UI**: design tokens generated from `app.css`, `localStorage` carried over, bundled fonts, icons, component kit, window frame | in progress (below) |
 | 3 | **Writing screen** (`[lexical]`), the screen used all day: paper surface per flavour, title and byline, Markdown styles, autosave and version history through `memoire-core`, toolbar and command bar, find, outline, stats and goals, scene info, focus mode, smart punctuation and auto-pair, spellcheck, link popover, slash menu, history, backlinks, margin notes, codex mentions | |
-| 4 | **Home and library** (`/`): binder sidebar and tree with drag and drop, cards and timeline, recents, new-writing and move pickers, trash | |
+| 4 | **Home and library** (`/`): redesigned as folders and pages (below): binder sidebar and tree with drag to move, recents, trash | in progress |
 | 5 | **Overlays**: ⌘K, project search, shortcuts, import and export dialogs, toasts, the closing screen | |
 | 6 | **Other screens**: settings, binders, codex | |
 | 7 | **AI**: assistant, chat, Revise, grammar, all on OpenRouter | |
@@ -382,3 +382,38 @@ go in the store under `export` and the book's in the binder's
 `.compile.json`, both as the web app keeps them.
 There's no toast system yet, so the dialog itself reports the file written,
 with "Show in folder".
+
+## Home and binders (Dec 2026)
+
+Home and the library are redesigned for this app rather than ported: a file
+manager of folders and pages, in the app's own tokens (`frame`, `well`,
+`page`, the binder colours, the accent), so it follows the theme, accent and
+style the writer picks.
+
+- **Home** (`home.rs`): the binders as folders, then the ten writings edited
+  last as pages. A binder or a folder in one shows its folders, then its
+  writings in book order (`Library::children`, the order the export uses).
+  A breadcrumb (Binders › Novel › Part 1) leads back up.
+- **Tiles** (`tiles.rs`): an open folder drawn with paths in its binder's
+  colour, with up to two pages tucked in and a badge for when it was last
+  edited; a page with its top corner folded down, showing the writing's
+  title and opening words (`editor::first_words`). Tiles show how many
+  writings a folder holds; the word count appears on hover. A status dot
+  uses the scene panel's colours.
+- **Actions**: a click opens; right-click or the hover ⋯ opens Open, Rename
+  (F2, inline, a click elsewhere keeps the name), Show in folder and Move to
+  trash (Delete). The top bar has Export (in a binder), New folder (New
+  binder on Home, then straight into renaming) and New writing. Dropping a
+  page on a folder, on the screen or in the sidebar, moves the writing.
+  Moves and renames keep version history keyed to the new path
+  (`Shell::relocate`) and follow `lastWriting`.
+- **Sidebar** (`library.rs`): search, Home, then the binders as a tree that
+  opens down to the folder showing, each row a drop target, then Recently
+  deleted and Settings.
+- **Keys**: arrows move between tiles (up and down to the nearest tile in
+  the row above or below), ↵ opens, ⌫ or esc goes up a level.
+
+Not yet: reordering writings by drag (it means writing `order` into each
+writing's front matter), setting a status, duplicating or "Move to…" from
+the menu, dimming writings the export leaves out, and the codex. Type to
+find moved to ⌘K.

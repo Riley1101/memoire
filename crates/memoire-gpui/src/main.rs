@@ -19,6 +19,7 @@ mod settings;
 mod shell;
 mod store;
 mod theme;
+mod tiles;
 mod trash;
 mod ui;
 mod versions;

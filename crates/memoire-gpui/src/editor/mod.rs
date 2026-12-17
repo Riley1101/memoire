@@ -13,9 +13,10 @@ pub use links::DOC_REF_PREFIX;
 mod popover;
 mod prose;
 mod slash;
-mod text;
+pub(crate) mod text;
 mod typing;
 
+use crate::ui::text_layout::{caret_origin, closest_index, range_rects};
 use editor_core::{
     Block, BlockId, BlockKind, Change, Direction, Document, Editor, EditorCommand, EditorError,
     MarkSet, Position, SelectionRange, markdown,
@@ -25,11 +26,10 @@ use gpui::{
     ElementInputHandler, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Hsla,
     KeyBinding, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, Render, ScrollHandle, StrikethroughStyle, StyledText,
-    Subscription, TextLayout, TextRun, TextStyle, UnderlineStyle, Window,
-    actions, canvas, div, fill, font, list, point, prelude::*, px, size,
+    Subscription, TextLayout, TextRun, TextStyle, UnderlineStyle, Window, actions, canvas, div,
+    fill, font, list, point, prelude::*, px, size,
 };
 use prose::Prose;
-use crate::ui::text_layout::{caret_origin, closest_index, range_rects};
 use regex::Regex;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -61,23 +61,40 @@ fn ornament(theme: &Theme) -> gpui::Div {
 /// The empty document's placeholder (Milkdown's, `plugins/placeholder.js`).
 const PLACEHOLDER: &str = "Start writing…  type / for commands";
 
-/// The end of a writing as plain text: its last block of text, where the
-/// writer most likely stopped.
-pub fn last_words(markdown: &str) -> String {
-    fn walk(blocks: &[Block]) -> Option<String> {
-        blocks.iter().rev().find_map(|block| {
-            block
-                .child_lists()
-                .into_iter()
-                .rev()
-                .find_map(|list| walk(list))
-                .or_else(|| text::engine_text(block).filter(|t| !t.trim().is_empty()))
-        })
+/// The writing's first words, up to about `limit` characters, block after
+/// block, for the page a tile draws.
+pub fn first_words(markdown: &str, limit: usize) -> String {
+    fn walk(blocks: &[Block], out: &mut String, limit: usize) {
+        for block in blocks {
+            if out.chars().count() >= limit {
+                return;
+            }
+            let lists = block.child_lists();
+            if lists.is_empty() {
+                if let Some(text) = text::engine_text(block) {
+                    let text = text.replace('\u{FFFC}', "");
+                    let text = text.trim();
+                    if !text.is_empty() {
+                        if !out.is_empty() {
+                            out.push(' ');
+                        }
+                        out.push_str(text);
+                    }
+                }
+            } else {
+                for list in lists {
+                    walk(list, out, limit);
+                }
+            }
+        }
     }
     let document = editor_core::parse("", markdown);
-    walk(document.blocks())
-        .map(|text| text.replace('\u{FFFC}', "").trim().to_string())
-        .unwrap_or_default()
+    let mut out = String::new();
+    walk(document.blocks(), &mut out, limit);
+    match out.char_indices().nth(limit) {
+        Some((cut, _)) => out[..cut].to_string(),
+        None => out,
+    }
 }
 
 /// What an unnamed writing is called (`UNTITLED` in new-writing.js).
@@ -2741,15 +2758,15 @@ fn now_millis() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::last_words;
+    use super::first_words;
 
     #[test]
-    fn last_words_are_the_last_text_even_inside_a_list() {
+    fn first_words_run_on_across_blocks_up_to_the_limit() {
         assert_eq!(
-            last_words("# Title\n\nFirst.\n\nSecond one.\n"),
-            "Second one."
+            first_words("# Title\n\nFirst.\n\n- one\n- two\n", 100),
+            "Title First. one two"
         );
-        assert_eq!(last_words("Intro.\n\n- a\n- the end\n\n---\n"), "the end");
-        assert_eq!(last_words(""), "");
+        assert_eq!(first_words("Abcdef", 3), "Abc");
+        assert_eq!(first_words("", 10), "");
     }
 }

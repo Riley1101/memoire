@@ -516,7 +516,7 @@ impl Shell {
 
     /// Makes an empty writing called `title` in `dir` (numbered if the name is
     /// taken) and opens it.
-    fn create(&mut self, dir: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn create(&mut self, dir: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.content_dir.clone() else {
             return;
         };
@@ -569,6 +569,136 @@ impl Shell {
         self.show_writing(path, name, String::new(), window, cx);
     }
 
+    // ----- binders and folders -------------------------------------------
+
+    /// Makes a folder called "New folder" (numbered if taken) in `dir`, or a
+    /// binder at the top when `dir` is none: its path.
+    pub fn new_folder(&mut self, dir: Option<&str>, cx: &mut Context<Self>) -> Option<String> {
+        let root = self.content_dir.clone()?;
+        let base = if dir.is_some() {
+            "New folder"
+        } else {
+            "New binder"
+        };
+        let path_for = |name: &str| match dir {
+            Some(dir) => format!("{dir}/{name}"),
+            None => name.to_string(),
+        };
+        let mut path = path_for(base);
+        let mut n = 1;
+        while root.join(&path).exists() {
+            n += 1;
+            path = path_for(&format!("{base} {n}"));
+        }
+        if let Err(error) = memoire_core::fs::create_folder(&root, &path) {
+            eprintln!("memoire-gpui: can't make {path}: {error}");
+            return None;
+        }
+        self.reload_library(cx);
+        Some(path)
+    }
+
+    /// Moves a writing into the folder `dir`, its versions with it.
+    pub fn move_writing(&mut self, name: &str, dir: &str, cx: &mut Context<Self>) {
+        let base = name.rsplit('/').next().unwrap_or(name);
+        let target = format!("{dir}/{base}");
+        if target == name {
+            return;
+        }
+        self.relocate(name, &target, false, cx);
+    }
+
+    /// Gives a writing a new title, in the folder it's in.
+    pub fn rename_writing(&mut self, name: &str, title: &str, cx: &mut Context<Self>) {
+        if !valid_name(title) {
+            return;
+        }
+        let target = match name.rsplit_once('/') {
+            Some((dir, _)) => format!("{dir}/{title}.md"),
+            None => format!("{title}.md"),
+        };
+        self.relocate(name, &target, false, cx);
+    }
+
+    /// Gives a binder or a folder a new name; everything inside keeps its
+    /// versions.
+    pub fn rename_folder(&mut self, path: &str, name: &str, cx: &mut Context<Self>) {
+        if !valid_name(name) {
+            return;
+        }
+        let target = match path.rsplit_once('/') {
+            Some((dir, _)) => format!("{dir}/{name}"),
+            None => name.to_string(),
+        };
+        let renamed = self.relocate(path, &target, true, cx);
+        // Showing it, follow it to its new name.
+        if renamed && self.home.read(cx).dir() == Some(path) {
+            self.home.update(cx, |home, cx| home.show(Some(target), cx));
+        }
+    }
+
+    /// Moves `from` to `to` (a writing, or a folder with `folder`), keeping
+    /// version history keyed to the new path: whether it moved.
+    fn relocate(&mut self, from: &str, to: &str, folder: bool, cx: &mut Context<Self>) -> bool {
+        let Some(root) = self.content_dir.clone() else {
+            return false;
+        };
+        if from == to {
+            return false;
+        }
+        if let Err(error) = memoire_core::codex::ensure_not_reserved(to, !folder) {
+            eprintln!("memoire-gpui: can't use {to}: {error}");
+            return false;
+        }
+        let moved = if folder {
+            if root.join(to).exists() && !from.eq_ignore_ascii_case(to) {
+                Err(format!("{to} already exists"))
+            } else {
+                memoire_core::fs::rename_binder(&root, from, to).map_err(|e| e.to_string())
+            }
+        } else {
+            memoire_core::fs::move_file(&root, from, to)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        };
+        if let Err(error) = moved {
+            eprintln!("memoire-gpui: can't move {from} to {to}: {error}");
+            return false;
+        }
+        cx.update_global::<Versions, _>(|versions, _| {
+            versions.update(|history| {
+                if folder {
+                    history.rename_prefix(from, to)
+                } else {
+                    history.rename_entry(from, to)
+                }
+            })
+        });
+        // The writing to come back to follows it.
+        let last = cx.global::<Store>().get("lastWriting").map(str::to_string);
+        if let Some(last) = last {
+            let followed = if folder {
+                last.strip_prefix(from)
+                    .filter(|rest| rest.starts_with('/'))
+                    .map(|rest| format!("{to}{rest}"))
+            } else {
+                (last == from).then(|| to.to_string())
+            };
+            if let Some(name) = followed {
+                cx.update_global::<Store, _>(|store, _| store.set("lastWriting", &name));
+            }
+        }
+        self.reload_library(cx);
+        true
+    }
+
+    /// Shows a writing or folder in the system's file manager.
+    pub fn reveal(&self, path: &str, cx: &mut Context<Self>) {
+        if let Some(root) = &self.content_dir {
+            cx.reveal_path(&root.join(path));
+        }
+    }
+
     // ----- export ---------------------------------------------------------
 
     /// Export, over whatever is showing: the open writing and the folders
@@ -587,7 +717,7 @@ impl Shell {
         let writing = self.open_name.clone();
         let dir = match &writing {
             Some(name) => name.rsplit_once('/').map_or("", |(dir, _)| dir).to_string(),
-            None => self.home.read(cx).binder().unwrap_or_default().to_string(),
+            None => self.home.read(cx).dir().unwrap_or_default().to_string(),
         };
         let library = self.library.clone();
         let dialog =
@@ -641,23 +771,40 @@ impl Shell {
     /// Moves the open writing to the trash and goes home, with the trash open
     /// on it so putting it back is one ↵ away.
     fn trash_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(root), Some(name)) = (self.content_dir.clone(), self.open_name.clone()) else {
+        let Some(name) = self.open_name.clone() else {
             return;
         };
         if self.leave_writing(cx).is_err() {
             return;
         }
-        let notice = match memoire_core::trash::send_to_trash(
-            &root,
-            &name,
-            memoire_core::trash::TrashKind::File,
-        ) {
+        self.go_home(None, window, cx);
+        self.trash_item(&name, false, window, cx);
+    }
+
+    /// Moves a writing, or a folder with everything in it, to the trash, its
+    /// versions with it, and opens the trash on it.
+    pub fn trash_item(
+        &mut self,
+        name: &str,
+        folder: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.content_dir.clone() else {
+            return;
+        };
+        let kind = if folder {
+            memoire_core::trash::TrashKind::Folder
+        } else {
+            memoire_core::trash::TrashKind::File
+        };
+        let notice = match memoire_core::trash::send_to_trash(&root, name, kind) {
             Ok(entry) => {
                 // Its versions go with it, and come back if it does.
                 cx.update_global::<Versions, _>(|versions, _| {
                     versions.update(|history| memoire_core::trash::stash_history(&entry, history))
                 });
-                let title = name.rsplit('/').next().unwrap_or(&name);
+                let title = name.rsplit('/').next().unwrap_or(name);
                 format!(
                     "Moved “{}” to the trash. ↵ puts it back.",
                     title.strip_suffix(".md").unwrap_or(title)
@@ -666,7 +813,6 @@ impl Shell {
             Err(error) => format!("Couldn't move that to the trash: {error}"),
         };
         self.reload_library(cx);
-        self.go_home(None, window, cx);
         self.open_trash(Some(notice), window, cx);
     }
 
@@ -695,7 +841,7 @@ impl Render for Shell {
         let theme = theme::theme(cx);
         let c = theme.colors();
         let store = cx.global::<Store>();
-        let binder = self.home.read(cx).binder().map(str::to_string);
+        let binder = self.home.read(cx).dir().map(str::to_string);
         // Home always has the library beside it; a writing, when the writer
         // opened it. Both from 1024px wide.
         let (place, docked) = match &self.writing {
@@ -857,7 +1003,7 @@ impl Render for Shell {
                 shell.close_palette(window, cx);
                 let target = match &shell.open_name {
                     Some(name) => name.rsplit_once('/').map_or("", |(dir, _)| dir).to_string(),
-                    None => shell.home.read(cx).binder().unwrap_or_default().to_string(),
+                    None => shell.home.read(cx).dir().unwrap_or_default().to_string(),
                 };
                 shell.create(&target, "Untitled", window, cx);
             }))
@@ -885,4 +1031,10 @@ impl Render for Shell {
             .children(trash)
             .children(export)
     }
+}
+
+/// A name a writing or folder can take: not empty, no path separators, not
+/// hidden.
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['/', '\\']) && !name.starts_with('.')
 }

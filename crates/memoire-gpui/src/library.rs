@@ -3,8 +3,8 @@
 //! Docked as a well beside the paper from 1024px wide.
 
 use gpui::{
-    AnyElement, AppContext, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Rgba, SharedString, StatefulInteractiveElement, Styled, WeakEntity, div, px,
+    AnyElement, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Rgba,
+    SharedString, StatefulInteractiveElement, Styled, WeakEntity, div, px,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use crate::icons::{IconName, icon};
 use crate::shell::Shell;
 use crate::store::Store;
 use crate::theme::{self, Colors, Theme};
-use crate::ui::{Chrome, Tooltip};
+use crate::ui::Chrome;
 
 /// One writing in the library.
 pub struct Writing {
@@ -25,6 +25,12 @@ pub struct Writing {
     pub binder: Option<String>,
     /// When the writer last saved it.
     pub edited: SystemTime,
+    /// Its `status` and `order` from the front matter.
+    pub status: Option<String>,
+    pub order: Option<String>,
+    /// Its opening words, for the page its tile draws.
+    pub opening: String,
+    pub words: usize,
 }
 
 impl Writing {
@@ -42,6 +48,8 @@ impl Writing {
 pub struct Library {
     pub writings: Vec<Writing>,
     pub binders: Vec<(String, usize)>,
+    /// Every folder, binders included, content-relative.
+    pub folders: Vec<String>,
 }
 
 impl Library {
@@ -59,8 +67,15 @@ impl Library {
                     .get(&file.name)
                     .copied()
                     .unwrap_or(UNIX_EPOCH + Duration::from_secs(file.last_modified));
+                let text = std::fs::read_to_string(&file.path).unwrap_or_default();
+                let matter = |key| memoire_core::export::front_matter_value(&text, key);
+                let body = memoire_core::export::strip_front_matter(&text);
                 Writing {
                     binder: file.folder,
+                    status: matter("status"),
+                    order: matter("order"),
+                    opening: crate::editor::first_words(body, OPENING),
+                    words: crate::editor::text::word_count(body),
                     name: file.name,
                     path: file.path,
                     edited,
@@ -82,13 +97,53 @@ impl Library {
                 (name, count)
             })
             .collect();
-        Self { writings, binders }
+        let folders = memoire_core::fs::list_folders(dir).unwrap_or_default();
+        Self {
+            writings,
+            binders,
+            folders,
+        }
     }
 
     pub fn find(&self, name: &str) -> Option<&Writing> {
         self.writings.iter().find(|w| w.name == name)
     }
+
+    /// What sits directly in `dir`: its folders by name, then its writings
+    /// in book order, as the export lists them.
+    pub fn children(&self, dir: &str) -> (Vec<&str>, Vec<&Writing>) {
+        let entries = crate::manuscript::outline(
+            self.writings.iter().map(|w| w.name.as_str()),
+            self.folders.iter().map(String::as_str),
+            dir,
+            |name| self.find(name).and_then(|w| w.order.clone()),
+        );
+        let mut folders = Vec::new();
+        let mut writings = Vec::new();
+        for entry in entries.iter().filter(|e| e.depth == 1) {
+            if entry.folder {
+                if let Some(f) = self.folders.iter().find(|f| **f == entry.path) {
+                    folders.push(f.as_str());
+                }
+            } else if let Some(w) = self.find(&entry.path) {
+                writings.push(w);
+            }
+        }
+        (folders, writings)
+    }
+
+    /// The writings anywhere inside `dir`.
+    pub fn inside<'a>(&'a self, dir: &'a str) -> impl Iterator<Item = &'a Writing> + 'a {
+        self.writings.iter().filter(move |w| {
+            w.name
+                .strip_prefix(dir)
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+    }
 }
+
+/// How much of a writing's opening its page shows.
+const OPENING: usize = 240;
 
 /// When each writing was last saved by the writer: its version history's
 /// file is rewritten on every save, while the writing's own file is also
@@ -183,16 +238,6 @@ pub(crate) fn row_icon(theme: &Theme, name: IconName) -> AnyElement {
         .into_any_element()
 }
 
-/// `.binder-dot`.
-fn swatch(color: impl Into<Hsla>) -> AnyElement {
-    div()
-        .size(px(10.))
-        .rounded(px(3.))
-        .flex_none()
-        .bg(color.into())
-        .into_any_element()
-}
-
 /// Whether the library panel docks beside a writing: the writer opened it
 /// (`libraryOpen`), and the window is wide enough. Narrower, the web app
 /// opens it as a sheet instead (not ported yet). Home always docks it.
@@ -203,7 +248,7 @@ pub fn docked_beside_writing(store: &Store, window: &gpui::Window) -> bool {
 /// Where the window is, for the row that shows as current.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Place<'a> {
-    /// Home, showing every writing or one binder's.
+    /// Home, or the binder or folder showing.
     Home(Option<&'a str>),
     Writing,
 }
@@ -239,105 +284,141 @@ pub fn sidebar(
                 .ok();
         }
     };
-    let go = move |binder: Option<String>| {
+    let go = {
         let shell = shell.clone();
-        move |_: &gpui::ClickEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
-            shell
-                .update(cx, |shell, cx| shell.go_home(binder.clone(), window, cx))
-                .ok();
+        move |dir: Option<String>| {
+            let shell = shell.clone();
+            move |_: &gpui::ClickEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
+                shell
+                    .update(cx, |shell, cx| shell.go_home(dir.clone(), window, cx))
+                    .ok();
+            }
         }
     };
     let c = theme.colors();
     let l = theme.layout();
     let foreground = c.foreground;
 
-    // Home beside search: the way back to every writing next to the way to
-    // find one. `.field` wells, the home one square.
-    let field = |id: &'static str| {
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .gap(px(l.control_gap))
-            .h(px(l.field_height))
-            .rounded(px(l.radius_field))
-            .bg(c.fill)
-            .shadow(vec![gpui::BoxShadow {
-                color: c.well_shade.into(),
-                offset: gpui::point(px(0.), px(1.)),
-                blur_radius: px(2.),
-                spread_radius: px(0.),
-                inset: true,
-            }])
-            .text_color(c.muted_foreground)
-            .hover(move |s| s.text_color(foreground))
-    };
-    let home_tip: SharedString = format!("All writings · {}", library.writings.len()).into();
-    let mut home = field("home")
-        .w(px(l.field_height))
-        .flex_none()
-        .justify_center()
-        .on_click(go(None))
-        .tooltip(move |_, cx| cx.new(|_| Tooltip(home_tip.clone())).into());
-    let on_home = place == Place::Home(None);
-    if on_home {
-        home = home.raised(theme).text_color(foreground);
-    }
-    // An icon takes its own colour, not its button's.
-    let home_icon = if on_home {
-        c.foreground
-    } else {
-        c.muted_foreground
-    };
     let top = div()
+        .id("search")
         .flex()
         .items_center()
-        .gap(px(6.))
-        .child(home.child(icon(IconName::House, 16., 1.7).text_color(home_icon)))
+        .gap(px(l.control_gap))
+        .h(px(l.field_height))
+        .px(px(l.row_pad_x))
+        .rounded(px(l.radius_field))
+        .bg(c.fill)
+        .shadow(vec![gpui::BoxShadow {
+            color: c.well_shade.into(),
+            offset: gpui::point(px(0.), px(1.)),
+            blur_radius: px(2.),
+            spread_radius: px(0.),
+            inset: true,
+        }])
+        .text_color(c.muted_foreground)
+        .hover(move |s| s.text_color(foreground))
+        .on_click(search)
         .child(
-            field("search")
-                .on_click(search)
-                .flex_1()
-                .min_w_0()
-                .px(px(l.row_pad_x))
-                .child(
-                    icon(IconName::Search, 14., 1.8)
-                        .flex_none()
-                        .text_color(c.muted_foreground),
-                )
-                .child(div().flex_1().truncate().child("Search"))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(12.))
-                        .text_color(c.muted_foreground)
-                        .child(crate::writing::shortcut("K")),
-                ),
+            icon(IconName::Search, 14., 1.8)
+                .flex_none()
+                .text_color(c.muted_foreground),
+        )
+        .child(div().flex_1().truncate().child("Search"))
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(12.))
+                .text_color(c.muted_foreground)
+                .child(crate::writing::shortcut("K")),
         );
 
-    // The shared codex and the new-binder button come with those features:
-    // until then they'd be controls that do nothing.
+    let current = match place {
+        Place::Home(dir) => dir,
+        Place::Writing => None,
+    };
+    let mut home = row(
+        theme,
+        "home",
+        row_icon(theme, IconName::House),
+        "Home".into(),
+    )
+    .on_click(go(None));
+    if place == Place::Home(None) {
+        home = home.raised(theme).font_weight(FontWeight::MEDIUM);
+    }
+
+    // The codex and a new-binder button come with those features: until
+    // then they'd be controls that do nothing.
     let mut nav = div()
         .flex()
         .flex_col()
+        .gap(px(1.))
+        .pt(px(8.))
         .pb(px(12.))
+        .child(home)
         .child(head(theme, "Binders"));
-    for (name, count) in &library.binders {
-        let current = place == Place::Home(Some(name.as_str()));
-        // Choosing the binder that's showing goes back to every writing.
-        let target = (!current).then(|| name.clone());
-        let mut binder = row(
-            theme,
-            format!("binder:{name}"),
-            swatch(binder_colour(name, store, c)),
-            name.clone(),
-        )
-        .on_click(go(target));
-        if current {
-            binder = binder.raised(theme).font_weight(FontWeight::MEDIUM);
+    // Each binder, and the folders down to the one showing, opened.
+    let mut stack: Vec<(String, usize)> = library
+        .binders
+        .iter()
+        .rev()
+        .map(|(name, _)| (name.clone(), 0))
+        .collect();
+    while let Some((path, depth)) = stack.pop() {
+        let binder = path.split('/').next().unwrap_or(&path);
+        let colour = binder_colour(binder, store, c);
+        let open = current.is_some_and(|dir| dir == path || dir.starts_with(&format!("{path}/")));
+        let here = current == Some(path.as_str());
+        let count = library.inside(&path).count();
+        let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+        let children: Vec<&String> = library
+            .folders
+            .iter()
+            .filter(|f| f.rsplit_once('/').is_some_and(|(up, _)| up == path))
+            .collect();
+        let chevron = if children.is_empty() {
+            div().w(px(12.)).flex_none().into_any_element()
+        } else {
+            icon(
+                if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                },
+                12.,
+                2.,
+            )
+            .flex_none()
+            .text_color(c.placeholder)
+            .into_any_element()
+        };
+        let lead = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .child(chevron)
+            .child(icon(IconName::Folder, 15., 1.8).text_color(colour))
+            .into_any_element();
+        let target = path.clone();
+        let drop_shell = shell.clone();
+        let drop_fill = c.selection;
+        let mut entry = row(theme, format!("dir:{path}"), lead, name)
+            .pl(px(l.row_pad_x + depth as f32 * 14.))
+            .on_click(go(Some(path.clone())))
+            .drag_over::<crate::home::Dragged>(move |s, _, _, _| s.bg(drop_fill))
+            .on_drop(move |dragged: &crate::home::Dragged, _, cx| {
+                drop_shell
+                    .update(cx, |shell, cx| {
+                        shell.move_writing(&dragged.name, &target, cx)
+                    })
+                    .ok();
+            });
+        if here {
+            entry = entry.raised(theme).font_weight(FontWeight::MEDIUM);
         }
         nav = nav.child(
-            binder.child(
+            entry.child(
                 div()
                     .ml_auto()
                     .text_size(px(12.))
@@ -345,6 +426,13 @@ pub fn sidebar(
                     .child(count.to_string()),
             ),
         );
+        if open {
+            let mut children: Vec<&String> = children;
+            children.sort_by(|a, b| memoire_core::import::natural_cmp(a, b));
+            for child in children.into_iter().rev() {
+                stack.push((child.clone(), depth + 1));
+            }
+        }
     }
 
     let bottom = div()

@@ -1,40 +1,96 @@
-//! Home: the writing you were in, to pick up again, then the ones before it.
-//! Typing anywhere finds a writing by title; arrows move, Enter opens.
+//! Home and the binders, as folders and pages. Home shows the binders, then
+//! the writings edited last; a binder or a folder in one shows its folders,
+//! then its writings in book order. A page opens its writing, a folder opens
+//! itself; dropping a page on a folder moves the writing there.
+//!
+//! Keys: arrows move between tiles, ↵ opens, ⌫ or esc goes up a level, F2
+//! renames, Delete moves to the trash.
 
 use chrono::{DateTime, Local};
 use gpui::{
-    App, BorrowAppContext, Context, FocusHandle, Focusable, FontWeight, IntoElement, KeyDownEvent,
-    ParentElement, Render, ScrollHandle, SharedString, Styled, WeakEntity, Window, div,
-    linear_color_stop, linear_gradient, prelude::*, px,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString,
+    Styled, Subscription, WeakEntity, Window, anchored, deferred, div, prelude::*, px,
 };
 use std::rc::Rc;
+use std::time::SystemTime;
 
-use crate::editor;
-use crate::library::{Library, Writing};
+use crate::icons::{IconName, icon};
+use crate::library::{Library, Writing, binder_colour};
 use crate::shell::Shell;
 use crate::store::Store;
-use crate::theme::{self, Flavour};
-use crate::ui::Chrome;
-use crate::versions::Versions;
+use crate::theme::{self, Theme};
+use crate::tiles;
+use crate::ui::field::{FieldEvent, TextField};
+use crate::ui::{Chrome, Tooltip, tb_btn};
 
-/// Recent writings shown under Continue before "All writings".
-const RECENT: usize = 5;
+/// How many writings Home shows under the binders.
+const RECENT: usize = 10;
+/// A tile's width, round its picture.
+const FOLDER_TILE: f32 = 200.;
+const PAGE_TILE: f32 = 140.;
+const GAP: f32 = 12.;
+
+/// Something on the screen a writer can open: a binder or folder by its
+/// content-relative path, or a writing by its name.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Tile {
+    Folder(String),
+    Writing(String),
+}
+
+/// A writing being dragged to a folder.
+#[derive(Clone)]
+pub struct Dragged {
+    pub name: String,
+    pub title: String,
+}
+
+/// What follows the pointer while a page is dragged.
+pub struct Ghost(String);
+
+impl Render for Ghost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme::theme(cx);
+        let c = theme.colors();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(8.))
+            .glass(&theme)
+            .bg(c.glass_solid)
+            .border_1()
+            .border_color(c.primary)
+            .font_family(theme::system_ui())
+            .text_size(px(13.))
+            .text_color(c.foreground)
+            .child(icon(IconName::FileText, 14., 1.7).text_color(c.muted_foreground))
+            .child(self.0.clone())
+    }
+}
+
+struct Rename {
+    tile: Tile,
+    field: Entity<TextField>,
+    _events: Subscription,
+}
 
 pub struct HomeScreen {
     library: Rc<Library>,
     shell: WeakEntity<Shell>,
     focus: FocusHandle,
-    /// What the writer has typed to find a writing.
-    query: String,
-    /// One binder's writings instead of the recent ones.
-    binder: Option<String>,
-    /// Every writing rather than the recent few.
-    show_all: bool,
-    /// The highlighted entry: Continue first, then the list.
-    selected: usize,
-    rows: ScrollHandle,
-    /// The Continue writing's last words, read once per writing.
-    excerpt: Option<(String, String)>,
+    /// The binder or folder showing; Home when none.
+    dir: Option<String>,
+    /// The tile the keys are on.
+    selected: Option<usize>,
+    /// The tile under the pointer, which shows its word count.
+    hovered: Option<usize>,
+    /// The ⋯ menu: which tile, and where it opens.
+    menu: Option<(usize, Point<Pixels>)>,
+    renaming: Option<Rename>,
 }
 
 impl HomeScreen {
@@ -43,127 +99,804 @@ impl HomeScreen {
             library,
             shell,
             focus: cx.focus_handle(),
-            query: String::new(),
-            binder: None,
-            show_all: false,
-            selected: 0,
-            rows: ScrollHandle::new(),
-            excerpt: None,
+            dir: None,
+            selected: None,
+            hovered: None,
+            menu: None,
+            renaming: None,
         }
     }
 
     pub fn set_library(&mut self, library: Rc<Library>, cx: &mut Context<Self>) {
+        // A folder that went away (renamed, trashed) leaves for the one above.
+        while let Some(dir) = &self.dir {
+            if library.folders.iter().any(|f| f == dir) {
+                break;
+            }
+            self.dir = parent(dir);
+        }
         self.library = library;
-        self.excerpt = None;
-        self.selected = 0;
+        self.selected = None;
+        self.hovered = None;
+        self.menu = None;
         cx.notify();
     }
 
-    /// Shows every writing, or one binder's, and starts a fresh search.
-    pub fn show(&mut self, binder: Option<String>, cx: &mut Context<Self>) {
-        self.binder = binder;
-        self.query.clear();
-        self.show_all = false;
-        self.selected = 0;
+    /// Shows a binder or a folder in one, or Home.
+    pub fn show(&mut self, dir: Option<String>, cx: &mut Context<Self>) {
+        self.dir = dir;
+        self.selected = None;
+        self.hovered = None;
+        self.menu = None;
+        self.renaming = None;
         cx.notify();
     }
 
-    /// The binder being shown, if not every writing.
+    /// The binder or folder showing, if not Home.
+    pub fn dir(&self) -> Option<&str> {
+        self.dir.as_deref()
+    }
+
+    /// The binder showing, or holding the folder showing.
     pub fn binder(&self) -> Option<&str> {
-        self.binder.as_deref()
+        self.dir
+            .as_deref()
+            .map(|d| d.split('/').next().unwrap_or(d))
     }
 
-    /// The writing to continue, then the list under it.
-    fn entries(&self, store: &Store) -> (Option<&Writing>, Vec<&Writing>) {
+    /// Folders first, then writings, as they're drawn.
+    fn tiles(&self) -> (Vec<Tile>, Vec<Tile>) {
         let library = &self.library;
-        let in_binder = |w: &&Writing| self.binder.is_none() || w.binder == self.binder;
-        if !self.query.is_empty() {
-            // Titles that start with what was typed first, then any that
-            // contain it.
-            let query = self.query.to_lowercase();
-            let mut found: Vec<(bool, &Writing)> = library
-                .writings
-                .iter()
-                .filter(in_binder)
-                .filter_map(|w| {
-                    let title = w.title().to_lowercase();
-                    title
-                        .contains(&query)
-                        .then(|| (!title.starts_with(&query), w))
-                })
-                .collect();
-            found.sort_by_key(|(later, _)| *later);
-            return (None, found.into_iter().map(|(_, w)| w).collect());
+        match &self.dir {
+            None => (
+                library
+                    .binders
+                    .iter()
+                    .map(|(name, _)| Tile::Folder(name.clone()))
+                    .collect(),
+                library
+                    .writings
+                    .iter()
+                    .take(RECENT)
+                    .map(|w| Tile::Writing(w.name.clone()))
+                    .collect(),
+            ),
+            Some(dir) => {
+                let (folders, writings) = library.children(dir);
+                (
+                    folders
+                        .into_iter()
+                        .map(|f| Tile::Folder(f.to_string()))
+                        .collect(),
+                    writings
+                        .into_iter()
+                        .map(|w| Tile::Writing(w.name.clone()))
+                        .collect(),
+                )
+            }
         }
-        if self.binder.is_some() {
-            return (None, library.writings.iter().filter(in_binder).collect());
-        }
-        // `lastWriting` is the one the writer last had open; the most
-        // recently edited stands in when it's gone.
-        let resume = store
-            .get("lastWriting")
-            .and_then(|name| library.find(name))
-            .or(library.writings.first());
-        let rest = library
-            .writings
-            .iter()
-            .filter(|w| resume.is_none_or(|r| r.name != w.name))
-            .take(if self.show_all { usize::MAX } else { RECENT })
-            .collect();
-        (resume, rest)
     }
 
-    fn open(&self, writing: &Writing, window: &mut Window, cx: &mut App) {
-        let (path, name) = (writing.path.clone(), writing.name.clone());
-        self.shell
-            .update(cx, |shell, cx| shell.open(path, name, window, cx))
-            .ok();
+    fn all_tiles(&self) -> Vec<Tile> {
+        let (folders, writings) = self.tiles();
+        folders.into_iter().chain(writings).collect()
+    }
+
+    /// Asks the shell to do something once this screen is done updating:
+    /// most of what it does comes back here (a reload, a new place).
+    fn with_shell(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+        f: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
+    ) {
+        let shell = self.shell.clone();
+        window.defer(cx, move |window, cx| {
+            shell.update(cx, |shell, cx| f(shell, window, cx)).ok();
+        });
+    }
+
+    fn open(&mut self, tile: &Tile, window: &mut Window, cx: &mut Context<Self>) {
+        match tile {
+            Tile::Folder(path) => {
+                let path = path.clone();
+                self.with_shell(window, cx, move |shell, window, cx| {
+                    shell.go_home(Some(path), window, cx)
+                });
+            }
+            Tile::Writing(name) => {
+                let Some(writing) = self.library.find(name) else {
+                    return;
+                };
+                let (path, name) = (writing.path.clone(), writing.name.clone());
+                self.with_shell(window, cx, move |shell, window, cx| {
+                    shell.open(path, name, window, cx)
+                });
+            }
+        }
+    }
+
+    fn up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dir) = &self.dir {
+            let target = parent(dir);
+            self.with_shell(window, cx, move |shell, window, cx| {
+                shell.go_home(target, window, cx)
+            });
+        }
+    }
+
+    fn start_rename(&mut self, tile: Tile, window: &mut Window, cx: &mut Context<Self>) {
+        let current = match &tile {
+            Tile::Folder(path) => path.rsplit('/').next().unwrap_or(path).to_string(),
+            Tile::Writing(name) => crate::manuscript::label_of(name),
+        };
+        let field = cx.new(|cx| {
+            let mut field = TextField::new("Name", cx);
+            field.set_text(&current, cx);
+            field
+        });
+        let events = cx.subscribe_in(
+            &field,
+            window,
+            |this, field, event, window, cx| match event {
+                FieldEvent::Submit => {
+                    let text = field.read(cx).text().trim().to_string();
+                    this.finish_rename(text, window, cx);
+                }
+                FieldEvent::Cancel => {
+                    this.renaming = None;
+                    this.focus.focus(window, cx);
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
+        field.focus_handle(cx).focus(window, cx);
+        field.update(cx, |field, cx| field.select_all_text(cx));
+        self.renaming = Some(Rename {
+            tile,
+            field,
+            _events: events,
+        });
+        self.menu = None;
+        cx.notify();
+    }
+
+    /// Gives the tile being renamed the name typed, unless it's empty.
+    fn finish_rename(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rename) = self.renaming.take() else {
+            return;
+        };
+        if !text.is_empty() {
+            self.with_shell(window, cx, move |shell, _, cx| match rename.tile {
+                Tile::Folder(path) => shell.rename_folder(&path, &text, cx),
+                Tile::Writing(name) => shell.rename_writing(&name, &text, cx),
+            });
+        }
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn trash(&mut self, tile: &Tile, window: &mut Window, cx: &mut Context<Self>) {
+        let (name, folder) = match tile {
+            Tile::Folder(path) => (path.clone(), true),
+            Tile::Writing(name) => (name.clone(), false),
+        };
+        self.with_shell(window, cx, move |shell, window, cx| {
+            shell.trash_item(&name, folder, window, cx)
+        });
+    }
+
+    fn reveal(&self, tile: &Tile, window: &mut Window, cx: &mut App) {
+        let path = match tile {
+            Tile::Folder(path) => path,
+            Tile::Writing(name) => name,
+        };
+        let path = path.clone();
+        self.with_shell(window, cx, move |shell, _, cx| shell.reveal(&path, cx));
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let (resume, list) = self.entries(cx.global::<Store>());
-        let count = resume.iter().count() + list.len();
+        if self.renaming.is_some() {
+            return;
+        }
+        let tiles = self.all_tiles();
         let keystroke = &event.keystroke;
-        let m = &keystroke.modifiers;
-        match keystroke.key.as_str() {
-            "up" => self.selected = self.selected.saturating_sub(1),
-            "down" => self.selected = (self.selected + 1).min(count.saturating_sub(1)),
+        if keystroke.modifiers.control || keystroke.modifiers.platform || keystroke.modifiers.alt {
+            return;
+        }
+        let key = keystroke.key.as_str();
+        if key == "escape" && self.menu.is_some() {
+            self.menu = None;
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        match key {
+            "left" | "right" | "up" | "down" if !tiles.is_empty() => {
+                let Some(current) = self.selected else {
+                    self.selected = Some(0);
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                };
+                self.selected = Some(self.step(current, key, window));
+            }
             "enter" => {
-                let target = resume.into_iter().chain(list).nth(self.selected);
-                if let Some(writing) = target {
-                    self.open(writing, window, cx);
+                if let Some(tile) = self.selected.and_then(|i| tiles.get(i)).cloned() {
+                    self.open(&tile, window, cx);
                 }
-                return;
             }
-            "escape" if !self.query.is_empty() => self.query.clear(),
-            "escape" => self.binder = None,
-            "backspace" => {
-                self.query.pop();
-            }
-            _ => match &keystroke.key_char {
-                Some(typed) if !(m.control || m.platform || m.alt) => {
-                    self.query.push_str(typed);
-                    self.selected = 0;
+            "backspace" | "escape" => self.up(window, cx),
+            "f2" => {
+                if let Some(tile) = self.selected.and_then(|i| tiles.get(i)).cloned() {
+                    self.start_rename(tile, window, cx);
                 }
-                _ => return,
-            },
-        }
-        if !matches!(keystroke.key.as_str(), "up" | "down") {
-            self.selected = 0;
-        }
-        // Continue sits above the scrolling rows.
-        let first_row = usize::from(self.query.is_empty() && self.binder.is_none());
-        if let Some(row) = self.selected.checked_sub(first_row) {
-            self.rows.scroll_to_item(row);
+            }
+            "delete" => {
+                if let Some(tile) = self.selected.and_then(|i| tiles.get(i)).cloned() {
+                    self.trash(&tile, window, cx);
+                }
+            }
+            _ => return,
         }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// The tile an arrow key moves to: along the row, or to the nearest one
+    /// in the row above or below, across the folders and the pages.
+    fn step(&self, from: usize, key: &str, window: &Window) -> usize {
+        let (folders, writings) = self.tiles();
+        let count = folders.len() + writings.len();
+        match key {
+            "left" => return from.saturating_sub(1),
+            "right" => return (from + 1).min(count - 1),
+            _ => {}
+        }
+        // Each tile's (row, middle) as the grid wraps them.
+        let width = f32::from(window.viewport_size().width) - 264. - 36. - 2. * 36.;
+        let per_row = |tile: f32| (((width + GAP) / (tile + GAP)).floor() as usize).max(1);
+        let mut places = Vec::with_capacity(count);
+        let mut row = 0;
+        for (len, tile) in [(folders.len(), FOLDER_TILE), (writings.len(), PAGE_TILE)] {
+            let cols = per_row(tile);
+            for i in 0..len {
+                places.push((row + i / cols, (i % cols) as f32 * (tile + GAP) + tile / 2.));
+            }
+            row += len.div_ceil(cols);
+        }
+        let (r, x) = places[from];
+        let target = if key == "up" {
+            r.checked_sub(1)
+        } else {
+            Some(r + 1)
+        };
+        let Some(target) = target else {
+            return from;
+        };
+        places
+            .iter()
+            .enumerate()
+            .filter(|(_, (row, _))| *row == target)
+            .min_by(|a, b| (a.1.1 - x).abs().total_cmp(&(b.1.1 - x).abs()))
+            .map_or(from, |(i, _)| i)
+    }
+
+    // ----- drawing -------------------------------------------------------
+
+    fn top_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let c = theme.colors();
+        let l = theme.layout();
+        let mut crumbs = div().flex().items_center().gap(px(6.)).min_w_0();
+        match &self.dir {
+            None => {
+                crumbs = crumbs.child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c.foreground)
+                        .child("Home"),
+                );
+            }
+            Some(dir) => {
+                let parts: Vec<&str> = dir.split('/').collect();
+                let link = |id: SharedString, label: String, target: Option<String>| {
+                    let foreground = c.foreground;
+                    div()
+                        .id(id)
+                        .flex_none()
+                        .text_color(c.muted_foreground)
+                        .cursor_pointer()
+                        .hover(move |s| s.text_color(foreground))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let target = target.clone();
+                            this.with_shell(window, cx, move |shell, window, cx| {
+                                shell.go_home(target, window, cx)
+                            });
+                        }))
+                };
+                let chevron = || {
+                    icon(IconName::ChevronRight, 12., 2.)
+                        .flex_none()
+                        .text_color(c.placeholder)
+                };
+                crumbs = crumbs
+                    .child(link("crumb-home".into(), "Binders".into(), None))
+                    .child(chevron());
+                for (i, part) in parts.iter().enumerate() {
+                    if i + 1 == parts.len() {
+                        crumbs = crumbs.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c.foreground)
+                                .child(part.to_string()),
+                        );
+                    } else {
+                        let target = parts[..=i].join("/");
+                        crumbs = crumbs
+                            .child(link(
+                                format!("crumb-{i}").into(),
+                                part.to_string(),
+                                Some(target),
+                            ))
+                            .child(chevron());
+                    }
+                }
+                let count = self.library.inside(dir).count();
+                crumbs = crumbs.child(
+                    div()
+                        .flex_none()
+                        .ml(px(6.))
+                        .text_size(px(12.))
+                        .text_color(c.muted_foreground)
+                        .child(writings_label(count)),
+                );
+            }
+        }
+
+        let in_dir = self.dir.clone();
+        let export = self.dir.is_some().then(|| {
+            tb_btn("export", IconName::Share, "Export…")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.with_shell(window, cx, move |shell, window, cx| {
+                        shell.open_export(window, cx)
+                    });
+                }))
+                .render(theme)
+        });
+        let folder_tip = if self.dir.is_some() {
+            "New folder"
+        } else {
+            "New binder"
+        };
+        let new_folder = {
+            let dir = in_dir.clone();
+            tb_btn("new-folder", IconName::FolderPlus, folder_tip)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let dir = dir.clone();
+                    let home = cx.entity();
+                    this.with_shell(window, cx, move |shell, window, cx| {
+                        if let Some(path) = shell.new_folder(dir.as_deref(), cx) {
+                            home.update(cx, |home, cx| {
+                                home.start_rename(Tile::Folder(path), window, cx)
+                            });
+                        }
+                    });
+                }))
+                .render(theme)
+        };
+        let primary_fg = c.primary_foreground;
+        let hover = c.primary_hover;
+        let new_writing = div()
+            .id("new-writing")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(l.control_height))
+            .rounded_full()
+            .bg(c.primary)
+            .hover(move |s| s.bg(hover))
+            .cursor_pointer()
+            .child(icon(IconName::Plus, 16., 2.).text_color(primary_fg))
+            .tooltip(|_, cx| cx.new(|_| Tooltip("New writing".into())).into())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let dir = in_dir.clone().unwrap_or_default();
+                this.with_shell(window, cx, move |shell, window, cx| {
+                    shell.create(&dir, "Untitled", window, cx)
+                });
+            }));
+
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .h(px(l.toolbar_height))
+            .pl(px(l.toolbar_pad_left))
+            .pr(px(l.toolbar_pad_right))
+            .text_size(px(13.))
+            .child(crumbs.flex_1())
+            .children(export)
+            .child(new_folder)
+            .child(div().w(px(4.)))
+            .child(new_writing)
+            .into_any_element()
+    }
+
+    fn section(theme: &Theme, title: &str, count: Option<usize>) -> AnyElement {
+        let c = theme.colors();
+        div()
+            .flex()
+            .items_baseline()
+            .gap(px(8.))
+            .mb(px(10.))
+            .child(
+                div()
+                    .text_size(px(17.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.heading_foreground)
+                    .child(title.to_string()),
+            )
+            .children(count.map(|n| {
+                div()
+                    .text_size(px(12.))
+                    .text_color(c.placeholder)
+                    .child(n.to_string())
+            }))
+            .into_any_element()
+    }
+
+    /// A tile's frame: its highlight, hover, click, right-click and menu.
+    fn tile_frame(
+        &self,
+        index: usize,
+        tile: &Tile,
+        width: f32,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let c = theme.colors();
+        let lit = self.selected == Some(index)
+            || self.hovered == Some(index)
+            || self.menu.is_some_and(|(i, _)| i == index);
+        let open = tile.clone();
+        let menu_at = move |this: &mut Self, at: Point<Pixels>, cx: &mut Context<Self>| {
+            this.menu = Some((index, at));
+            this.selected = Some(index);
+            cx.notify();
+        };
+        div()
+            .id(SharedString::from(format!("tile-{index}")))
+            .relative()
+            .flex()
+            .flex_col()
+            .items_center()
+            .w(px(width))
+            .pt(px(12.))
+            .pb(px(10.))
+            .px(px(8.))
+            .rounded(px(14.))
+            .when(lit, |d| d.bg(c.fill))
+            .cursor_pointer()
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                let now = if *hovered {
+                    Some(index)
+                } else if this.hovered == Some(index) {
+                    None
+                } else {
+                    this.hovered
+                };
+                if now != this.hovered {
+                    this.hovered = now;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.selected = Some(index);
+                this.open(&open, window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    menu_at(this, event.position, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            // The ⋯ button, on the tile the pointer is over.
+            .when(lit, |d| {
+                let fill = c.fill;
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("more-{index}")))
+                        .absolute()
+                        .top(px(8.))
+                        .right(px(8.))
+                        .size(px(24.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(7.))
+                        .bg(c.page)
+                        .hover(move |s| s.bg(fill))
+                        .child(icon(IconName::Ellipsis, 14., 2.).text_color(c.muted_foreground))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                menu_at(this, event.position, cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
+                )
+            })
+    }
+
+    /// The tile's name, or the field renaming it.
+    fn name_line(
+        &self,
+        tile: &Tile,
+        label: String,
+        dot: Option<Hsla>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = theme.colors();
+        if let Some(rename) = self.renaming.as_ref().filter(|r| r.tile == *tile) {
+            // A click anywhere else keeps the name typed, as Finder does.
+            let field = rename.field.clone();
+            return div()
+                .id("rename")
+                .mt(px(6.))
+                .w_full()
+                .px(px(6.))
+                .py(px(2.))
+                .rounded(px(6.))
+                .bg(c.page)
+                .border_1()
+                .border_color(c.ring)
+                .text_size(px(13.5))
+                .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
+                    let text = field.read(cx).text().trim().to_string();
+                    this.finish_rename(text, window, cx);
+                }))
+                .child(rename.field.clone())
+                .into_any_element();
+        }
+        div()
+            .mt(px(8.))
+            .max_w_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .children(dot.map(|dot| div().flex_none().size(px(7.)).rounded_full().bg(dot)))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.foreground)
+                    .child(label),
+            )
+            .into_any_element()
+    }
+
+    fn meta_line(text: String, theme: &Theme) -> AnyElement {
+        div()
+            .mt(px(2.))
+            .max_w_full()
+            .h(px(16.))
+            .truncate()
+            .text_size(px(12.))
+            .text_color(theme.colors().muted_foreground)
+            .child(text)
+            .into_any_element()
+    }
+
+    fn folder_tile(
+        &self,
+        index: usize,
+        path: &str,
+        theme: &Theme,
+        store: &Store,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = theme.colors();
+        let library = &self.library;
+        let binder = path.split('/').next().unwrap_or(path);
+        let colour: Hsla = binder_colour(binder, store, c).into();
+        let count = library.inside(path).count();
+        let words: usize = library.inside(path).map(|w| w.words).sum();
+        let edited = library.inside(path).map(|w| w.edited).max();
+        let badge = edited.map(edited_badge);
+        let hovered = self.hovered == Some(index);
+        let mut meta = writings_label(count);
+        if hovered && count > 0 {
+            meta.push_str(&format!(" · {}", words_label(words)));
+        }
+        let tile = Tile::Folder(path.to_string());
+        let label = path.rsplit('/').next().unwrap_or(path).to_string();
+        let target = path.to_string();
+        let drop_fill = c.selection;
+        self.tile_frame(index, &tile, FOLDER_TILE, theme, cx)
+            .drag_over::<Dragged>(move |s, _, _, _| s.bg(drop_fill))
+            .on_drop(cx.listener(move |this, dragged: &Dragged, window, cx| {
+                let (name, target) = (dragged.name.clone(), target.clone());
+                this.with_shell(window, cx, move |shell, _, cx| {
+                    shell.move_writing(&name, &target, cx)
+                });
+            }))
+            .child(tiles::folder(colour, theme, count.min(2), badge))
+            .child(self.name_line(&tile, label, None, theme, cx))
+            .child(Self::meta_line(meta, theme))
+            .into_any_element()
+    }
+
+    fn page_tile(
+        &self,
+        index: usize,
+        writing: &Writing,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = theme.colors();
+        let hovered = self.hovered == Some(index);
+        let title = writing.title();
+        let mut meta = Vec::new();
+        if self.dir.is_none() {
+            meta.extend(writing.binder.clone());
+        }
+        // The pointer swaps when it was edited for how long it is.
+        if hovered {
+            meta.push(words_label(writing.words));
+        } else if self.dir.is_none() {
+            meta.push(when(writing.edited));
+        }
+        let dot = writing
+            .status
+            .as_deref()
+            .map(|status| crate::scene::status_colour(status, c));
+        let tile = Tile::Writing(writing.name.clone());
+        let dragged = Dragged {
+            name: writing.name.clone(),
+            title: title.clone(),
+        };
+        self.tile_frame(index, &tile, PAGE_TILE, theme, cx)
+            .on_drag(dragged, |dragged, _, _, cx| {
+                cx.new(|_| Ghost(dragged.title.clone()))
+            })
+            .child(tiles::page(&title, &writing.opening, theme))
+            .child(self.name_line(&tile, title, dot, theme, cx))
+            .child(Self::meta_line(meta.join(" · "), theme))
+            .into_any_element()
+    }
+
+    fn menu(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (index, at) = self.menu?;
+        let tile = self.all_tiles().get(index)?.clone();
+        let c = theme.colors();
+        let fill = c.fill;
+        let mut list = div()
+            .id("tile-menu")
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+            .w(px(200.))
+            .p(px(4.))
+            .rounded(px(12.))
+            .glass(theme)
+            .bg(c.glass_solid)
+            .font_family(theme::system_ui())
+            .text_size(px(13.));
+        type Act = fn(&mut HomeScreen, &Tile, &mut Window, &mut Context<HomeScreen>);
+        let items: [(&str, &str, bool, Act); 4] = [
+            ("Open", "↵", false, |this, tile, window, cx| {
+                this.open(tile, window, cx)
+            }),
+            ("Rename", "F2", false, |this, tile, window, cx| {
+                this.start_rename(tile.clone(), window, cx)
+            }),
+            ("Show in folder", "", false, |this, tile, window, cx| {
+                this.reveal(tile, window, cx)
+            }),
+            ("Move to trash", "Del", true, |this, tile, window, cx| {
+                this.trash(tile, window, cx)
+            }),
+        ];
+        for (i, (label, key, danger, act)) in items.into_iter().enumerate() {
+            if danger {
+                list = list.child(div().h(px(1.)).mx(px(4.)).my(px(4.)).bg(c.hair));
+            }
+            let tile = tile.clone();
+            list = list.child(
+                div()
+                    .id(i)
+                    .flex()
+                    .items_center()
+                    .h(px(30.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .hover(move |s| s.bg(fill))
+                    .text_color(if danger { c.destructive } else { c.foreground })
+                    .child(div().flex_1().child(label))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(c.placeholder)
+                            .child(key),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.menu = None;
+                        act(this, &tile, window, cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        Some(
+            deferred(anchored().position(at).snap_to_window().child(list))
+                .with_priority(1)
+                .into_any_element(),
+        )
     }
 }
 
 impl Focusable for HomeScreen {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+/// The folder above `dir`, or Home above a binder.
+fn parent(dir: &str) -> Option<String> {
+    dir.rsplit_once('/').map(|(up, _)| up.to_string())
+}
+
+fn writings_label(count: usize) -> String {
+    match count {
+        1 => "1 writing".into(),
+        n => format!("{n} writings"),
+    }
+}
+
+fn words_label(words: usize) -> String {
+    let n = words.to_string();
+    // Thousands apart: 18,430.
+    let mut grouped = String::new();
+    for (i, ch) in n.chars().enumerate() {
+        if i > 0 && (n.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(ch);
+    }
+    match words {
+        1 => "1 word".into(),
+        _ => format!("{grouped} words"),
+    }
+}
+
+/// A folder's badge: "Edited 2h" today, else the day it was.
+fn edited_badge(time: SystemTime) -> String {
+    let then: DateTime<Local> = time.into();
+    let now = Local::now();
+    let minutes = (now - then).num_minutes().max(0);
+    if now.date_naive() == then.date_naive() {
+        return match minutes {
+            0 => "Edited now".into(),
+            m if m < 60 => format!("Edited {m}m"),
+            m => format!("Edited {}h", m / 60),
+        };
+    }
+    let days = (now.date_naive() - then.date_naive()).num_days();
+    if days < 7 {
+        then.format("%a").to_string()
+    } else {
+        then.format("%b %-d").to_string()
     }
 }
 
@@ -188,238 +921,62 @@ pub fn when(time: std::time::SystemTime) -> String {
 }
 
 impl Render for HomeScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme::theme(cx);
         let c = theme.colors();
         let l = theme.layout();
-        // The Continue writing's last lines, read when it changes: from its
-        // current version, as opening it would read it, else the file.
-        let resume = self
-            .entries(cx.global::<Store>())
-            .0
-            .map(|w| (w.name.clone(), w.path.clone()));
-        if let Some((name, path)) = resume
-            && self.excerpt.as_ref().is_none_or(|(read, _)| *read != name)
-        {
-            let text = cx
-                .update_global::<Versions, _>(|versions, _| versions.current(&name))
-                .or_else(|| std::fs::read_to_string(&path).ok())
-                .unwrap_or_default();
-            self.excerpt = Some((name, editor::last_words(&text)));
-        }
-        let store = cx.global::<Store>();
-        let (resume, list) = self.entries(store);
+        let store = cx.global::<Store>().clone();
+        let (folders, writings) = self.tiles();
+        let _ = window;
 
-        let label = |left: AnyLabel, right: &'static str| {
-            div()
-                .flex()
-                .justify_between()
-                .mb(px(14.))
-                .text_size(px(12.))
-                .text_color(c.muted_foreground)
-                .child(left)
-                .child(div().text_color(c.placeholder).child(right))
-        };
-        let body = if theme.flavour == Flavour::Paper {
-            c.paper_body
+        let mut body = div().flex().flex_col().px(px(36.)).pt(px(8.)).pb(px(48.));
+        let (folder_title, page_title) = if self.dir.is_some() {
+            ("Folders", "Writings")
         } else {
-            c.reading_foreground
+            ("Binders", "Recent")
         };
-        let mut column = div()
-            .w(px(600.))
-            .max_w_full()
-            .h_full()
-            .pt(px(96.))
-            .pb(px(32.))
-            .flex()
-            .flex_col();
-
-        let mut index = 0;
-        if let Some(writing) = resume {
-            let excerpt = self
-                .excerpt
-                .as_ref()
-                .map(|(_, e)| e.clone())
-                .unwrap_or_default();
-            let selected = self.selected == 0;
-            let target = writing.name.clone();
-            let page = c.page;
-            column = column.child(
-                div()
-                    .id("continue")
-                    .flex_none()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(w) = this.library.find(&target) {
-                            this.open(w, window, cx);
-                        }
-                    }))
-                    .child(label(
-                        AnyLabel::Text("Continue".into()),
-                        if selected { "↵" } else { "" },
-                    ))
-                    .child(
-                        div()
-                            .font_family(theme.title_family())
-                            .text_size(px(34.))
-                            .line_height(px(34. * 1.15))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c.foreground)
-                            .child(writing.title()),
-                    )
-                    // Its last two lines, the earlier one fading out.
-                    .child(
-                        div()
-                            .relative()
-                            .mt(px(14.))
-                            .h(px(60.))
-                            .overflow_hidden()
-                            .flex()
-                            .flex_col()
-                            .justify_end()
-                            .font_family(theme::SERIF)
-                            .text_size(px(17.))
-                            .line_height(px(17. * 1.75))
-                            .text_color(body)
-                            .child(excerpt)
-                            .child(div().absolute().top_0().left_0().right_0().h(px(33.)).bg(
-                                linear_gradient(
-                                    180.,
-                                    linear_color_stop(page, 0.),
-                                    linear_color_stop(gpui::Hsla::from(page).opacity(0.), 1.),
-                                ),
-                            )),
-                    ),
-            );
-            column = column.child(
-                div()
-                    .flex_none()
-                    .h(px(1.))
-                    .bg(c.hair)
-                    .mt(px(56.))
-                    .mb(px(18.)),
-            );
-            index = 1;
-        }
-
-        let heading = if !self.query.is_empty() {
-            label(
-                AnyLabel::Query(
-                    self.query.clone().into(),
-                    c.foreground.into(),
-                    c.primary.into(),
-                ),
-                "esc to clear",
-            )
-        } else if let Some(binder) = &self.binder {
-            label(
-                AnyLabel::Text(binder.clone().into()),
-                "type to find · esc for all",
-            )
-        } else if self.show_all {
-            label(AnyLabel::Text("All writings".into()), "type to find")
-        } else {
-            label(AnyLabel::Text("Recent".into()), "type to find")
-        };
-        column = column.child(heading.flex_none());
-
-        let fill = c.fill;
-        let mut rows = div()
-            .id("rows")
-            .track_scroll(&self.rows)
-            // As tall as its rows, shrinking to scroll when they don't fit.
-            .flex_initial()
-            .min_h_0()
-            // Room for the rows' highlight, which reaches past the column.
-            .px(px(12.))
-            .mx(px(-12.))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col();
-        if list.is_empty() {
-            let empty = if self.query.is_empty() {
-                "No writings yet.".to_string()
-            } else {
-                format!("Nothing called “{}”.", self.query)
-            };
-            rows = rows.child(div().py(px(9.)).text_color(c.muted_foreground).child(empty));
-        }
-        for writing in &list {
-            let selected = self.selected == index;
-            let target = writing.name.clone();
-            let mut row = div()
-                .id(SharedString::from(format!("w:{}", writing.name)))
-                .flex()
-                .items_baseline()
-                .gap(px(16.))
-                .py(px(9.))
-                .px(px(12.))
-                .mx(px(-12.))
-                .rounded(px(8.))
-                .cursor_pointer()
-                .hover(move |s| s.bg(fill))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if let Some(w) = this.library.find(&target) {
-                        this.open(w, window, cx);
-                    }
-                }))
-                .child(
-                    div()
-                        .flex_initial()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(theme::SERIF)
-                        .text_size(px(16.))
-                        .text_color(c.foreground)
-                        .child(writing.title()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(c.placeholder)
-                        .when(self.binder.is_none(), |d| {
-                            d.children(writing.binder.clone())
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(12.))
-                        .text_color(c.muted_foreground)
-                        .child(when(writing.edited)),
-                );
-            if selected {
-                row = row.bg(fill);
+        if !folders.is_empty() {
+            let mut grid = div().flex().flex_wrap().gap(px(GAP)).mb(px(26.));
+            for (i, tile) in folders.iter().enumerate() {
+                if let Tile::Folder(path) = tile {
+                    grid = grid.child(self.folder_tile(i, path, &theme, &store, cx));
+                }
             }
-            rows = rows.child(row);
-            index += 1;
+            body = body
+                .child(Self::section(&theme, folder_title, Some(folders.len())))
+                .child(grid);
         }
-        column = column.child(rows);
-
-        let more = self.library.writings.len();
-        if self.query.is_empty() && self.binder.is_none() && !self.show_all && list.len() + 1 < more
-        {
-            let foreground = c.foreground;
-            column = column.child(
+        if !writings.is_empty() {
+            let mut grid = div().flex().flex_wrap().gap(px(GAP));
+            let library = self.library.clone();
+            for (i, tile) in writings.iter().enumerate() {
+                if let Tile::Writing(name) = tile
+                    && let Some(writing) = library.find(name)
+                {
+                    grid = grid.child(self.page_tile(folders.len() + i, writing, &theme, cx));
+                }
+            }
+            let count = self.dir.is_some().then_some(writings.len());
+            body = body
+                .child(Self::section(&theme, page_title, count))
+                .child(grid);
+        }
+        if folders.is_empty() && writings.is_empty() {
+            let empty = if self.dir.is_some() {
+                "Nothing here yet. + makes a writing."
+            } else {
+                "No binders yet. The folder button makes one."
+            };
+            body = body.child(
                 div()
-                    .id("all")
-                    .flex_none()
-                    .mt(px(14.))
-                    .text_size(px(12.))
+                    .pt(px(48.))
                     .text_color(c.muted_foreground)
-                    .cursor_pointer()
-                    .hover(move |s| s.text_color(foreground))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_all = true;
-                        cx.notify();
-                    }))
-                    .child(format!("All {more} writings →")),
+                    .child(empty),
             );
         }
 
+        let top = self.top_bar(&theme, cx);
+        let menu = self.menu(&theme, cx);
         div()
             .id("home")
             .key_context("Home")
@@ -430,44 +987,28 @@ impl Render for HomeScreen {
             .flex_1()
             .min_w_0()
             .flex()
-            .justify_center()
-            .px(px(32.))
+            .flex_col()
+            .overflow_hidden()
             .rounded(px(l.radius_group))
             .font_family(theme::system_ui())
             .text_size(px(13.))
-            .child(column)
-    }
-}
-
-/// The left side of a section label: plain, or what's being searched for,
-/// with a caret after it.
-enum AnyLabel {
-    Text(SharedString),
-    /// The query, its colour and the caret's.
-    Query(SharedString, gpui::Hsla, gpui::Hsla),
-}
-
-impl IntoElement for AnyLabel {
-    type Element = gpui::AnyElement;
-
-    fn into_element(self) -> Self::Element {
-        match self {
-            AnyLabel::Text(text) => div().child(text).into_any_element(),
-            AnyLabel::Query(text, color, caret) => div()
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .text_color(color)
-                .child(text)
-                .child(div().w(px(1.5)).h(px(14.)).bg(caret))
-                .into_any_element(),
-        }
+            .text_color(c.foreground)
+            .child(top)
+            .child(
+                div()
+                    .id("home-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+            .children(menu)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::when;
+    use super::{parent, when, words_label};
     use std::time::{Duration, SystemTime};
 
     #[test]
@@ -476,5 +1017,19 @@ mod tests {
         assert_eq!(ago(10), "just now");
         assert_eq!(ago(40 * 60), "40 min ago");
         assert!(ago(400 * 24 * 3600).contains(", "));
+    }
+
+    #[test]
+    fn word_counts_group_thousands() {
+        assert_eq!(words_label(1), "1 word");
+        assert_eq!(words_label(640), "640 words");
+        assert_eq!(words_label(18430), "18,430 words");
+        assert_eq!(words_label(1234567), "1,234,567 words");
+    }
+
+    #[test]
+    fn a_folder_goes_up_to_its_binder_then_home() {
+        assert_eq!(parent("Novel/Part 1").as_deref(), Some("Novel"));
+        assert_eq!(parent("Novel"), None);
     }
 }

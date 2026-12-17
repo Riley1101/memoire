@@ -104,8 +104,18 @@ const MATTER: [(&str, bool, &str, &str); 7] = [
     ),
     ("foreword", true, "Foreword", ""),
     ("afterword", false, "Afterword", ""),
-    ("acknowledgments", false, "Acknowledgments", "Thank you to …"),
-    ("about_the_author", false, "About the Author", "{author} lives in …"),
+    (
+        "acknowledgments",
+        false,
+        "Acknowledgments",
+        "Thank you to …",
+    ),
+    (
+        "about_the_author",
+        false,
+        "About the Author",
+        "{author} lives in …",
+    ),
 ];
 
 #[derive(Clone, Default)]
@@ -246,7 +256,11 @@ impl ExportDialog {
         let matter_text: Vec<_> = MATTER
             .iter()
             .map(|(kind, _, _, placeholder)| {
-                let rows = if matches!(*kind, "foreword" | "afterword") { 5 } else { 3 };
+                let rows = if matches!(*kind, "foreword" | "afterword") {
+                    5
+                } else {
+                    3
+                };
                 let placeholder = placeholder.to_string();
                 cx.new(|cx| TextField::multiline(placeholder, rows, cx))
             })
@@ -1353,9 +1367,7 @@ impl ExportDialog {
                         "After the last chapter"
                     }),
             );
-            for (i, ((_, place, label, _), slot)) in
-                MATTER.iter().zip(&self.matter).enumerate()
-            {
+            for (i, ((_, place, label, _), slot)) in MATTER.iter().zip(&self.matter).enumerate() {
                 if *place != front {
                     continue;
                 }

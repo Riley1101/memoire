@@ -126,4 +126,3 @@ pub fn range_rects(
     ));
     rects
 }
-

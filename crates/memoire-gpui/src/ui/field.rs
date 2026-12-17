@@ -8,11 +8,11 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
+    AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler,
+    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    ShapedLine, SharedString, Style, StyledText, TextLayout, TextRun, UTF16Selection, UnderlineStyle, Window, actions, canvas,
-    div, fill, point, prelude::*, px, relative, size,
+    ShapedLine, SharedString, Style, StyledText, TextLayout, TextRun, UTF16Selection,
+    UnderlineStyle, Window, actions, canvas, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -316,6 +316,10 @@ impl TextField {
         self.select_to(self.next_boundary(self.cursor()), cx);
     }
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_all_text(cx);
+    }
+    /// Selects all of it, so typing replaces it.
+    pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
         self.selected = 0..self.content.len();
         self.reversed = false;
         cx.notify();
@@ -626,7 +630,12 @@ impl Render for TextField {
 impl TextField {
     /// A text area: the text wrapped by GPUI's own layout, with the
     /// selection and caret painted under and over it from that layout.
-    fn render_area(&mut self, rows: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_area(
+        &mut self,
+        rows: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let colors = theme::theme(cx).colors();
         let empty = self.content.is_empty();
         let style = window.text_style();
@@ -692,7 +701,10 @@ impl TextField {
                 }
                 let origin = text_layout::caret_origin(&layout, cursor).unwrap_or(bounds.origin);
                 window.paint_quad(fill(
-                    Bounds::new(point(origin.x - px(0.75), origin.y), size(px(1.5), line_height)),
+                    Bounds::new(
+                        point(origin.x - px(0.75), origin.y),
+                        size(px(1.5), line_height),
+                    ),
                     caret,
                 ));
             },
