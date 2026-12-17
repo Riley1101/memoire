@@ -699,40 +699,87 @@ impl Shell {
     /// Sets a writing's status in its front matter, as the scene panel does;
     /// "" clears it.
     pub fn set_status(&mut self, name: &str, status: &str, cx: &mut Context<Self>) {
-        // Open, the editor owns its text and saves it.
-        if self.open_name.as_deref() == Some(name) {
-            if let Some(screen) = &self.writing {
-                let editor = screen.read(cx).editor().clone();
-                editor.update(cx, |editor, cx| editor.set_meta("status", status, cx));
-            }
-            self.reload_library(cx);
-            return;
-        }
-        let Some(path) = self.library.find(name).map(|w| w.path.clone()) else {
-            return;
-        };
-        let written = read_writing(name, &path, cx).and_then(|text| {
-            let (front, body) = editor_core::markdown::split_frontmatter(&text);
-            let mut front =
-                crate::scene::FrontMatter::parse(front.as_ref().map(|f| f.raw.as_str()));
-            if front.meta.get("status") == status.trim() {
-                return Ok(None);
-            }
-            front.meta.set("status", status);
-            let text = format!("{}{body}", front.to_text());
-            std::fs::write(&path, &text).map(|_| Some(text))
-        });
-        match written {
-            Ok(Some(text)) => {
-                cx.update_global::<Versions, _>(|versions, _| versions.record(name, &text));
-                self.reload_library(cx);
-            }
-            Ok(None) => {}
+        match self.write_meta(name, "status", status, cx) {
+            Ok(true) => self.reload_library(cx),
+            Ok(false) => {}
             Err(error) => toast::show(
                 Toast::error("Couldn't set the status").description(error.to_string()),
                 cx,
             ),
         }
+    }
+
+    /// `reorderWithin`: puts `moved` before or after `target` among the
+    /// writings in `dir`, and numbers them all afresh in tens, so the order
+    /// travels with each file in its front matter.
+    pub fn reorder(
+        &mut self,
+        dir: &str,
+        moved: &str,
+        target: &str,
+        before: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let current: Vec<String> = self
+            .library
+            .children(dir)
+            .1
+            .iter()
+            .map(|w| w.name.clone())
+            .collect();
+        let Some(order) = reordered(&current, moved, target, before) else {
+            return;
+        };
+        let mut changed = false;
+        for (i, name) in order.iter().enumerate() {
+            match self.write_meta(name, "order", &order_key((i + 1) * ORDER_STEP), cx) {
+                Ok(wrote) => changed |= wrote,
+                Err(error) => {
+                    toast::show(
+                        Toast::error("Couldn't change the order").description(error.to_string()),
+                        cx,
+                    );
+                    break;
+                }
+            }
+        }
+        if changed {
+            self.reload_library(cx);
+        }
+    }
+
+    /// Sets one key of a writing's front matter, leaving its text alone, and
+    /// records the version as a save does: whether anything changed.
+    fn write_meta(
+        &mut self,
+        name: &str,
+        key: &str,
+        value: &str,
+        cx: &mut Context<Self>,
+    ) -> std::io::Result<bool> {
+        // Open, the editor owns its text and saves it.
+        if self.open_name.as_deref() == Some(name)
+            && let Some(screen) = &self.writing
+        {
+            let editor = screen.read(cx).editor().clone();
+            let changed = editor.read(cx).meta().get(key) != value.trim();
+            editor.update(cx, |editor, cx| editor.set_meta(key, value, cx));
+            return Ok(changed);
+        }
+        let Some(path) = self.library.find(name).map(|w| w.path.clone()) else {
+            return Ok(false);
+        };
+        let text = read_writing(name, &path, cx)?;
+        let (front, body) = editor_core::markdown::split_frontmatter(&text);
+        let mut front = crate::scene::FrontMatter::parse(front.as_ref().map(|f| f.raw.as_str()));
+        if front.meta.get(key) == value.trim() {
+            return Ok(false);
+        }
+        front.meta.set(key, value);
+        let text = format!("{}{body}", front.to_text());
+        std::fs::write(&path, &text)?;
+        cx.update_global::<Versions, _>(|versions, _| versions.record(name, &text));
+        Ok(true)
     }
 
     // ----- binders and folders -------------------------------------------
@@ -1277,6 +1324,26 @@ fn valid_name(name: &str) -> bool {
     !name.is_empty() && !name.contains(['/', '\\']) && !name.starts_with('.')
 }
 
+/// Gap between neighbours' order keys, so one insert rarely renumbers.
+const ORDER_STEP: usize = 10;
+
+/// `orderKey`: zero-padded, so keys sort as text.
+fn order_key(n: usize) -> String {
+    format!("{n:04}")
+}
+
+/// `names` with `moved` put just before or after `target`; nothing when
+/// either isn't there or they're the same.
+fn reordered(names: &[String], moved: &str, target: &str, before: bool) -> Option<Vec<String>> {
+    if moved == target || !names.iter().any(|n| n == moved) {
+        return None;
+    }
+    let mut order: Vec<String> = names.iter().filter(|n| *n != moved).cloned().collect();
+    let at = order.iter().position(|n| n == target)?;
+    order.insert(if before { at } else { at + 1 }, moved.to_string());
+    Some(order)
+}
+
 /// Where `name` lands moved into `dir` ("" is the top level).
 fn moved_into(name: &str, dir: &str) -> String {
     let base = name.rsplit('/').next().unwrap_or(name);
@@ -1296,7 +1363,23 @@ fn read_writing(name: &str, path: &Path, cx: &mut App) -> std::io::Result<String
 
 #[cfg(test)]
 mod tests {
-    use super::moved_into;
+    use super::{moved_into, order_key, reordered};
+
+    #[test]
+    fn reordering_puts_it_beside_the_target() {
+        let names: Vec<String> = ["a", "b", "c", "d"].map(String::from).to_vec();
+        assert_eq!(
+            reordered(&names, "d", "b", true).unwrap(),
+            ["a", "d", "b", "c"]
+        );
+        assert_eq!(
+            reordered(&names, "a", "c", false).unwrap(),
+            ["b", "c", "a", "d"]
+        );
+        assert_eq!(reordered(&names, "b", "b", true), None);
+        assert_eq!(reordered(&names, "x", "b", true), None);
+        assert_eq!(order_key(30), "0030");
+    }
 
     #[test]
     fn moving_keeps_the_name_and_changes_the_folder() {

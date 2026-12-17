@@ -505,6 +505,11 @@ contents, or by status, from `<binder>/.compile.json` or else the writer's
 export settings) show faded under a wash of the page; hovering says "not
 exported". The library is read again when the export dialog closes.
 
-Not yet: reordering writings by drag (it means writing `order` into each
-writing's front matter), and the codex. Type to
+In a binder, a page dragged onto another goes before or after it, by which
+half of it the pointer is over; a bar in the gap shows where. As
+`reorderWithin` does, every writing in the folder is then numbered afresh in
+tens (`order: "0010"`, …) in its front matter, a version recorded for each
+one that changed. Dropped on a folder it still moves there.
+
+Not yet: the codex. Type to
 find moved to ⌘K.

@@ -94,6 +94,9 @@ pub struct HomeScreen {
     /// closed it from outside was, so that press doesn't reopen it.
     fold: Option<Point<Pixels>>,
     fold_closed_at: Option<Point<Pixels>>,
+    /// While a page is dragged over another in a binder: that page's tile,
+    /// and whether it would go before it.
+    drop_at: Option<(usize, bool)>,
     renaming: Option<Rename>,
 }
 
@@ -109,6 +112,7 @@ impl HomeScreen {
             menu: None,
             fold: None,
             fold_closed_at: None,
+            drop_at: None,
             renaming: None,
         }
     }
@@ -839,10 +843,62 @@ impl HomeScreen {
             name: writing.name.clone(),
             title: title.clone(),
         };
-        self.tile_frame(index, &tile, PAGE_TILE, theme, cx)
+        let mut frame = self
+            .tile_frame(index, &tile, PAGE_TILE, theme, cx)
             .on_drag(dragged, |dragged, _, _, cx| {
                 cx.new(|_| Ghost(dragged.title.clone()))
-            })
+            });
+        // In a binder, pages dropped on pages change the book's order.
+        if let Some(dir) = self.dir.clone() {
+            let target = writing.name.clone();
+            let this_page = target.clone();
+            frame = frame
+                .on_drag_move(cx.listener(
+                    move |this, event: &gpui::DragMoveEvent<Dragged>, _, cx| {
+                        let over = event.bounds.contains(&event.event.position)
+                            && event.drag(cx).name != this_page;
+                        let now = if over {
+                            let middle = event.bounds.center().x;
+                            Some((index, event.event.position.x < middle))
+                        } else if this.drop_at.is_some_and(|(i, _)| i == index) {
+                            None
+                        } else {
+                            this.drop_at
+                        };
+                        if now != this.drop_at {
+                            this.drop_at = now;
+                            cx.notify();
+                        }
+                    },
+                ))
+                .on_drop(cx.listener(move |this, dragged: &Dragged, window, cx| {
+                    let Some((_, before)) = this.drop_at.take() else {
+                        return;
+                    };
+                    cx.notify();
+                    let (dir, moved, target) = (dir.clone(), dragged.name.clone(), target.clone());
+                    this.with_shell(window, cx, move |shell, _, cx| {
+                        shell.reorder(&dir, &moved, &target, before, cx)
+                    });
+                }));
+            if let Some((_, before)) = self.drop_at.filter(|(i, _)| *i == index) {
+                let bar = div()
+                    .absolute()
+                    .top(px(12.))
+                    .bottom(px(12.))
+                    .w(px(3.))
+                    .rounded(px(2.))
+                    .bg(c.primary);
+                // In the gap between the tiles.
+                let bar = if before {
+                    bar.left(px(-GAP / 2. - 3.5))
+                } else {
+                    bar.right(px(-GAP / 2. - 3.5))
+                };
+                frame = frame.child(bar);
+            }
+        }
+        frame
             .child(faded(
                 tiles::page(&title, &writing.opening, theme),
                 writing.left_out,
