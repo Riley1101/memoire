@@ -864,18 +864,9 @@ fn writings_label(count: usize) -> String {
 }
 
 fn words_label(words: usize) -> String {
-    let n = words.to_string();
-    // Thousands apart: 18,430.
-    let mut grouped = String::new();
-    for (i, ch) in n.chars().enumerate() {
-        if i > 0 && (n.len() - i).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(ch);
-    }
     match words {
         1 => "1 word".into(),
-        _ => format!("{grouped} words"),
+        _ => format!("{} words", crate::stats::grouped(words)),
     }
 }
 

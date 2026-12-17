@@ -95,6 +95,8 @@ pub struct SettingsScreen {
     repo: Entity<TextField>,
     message: Entity<TextField>,
     folder: Entity<TextField>,
+    /// Writing's daily word goal.
+    daily: Entity<TextField>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -110,6 +112,14 @@ impl SettingsScreen {
         let repo = cx.new(|cx| TextField::new("owner/repo", cx));
         let message = cx.new(|cx| TextField::multiline("Commit message", 3, cx));
         let folder = cx.new(|cx| TextField::new("/Memoire", cx));
+        let goal = crate::goals::daily(cx.global::<Store>());
+        let daily = cx.new(|cx| {
+            let mut field = TextField::new("No goal", cx);
+            if goal > 0 {
+                field.set_text(&goal.to_string(), cx);
+            }
+            field
+        });
         if let Some(config) = &config {
             let (r, f) = (config.github_repo.clone(), config.dropbox_folder.clone());
             repo.update(cx, |field, cx| {
@@ -119,7 +129,7 @@ impl SettingsScreen {
                 field.set_text(f.as_deref().unwrap_or(""), cx)
             });
         }
-        let mut subscriptions: Vec<Subscription> = [&repo, &message, &folder]
+        let mut subscriptions: Vec<Subscription> = [&repo, &message, &folder, &daily]
             .into_iter()
             .map(|field| cx.subscribe(field, Self::field_event))
             .collect();
@@ -136,6 +146,7 @@ impl SettingsScreen {
             repo,
             message,
             folder,
+            daily,
             _subscriptions: subscriptions,
         }
     }
@@ -149,6 +160,10 @@ impl SettingsScreen {
         match event {
             FieldEvent::Submit if field == self.repo => self.save_repo(cx),
             FieldEvent::Submit if field == self.folder => self.save_folder(cx),
+            FieldEvent::Changed if field == self.daily => {
+                let words = crate::goals::parse(field.read(cx).text());
+                crate::goals::set_daily(words, cx);
+            }
             FieldEvent::Changed => cx.notify(),
             _ => {}
         }
@@ -324,6 +339,28 @@ impl SettingsScreen {
                         ),
                     ))
                     .child(toggle("focusFullscreen", false, cx))
+                    .into_any_element(),
+                inset_row(theme)
+                    .child(row_label(
+                        theme,
+                        "Daily word goal",
+                        Some(
+                            "Shown next to the word count in the editor. Leave empty for no goal. Binder goals are set from the word count while writing.",
+                        ),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .w(px(96.))
+                            .h(px(28.))
+                            .px(px(8.))
+                            .rounded(px(7.))
+                            .bg(theme.colors().fill)
+                            .overflow_hidden()
+                            .child(self.daily.clone()),
+                    )
                     .into_any_element()],
             )
             .into_any_element(),

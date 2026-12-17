@@ -211,6 +211,16 @@ impl Shell {
         )
         .detach();
         let screen = cx.new(|cx| WritingScreen::new(editor, cx));
+        // Its binder's other writings, for the binder's goal.
+        if let Some((binder, _)) = name.split_once('/') {
+            let others = self
+                .library
+                .inside(binder)
+                .filter(|w| w.name != name)
+                .map(|w| w.words)
+                .sum();
+            screen.update(cx, |screen, _| screen.set_binder_words(others));
+        }
         // The toolbar's library button changes what the shell draws.
         cx.observe(&screen, |_, _, cx| cx.notify()).detach();
         // Focus mode carries on into the next writing.

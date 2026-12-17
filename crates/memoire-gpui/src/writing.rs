@@ -12,6 +12,7 @@ use crate::editor::{EditorView, SaveStatus};
 use crate::find_bar::{FindBar, FindBarEvent, FindNext, FindPrevious, OpenFind, OpenReplace};
 use crate::icons::IconName;
 use crate::library;
+use crate::stats::{StatsEvent, StatsPopover};
 use crate::store::Store;
 use crate::theme;
 use crate::ui::{Chrome, Tooltip, capsule, tb_btn};
@@ -65,12 +66,29 @@ pub struct WritingScreen {
     /// and options.
     find: Option<(Entity<FindBar>, gpui::Subscription)>,
     find_open: bool,
+    /// The word count last seen: what changes from it is today's writing.
+    /// Opening a writing doesn't count as writing it.
+    counted: usize,
+    /// Words in the binder's other writings, for its goal.
+    others: usize,
+    /// Word count and goals, while open.
+    stats: Option<(Entity<StatsPopover>, gpui::Subscription)>,
 }
 
 impl WritingScreen {
     pub fn new(editor: Entity<EditorView>, cx: &mut Context<Self>) -> Self {
-        // The title and the word count follow the writing.
-        cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+        // The title and the word count follow the writing, and what's
+        // written goes on today's tally.
+        cx.observe(&editor, |screen: &mut Self, editor, cx| {
+            let words = editor.read(cx).word_count();
+            if words != screen.counted {
+                crate::goals::record(words as isize - screen.counted as isize, cx);
+                screen.counted = words;
+            }
+            cx.notify();
+        })
+        .detach();
+        let counted = editor.read(cx).word_count();
         let tick = cx.spawn(async move |screen, cx| {
             loop {
                 cx.background_executor()
@@ -88,7 +106,41 @@ impl WritingScreen {
             focus_mode: false,
             find: None,
             find_open: false,
+            counted,
+            others: 0,
+            stats: None,
         }
+    }
+
+    /// Words in the binder's other writings, as the library read them.
+    pub fn set_binder_words(&mut self, others: usize) {
+        self.others = others;
+    }
+
+    /// The word count's popover: words, characters, reading time and goals.
+    fn toggle_stats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stats.take().is_some() {
+            self.editor.focus_handle(cx).focus(window, cx);
+            cx.notify();
+            return;
+        }
+        let (editor, others) = (self.editor.clone(), self.others);
+        let popover = cx.new(|cx| StatsPopover::new(editor, others, cx));
+        let subscription =
+            cx.subscribe_in(
+                &popover,
+                window,
+                |screen, _, event, window, cx| match event {
+                    StatsEvent::Close => {
+                        screen.stats = None;
+                        screen.editor.focus_handle(cx).focus(window, cx);
+                        cx.notify();
+                    }
+                },
+            );
+        popover.focus_handle(cx).focus(window, cx);
+        self.stats = Some((popover, subscription));
+        cx.notify();
     }
 
     /// ⌘F / ⌘⌥F: the find bar, made the first time.
@@ -160,10 +212,17 @@ impl Render for WritingScreen {
         let outline_open = store.get("outlineOpen") == Some("true");
         let docked = library::docked_beside_writing(store, window);
         let library_open = store.get("libraryOpen") == Some("true") && !self.history_open;
-        let (name, words, status) = {
+        let (name, words, selected, status, library_name) = {
             let editor = self.editor.read(cx);
-            (editor.name(), editor.word_count(), editor.save_status())
+            (
+                editor.name(),
+                editor.word_count(),
+                editor.selection_word_count(),
+                editor.save_status(),
+                editor.library_name().map(str::to_string),
+            )
         };
+        let goal = crate::stats::active_goal(store, library_name.as_deref(), words);
         // `saveLabel`: quiet unless a save failed, which is the one state that
         // needs the writer; clicking it tries again.
         let failed = matches!(status, SaveStatus::Failed(_));
@@ -326,47 +385,100 @@ impl Render for WritingScreen {
             );
 
         // Floats over the last lines of the page, so the text shows through.
-        let command_bar = div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom(px(12.))
-            .flex()
-            .justify_center()
-            .px(px(16.))
-            .child(
-                div()
-                    .id("command-pill")
-                    .when(fade, |pill| pill.opacity(0.).hover(|pill| pill.opacity(1.)))
-                    .glass(&theme)
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(40.))
-                    .px(px(4.))
-                    .rounded_full()
-                    .meta(&theme)
-                    .child(div().px(px(8.)).child(format!(
-                        "{words} {}",
-                        if words == 1 { "word" } else { "words" }
-                    )))
-                    .child(
-                        div()
-                            .id("commands")
-                            .flex()
-                            .items_center()
-                            .h(px(32.))
-                            .px(px(12.))
-                            .rounded_full()
-                            .bg(gpui::Hsla::from(c.foreground).opacity(0.06))
-                            .text_color(c.foreground)
-                            .hover(|s| s.bg(c.fill))
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(crate::shell::OpenPalette), cx)
-                            })
-                            .child(shortcut("K")),
-                    ),
-            );
+        // The word count's popover, over the command bar.
+        let stats = self.stats.as_ref().map(|(popover, _)| {
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(48.))
+                .flex()
+                .justify_center()
+                .child(popover.clone())
+        });
+        let command_bar =
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(12.))
+                .flex()
+                .justify_center()
+                .px(px(16.))
+                .children(stats)
+                .child(
+                    div()
+                        .id("command-pill")
+                        .when(fade, |pill| pill.opacity(0.).hover(|pill| pill.opacity(1.)))
+                        .glass(&theme)
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .h(px(40.))
+                        .px(px(4.))
+                        .rounded_full()
+                        .meta(&theme)
+                        .child(
+                            div()
+                                .id("word-count")
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .h(px(32.))
+                                .px(px(12.))
+                                .rounded_full()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c.fill).text_color(c.foreground))
+                                .when(self.stats.is_some(), |b| {
+                                    b.bg(c.fill).text_color(c.foreground)
+                                })
+                                .children(goal.as_ref().map(|(_, value, goal)| {
+                                    crate::stats::ring(*value, *goal, &theme)
+                                }))
+                                .child(if selected > 0 {
+                                    format!(
+                                        "{} of {} words",
+                                        crate::stats::grouped(selected),
+                                        crate::stats::grouped(words)
+                                    )
+                                } else {
+                                    format!(
+                                        "{} {}",
+                                        crate::stats::grouped(words),
+                                        if words == 1 { "word" } else { "words" }
+                                    )
+                                })
+                                .when_some(goal, |b, (label, value, goal)| {
+                                    let tip = format!(
+                                        "{label}: {} of {} words",
+                                        crate::stats::grouped(value),
+                                        crate::stats::grouped(goal)
+                                    );
+                                    b.tooltip(move |_, cx| {
+                                        cx.new(|_| Tooltip(tip.clone().into())).into()
+                                    })
+                                })
+                                .on_click(cx.listener(|screen, _, window, cx| {
+                                    screen.toggle_stats(window, cx)
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("commands")
+                                .flex()
+                                .items_center()
+                                .h(px(32.))
+                                .px(px(12.))
+                                .rounded_full()
+                                .bg(gpui::Hsla::from(c.foreground).opacity(0.06))
+                                .text_color(c.foreground)
+                                .hover(|s| s.bg(c.fill))
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(crate::shell::OpenPalette), cx)
+                                })
+                                .child(shortcut("K")),
+                        ),
+                );
 
         // The paper, laid on the shell's desk.
         div()

@@ -296,6 +296,21 @@ renaming or moving a writing or folder, a link to a missing writing) are error
 toasts now. Sticky toasts, keys and Try again come when something needs them.
 
 
+## Word count and goals
+
+`stats.rs` and `goals.rs`, after `editor-stats.svelte` and `writingState`.
+The command bar's count ("N of M words" with a selection) opens a popover:
+words, characters other than whitespace, reading time at 238 words a minute,
+then Today, This writing and the binder, each with a goal field (saved as
+typed; Enter or Escape closes), a line and a bar that turns green when met.
+A ring beside the count shows this writing's goal, else today's. Goals and
+the daily tally are where the Svelte app keeps them in the `writing` object
+(`dailyGoal`, `sceneGoals`, `projectGoals`, `log`), so both apps share them.
+Every change in a writing's word count after it opens goes on today's tally,
+never below zero, and days past 90 drop off. The binder's total is the
+library's count of its other writings plus this one, live. Settings → Writing
+has the daily goal too.
+
 ## Cloud sync
 
 `sync.rs`, after `sync.svelte.js`, `git.svelte.js` and `dropbox.svelte.js`,
@@ -402,7 +417,7 @@ goes home. Ported panes:
 - Storage: the content and history folders.
 
 Not ported, as their features aren't: spellcheck, codex highlighting, the
-experimental Rust editor switch and the daily goal (no stats panel yet), and
+experimental Rust editor switch, and
 the AI and Updates panes.
 
 **Export** (`export_dialog.rs`, `manuscript.rs`, from `export-dialog.svelte`

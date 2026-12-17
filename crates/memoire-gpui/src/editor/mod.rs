@@ -773,6 +773,11 @@ impl EditorView {
         self.library_name = Some(name);
     }
 
+    /// The writing's name in the library: its content-relative path.
+    pub fn library_name(&self) -> Option<&str> {
+        self.library_name.as_deref()
+    }
+
     /// The binder or folder the writing is in, content-relative; none for a
     /// writing at the top of the library.
     pub fn folder(&self) -> Option<&str> {
@@ -812,6 +817,29 @@ impl EditorView {
             .sum();
         self.words.set(Some((revision, count)));
         count
+    }
+
+    /// Characters other than whitespace, as the Svelte stats count them.
+    pub fn char_count(&self) -> usize {
+        text_blocks(self.editor.document())
+            .into_iter()
+            .map(|id| {
+                self.engine_text(id)
+                    .chars()
+                    .filter(|c| !c.is_whitespace() && *c != '\u{FFFC}')
+                    .count()
+            })
+            .sum()
+    }
+
+    /// Words in the selection; 0 with none.
+    pub fn selection_word_count(&self) -> usize {
+        if self.editor.selection().is_collapsed() {
+            return 0;
+        }
+        self.editor
+            .copy()
+            .map_or(0, |fragment| text::word_count(&fragment.to_markdown()))
     }
 
     fn select(&mut self, anchor: Position, head: Position, cx: &mut Context<Self>) {
