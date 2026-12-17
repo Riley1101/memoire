@@ -1209,10 +1209,20 @@ impl EditorView {
     }
 
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
-        self.apply(EditorCommand::Undo, cx);
+        self.step_history(false, cx);
     }
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
-        self.apply(EditorCommand::Redo, cx);
+        self.step_history(true, cx);
+    }
+    /// Undo, or redo, from outside the writing too: the find bar's ⌘Z
+    /// undoes a Replace all without leaving the bar.
+    pub fn step_history(&mut self, redo: bool, cx: &mut Context<Self>) {
+        let command = if redo {
+            EditorCommand::Redo
+        } else {
+            EditorCommand::Undo
+        };
+        self.apply(command, cx);
     }
     fn bold(&mut self, _: &Bold, _: &mut Window, cx: &mut Context<Self>) {
         self.apply(EditorCommand::ToggleMark(MarkSet::BOLD), cx);

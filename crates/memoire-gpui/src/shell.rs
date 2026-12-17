@@ -50,6 +50,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(os("cmd-n", "ctrl-n"), NewWriting, context),
         KeyBinding::new(os("cmd-u", "ctrl-u"), ToggleHistory, context),
         KeyBinding::new(os("cmd-shift-o", "ctrl-shift-o"), ToggleScene, context),
+        KeyBinding::new(os("cmd-\\", "ctrl-\\"), ToggleLibrary, context),
         KeyBinding::new("escape", Escape, context),
         KeyBinding::new(os("cmd-.", "ctrl-."), ToggleFocusMode, context),
     ]);
@@ -234,6 +235,9 @@ impl Shell {
 
     /// ⌘⇧O: the scene panel at the paper's right, remembered across writings.
     fn toggle_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.leave_focus_mode(self.scene.is_some(), window, cx) {
+            return;
+        }
         let open = self.scene.is_none();
         cx.update_global::<Store, _>(|store, _| store.set("outlineOpen", open.to_string()));
         if open {
@@ -274,6 +278,9 @@ impl Shell {
 
     /// ⌘U: the open writing's history, in the library's place.
     fn toggle_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.leave_focus_mode(self.history.is_some(), window, cx) {
+            return;
+        }
         if self.history.take().is_some() || self.open_name.is_none() {
             self.sync_toolbar(cx);
             cx.notify();
@@ -292,14 +299,39 @@ impl Shell {
         cx.notify();
     }
 
-    fn toggle_library(&mut self, cx: &mut Context<Self>) {
+    /// ⌘\: the library beside the writing, or over it in a narrow window.
+    /// Home always shows it, so there it stays put.
+    fn toggle_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.writing.is_none() {
+            return;
+        }
         let open = cx.global::<Store>().get("libraryOpen") == Some("true");
+        if self.leave_focus_mode(open, window, cx) {
+            return;
+        }
         cx.update_global::<Store, _>(|store, _| store.set("libraryOpen", (!open).to_string()));
         if !open {
             self.history = None;
         }
         self.sync_toolbar(cx);
         cx.notify();
+    }
+
+    /// A panel asked for in focus mode, which hides them all: leaves focus
+    /// mode first, so the toggle never flips a panel the writer can't see.
+    /// True when that already shows the panel (`open`), and nothing's left
+    /// to do.
+    fn leave_focus_mode(
+        &mut self,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.focus_mode {
+            return false;
+        }
+        self.set_focus_mode(false, window, cx);
+        open
     }
 
     /// The library is open over a writing, the window too narrow to dock it.
@@ -440,7 +472,7 @@ impl Shell {
                     editor.update(cx, |editor, cx| editor.save_if_dirty(cx));
                 }
             }
-            Choice::ToggleLibrary => self.toggle_library(cx),
+            Choice::ToggleLibrary => self.toggle_library(window, cx),
             Choice::ToggleHistory => self.toggle_history(window, cx),
             Choice::ToggleScene => self.toggle_scene(window, cx),
             Choice::ToggleFocusMode => {
@@ -636,7 +668,7 @@ impl Render for Shell {
                 .bg(crate::ui::mix(gpui::black(), 18.))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|shell, _, _, cx| shell.toggle_library(cx)),
+                    cx.listener(|shell, _, window, cx| shell.toggle_library(window, cx)),
                 )
                 .child(
                     library::sidebar(&self.library, &theme, store, place, cx.weak_entity())
@@ -702,14 +734,18 @@ impl Render for Shell {
                     shell.toggle_history(window, cx)
                 }),
             )
-            .on_action(cx.listener(|shell, _: &ToggleLibrary, _, cx| shell.toggle_library(cx)))
+            .on_action(
+                cx.listener(|shell, _: &ToggleLibrary, window, cx| {
+                    shell.toggle_library(window, cx)
+                }),
+            )
             // Escape that nothing deeper wanted: out of focus mode, or the
             // library sheet closes.
             .on_action(cx.listener(|shell, _: &Escape, window, cx| {
                 if shell.focus_mode {
                     shell.set_focus_mode(false, window, cx);
                 } else if shell.library_sheet_open(cx.global::<Store>(), window) {
-                    shell.toggle_library(cx);
+                    shell.toggle_library(window, cx);
                 } else {
                     cx.propagate();
                 }

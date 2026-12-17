@@ -9,7 +9,7 @@ use gpui::{
 };
 use memoire_core::search::{SearchOptions, build_regex};
 
-use crate::editor::EditorView;
+use crate::editor::{self, EditorView};
 use crate::icons::{IconName, icon};
 use crate::theme::{self, Theme};
 use crate::ui::field::{FieldEvent, TextField};
@@ -55,6 +55,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-c", ToggleCase, bar),
         KeyBinding::new("alt-w", ToggleWholeWord, bar),
         KeyBinding::new("alt-r", ToggleRegex, bar),
+        // The fields keep no history of their own: ⌘Z undoes in the writing,
+        // so a Replace all can be taken back without leaving the bar.
+        KeyBinding::new(os("cmd-z", "ctrl-z"), editor::Undo, bar),
+        KeyBinding::new(os("cmd-shift-z", "ctrl-shift-z"), editor::Redo, bar),
+        KeyBinding::new(os("cmd-y", "ctrl-y"), editor::Redo, bar),
     ]);
 }
 
@@ -181,6 +186,14 @@ impl FindBar {
             .editor
             .update(cx, |editor, cx| editor.replace_all(&with, cx));
         self.replaced = (count > 0).then_some(count);
+        cx.notify();
+    }
+
+    fn step_history(&mut self, redo: bool, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.step_history(redo, cx));
+        // "Replaced 4 · ⌘Z undoes" no longer holds.
+        self.replaced = None;
         cx.notify();
     }
 
@@ -466,6 +479,8 @@ impl Render for FindBar {
             .occlude()
             .on_action(cx.listener(|bar, _: &FindPrevious, _, cx| bar.step(false, cx)))
             .on_action(cx.listener(|bar, _: &ReplaceAll, _, cx| bar.replace_all(cx)))
+            .on_action(cx.listener(|bar, _: &editor::Undo, _, cx| bar.step_history(false, cx)))
+            .on_action(cx.listener(|bar, _: &editor::Redo, _, cx| bar.step_history(true, cx)))
             .on_action(
                 cx.listener(|bar, _: &ToggleCase, _, cx| bar.toggle(|o| &mut o.case_sensitive, cx)),
             )

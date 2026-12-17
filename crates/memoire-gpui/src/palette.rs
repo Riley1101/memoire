@@ -275,7 +275,7 @@ impl Palette {
                     IconName::PanelLeft,
                     "Show or hide the library",
                     "library sidebar binders panel",
-                    None,
+                    Some(shortcut("\\")),
                     Choice::ToggleLibrary,
                 ),
             ];

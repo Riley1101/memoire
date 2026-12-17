@@ -233,13 +233,17 @@ impl Render for WritingScreen {
             .pr(px(l.toolbar_pad_right))
             .child(
                 capsule(&theme).child(
-                    tb_btn("library", IconName::PanelLeft, "Library")
-                        // Docked beside the paper, or open over it as a sheet.
-                        .pressed(library_open)
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(crate::shell::ToggleLibrary), cx)
-                        })
-                        .render(&theme),
+                    tb_btn(
+                        "library",
+                        IconName::PanelLeft,
+                        format!("Library · {}", shortcut("\\")),
+                    )
+                    // Docked beside the paper, or open over it as a sheet.
+                    .pressed(library_open)
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(crate::shell::ToggleLibrary), cx)
+                    })
+                    .render(&theme),
                 ),
             )
             .child(
@@ -371,6 +375,17 @@ impl Render for WritingScreen {
             .on_action(cx.listener(|screen, _: &FindPrevious, window, cx| {
                 screen.find_step(false, window, cx)
             }))
+            // Escape the writing didn't want closes the find bar before it
+            // reaches the shell (focus mode, the library sheet).
+            .on_action(
+                cx.listener(|screen, _: &crate::editor::Dismiss, window, cx| {
+                    if screen.find_open {
+                        screen.close_find(window, cx);
+                    } else {
+                        cx.propagate();
+                    }
+                }),
+            )
             .child(toolbar)
             .child(
                 div()
