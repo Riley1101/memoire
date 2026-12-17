@@ -119,7 +119,7 @@ macOS paths are covered; Windows (WebView2 keeps LevelDB) is a cutover task.
 instances (`fonttools varLib.instancer`) with their name tables set to the
 real family. Public Sans' default instance calls itself "Public Sans Thin",
 which silently fell back to a system sans until renamed. Bundled now: Source
-Serif 400/500/600/700 and italic, Public Sans 400/600/700, Playfair Display
+Serif 400/500/600/700, italic and bold italic, Public Sans 400/600/700, Playfair Display
 400/600, JetBrains Mono 400. Still to add: a slanted Public Sans, since WebKit
 synthesises its italic and GPUI doesn't.
 
@@ -238,7 +238,7 @@ frame with the floating sidebar and paper on it.
 | Spellcheck | GPUI has none; `spellbook` + squiggle rendering |
 | Accessibility | gpui 0.3 ships AccessKit roles and actions (`examples/a11y.rs`); a text editor role still needs checking |
 | HTML clipboard | GPUI's clipboard is text and images; HTML reading needs checking per platform |
-| Fonts | Bundled fonts must be TTF/OTF (the web build ships woff2). GPUI does not apply a variable font's weight axis, so bold and semibold ship as static instances (made with `fonttools varLib.instancer`). Bold italic is still missing |
+| Fonts | Bundled fonts must be TTF/OTF (the web build ships woff2). GPUI does not apply a variable font's weight axis, so bold and semibold ship as static instances (made with `fonttools varLib.instancer`). Bold italic is the 700 instance of Adobe's variable italic (4.005R) at opsz 14, where its widths match the bundled italic, subset to the same characters |
 | Markdown in AI chat, code highlighting | gpui-component's markdown view; tree-sitter or syntect instead of shiki |
 | Widgets | gpui-component (1.0 on crates.io) covers dialogs, menus, select, inputs |
 | Glass / blur | `WindowBackgroundAppearance::Blurred`; compositor-dependent on Linux |

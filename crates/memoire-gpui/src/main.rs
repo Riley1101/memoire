@@ -46,6 +46,8 @@ fn load_fonts(cx: &App) {
         Cow::Borrowed(include_bytes!("../assets/fonts/source-serif4-medium.ttf").as_slice()),
         Cow::Borrowed(include_bytes!("../assets/fonts/source-serif4-semibold.ttf").as_slice()),
         Cow::Borrowed(include_bytes!("../assets/fonts/source-serif4-bold.ttf").as_slice()),
+        // Its 700 italic, cut at the same 14pt optical size as the others.
+        Cow::Borrowed(include_bytes!("../assets/fonts/source-serif4-bold-italic.ttf").as_slice()),
         // Public Sans ships one variable upright face; these are its 400, 600
         // and 700 instances. The web app has no italic either (WebKit slants it).
         Cow::Borrowed(include_bytes!("../assets/fonts/public-sans-regular.ttf").as_slice()),

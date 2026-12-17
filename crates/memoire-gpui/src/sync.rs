@@ -279,7 +279,7 @@ impl Sync {
                 sync.github.session_error = None;
                 match user {
                     Ok(user) => sync.github.user = user,
-                    Err(error) => sync.github.session_error = Some(error),
+                    Err(error) => sync.github.session_error = Some(error.trim().to_string()),
                 }
                 if sync.target().ready {
                     sync.github_status(cx);
@@ -533,7 +533,7 @@ impl Sync {
                 sync.dropbox.session_error = None;
                 match account {
                     Ok(account) => sync.dropbox.account = account,
-                    Err(error) => sync.dropbox.session_error = Some(error),
+                    Err(error) => sync.dropbox.session_error = Some(error.trim().to_string()),
                 }
                 if sync.target().ready {
                     sync.dropbox_status(cx);

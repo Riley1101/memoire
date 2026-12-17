@@ -1340,25 +1340,17 @@ fn changes_list(
 fn notice(error: Option<String>, theme: &Theme) -> Option<AnyElement> {
     let c = theme.colors();
     error.map(|error| {
-        // The text in a full-width child, so it wraps at the box's width
-        // and the box is as tall as the lines it holds.
         div()
-            .flex()
             .w_full()
             .mb(px(8.))
             .px(px(12.))
             .py(px(8.))
             .rounded(px(8.))
             .bg(crate::ui::mix(c.destructive.into(), 10.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(12.))
-                    .line_height(px(17.))
-                    .text_color(c.destructive)
-                    .child(format!("Couldn't read the session: {error}")),
-            )
+            .text_size(px(12.))
+            .line_height(px(17.))
+            .text_color(c.destructive)
+            .child(format!("Couldn't read the session: {error}"))
             .into_any_element()
     })
 }

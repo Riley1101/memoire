@@ -56,7 +56,15 @@ impl Toast {
     }
 
     pub fn description(mut self, text: impl Into<SharedString>) -> Self {
-        self.description = Some(text.into());
+        // System errors can end in a line break, which would draw as an
+        // empty last line.
+        let text: SharedString = text.into();
+        let trimmed = text.trim_end();
+        self.description = Some(if trimmed.len() == text.len() {
+            text
+        } else {
+            trimmed.to_string().into()
+        });
         self
     }
 
