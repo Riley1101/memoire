@@ -92,8 +92,7 @@ Testing note: each `wtype` invocation creates a new virtual keyboard and its
 first key is dropped; drive a sequence in one invocation, starting with a
 throwaway key. Below `-d 40` key repeats get lost under load.
 
-Not yet: tables and images as editable views, spellcheck, HTML paste,
-caret blink, autoscroll while drag-selecting.
+Not yet: tables and images as editable views, spellcheck, HTML paste.
 
 ## Foundations (Phase 2)
 

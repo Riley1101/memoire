@@ -217,6 +217,10 @@ pub struct EditorView {
     /// The column Up and Down aim for, kept across short lines.
     goal_x: Option<Pixels>,
     selecting: bool,
+    /// Where the pointer is while drag-selecting, and the timer scrolling
+    /// the page while it rests at or past the top or bottom edge.
+    drag_point: Option<Point<Pixels>>,
+    autoscroll: Option<gpui::Task<()>>,
     /// One item per top-level block: only what is on screen is laid out.
     list: ListState,
     /// The top-level block ids the list was last told about, to splice it
@@ -224,6 +228,12 @@ pub struct EditorView {
     items: Vec<BlockId>,
     /// Set by an edit or a caret move: the next frame scrolls the caret into view.
     reveal_caret: bool,
+    /// The caret's blink: whether it shows now, the timer flipping it, and
+    /// the caret and text it was last restarted for. Any move or edit shows
+    /// it solid again, as a native text view does.
+    caret_shown: bool,
+    blink: Option<gpui::Task<()>>,
+    blink_for: Option<(Position, u64)>,
     /// Frames spent bringing an off-screen caret block in, so a block that
     /// never paints can't keep the window redrawing.
     reveal_frames: u8,
@@ -270,6 +280,12 @@ pub struct EditorView {
 
 /// Saved this long after the last change.
 const AUTOSAVE_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long the caret stays on, then off: GTK's and macOS's default.
+/// How close to the page's top or bottom edge a drag-select starts it
+/// scrolling, and how often the scroll steps.
+const AUTOSCROLL_EDGE: Pixels = px(32.);
+const AUTOSCROLL_TICK: std::time::Duration = std::time::Duration::from_millis(16);
+const CARET_BLINK: std::time::Duration = std::time::Duration::from_millis(530);
 
 /// What the toolbar says about saving.
 pub enum SaveStatus {
@@ -357,11 +373,16 @@ impl EditorView {
             layouts: Rc::default(),
             goal_x: None,
             selecting: false,
+            drag_point: None,
+            autoscroll: None,
             // Overdraw measures a screen's worth beyond the viewport, so
             // scrolling doesn't pop blocks in.
             list: ListState::new(HEADER + items.len() + FOOTER, ListAlignment::Top, px(800.)),
             items,
             reveal_caret: false,
+            caret_shown: true,
+            blink: None,
+            blink_for: None,
             reveal_frames: 0,
             words: Cell::new(None),
             decorate: Cell::new((true, false)),
@@ -407,6 +428,35 @@ impl EditorView {
     fn apply(&mut self, command: EditorCommand, cx: &mut Context<Self>) {
         let result = self.editor.apply_at(command, Some(now_millis()));
         self.after_edit(result, cx);
+    }
+
+    /// Blinks the caret while the editor has focus, starting over, solid,
+    /// whenever it moves or the text changes; still and shown otherwise.
+    fn keep_blinking(&mut self, focused: bool, head: Position, cx: &mut Context<Self>) {
+        if !focused {
+            self.blink = None;
+            self.blink_for = None;
+            self.caret_shown = true;
+            return;
+        }
+        let now = (head, self.editor.revision());
+        if self.blink.is_some() && self.blink_for == Some(now) {
+            return;
+        }
+        self.blink_for = Some(now);
+        self.caret_shown = true;
+        self.blink = Some(cx.spawn(async move |editor, cx| {
+            loop {
+                cx.background_executor().timer(CARET_BLINK).await;
+                let flipped = editor.update(cx, |editor, cx| {
+                    editor.caret_shown = !editor.caret_shown;
+                    cx.notify();
+                });
+                if flipped.is_err() {
+                    break;
+                }
+            }
+        }));
     }
 
     /// What follows every command: the list learns what changed, the caret
@@ -1731,17 +1781,75 @@ impl EditorView {
         }
     }
 
-    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// Seen anywhere in the window, so a drag that leaves the page keeps
+    /// selecting.
+    fn mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if !self.selecting || event.pressed_button != Some(MouseButton::Left) {
             return;
         }
-        if let Some(at) = self.position_at(event.position, None) {
+        self.drag_point = Some(event.position);
+        self.extend_drag(cx);
+        if self.autoscroll.is_none() && self.edge_overshoot() != 0. {
+            self.autoscroll = Some(cx.spawn(async move |editor, cx| {
+                loop {
+                    cx.background_executor().timer(AUTOSCROLL_TICK).await;
+                    let going = editor.update(cx, |editor, cx| editor.autoscroll_step(cx));
+                    if !matches!(going, Ok(true)) {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+
+    /// How far past the band at the page's top (negative) or bottom
+    /// (positive) edge the dragging pointer is; 0 inside.
+    fn edge_overshoot(&self) -> f32 {
+        let Some(at) = self.drag_point else { return 0. };
+        let view = self.list.viewport_bounds();
+        let (top, bottom) = (
+            view.top() + AUTOSCROLL_EDGE,
+            view.bottom() - AUTOSCROLL_EDGE,
+        );
+        if at.y > bottom {
+            f32::from(at.y - bottom)
+        } else if at.y < top {
+            f32::from(at.y - top)
+        } else {
+            0.
+        }
+    }
+
+    /// One step of scrolling while the drag rests near an edge: faster the
+    /// further out the pointer is. False once there's nothing to do.
+    fn autoscroll_step(&mut self, cx: &mut Context<Self>) -> bool {
+        let overshoot = self.edge_overshoot();
+        if !self.selecting || overshoot == 0. {
+            self.autoscroll = None;
+            return false;
+        }
+        let step = (overshoot.abs() * 0.4).clamp(2., 48.);
+        self.list.scroll_by(px(step.copysign(overshoot)));
+        self.extend_drag(cx);
+        cx.notify();
+        true
+    }
+
+    /// Moves the selection's head to the dragging pointer, held inside the
+    /// page so what it hits is laid out.
+    fn extend_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(at) = self.drag_point else { return };
+        let view = self.list.viewport_bounds();
+        let at = point(
+            at.x,
+            at.y.clamp(view.top() + px(1.), view.bottom() - px(1.)),
+        );
+        if let Some(at) = self.position_at(at, None) {
             let anchor = self.editor.selection().anchor;
             if at != self.editor.selection().head {
                 self.select(anchor, at, cx);
-                if self.focus_mode {
-                    self.reveal_caret = false;
-                }
+                // The drag decides the scroll, not the caret.
+                self.reveal_caret = false;
             }
         }
     }
@@ -1749,6 +1857,8 @@ impl EditorView {
     fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.selecting {
             self.selecting = false;
+            self.drag_point = None;
+            self.autoscroll = None;
             // A finished selection brings up the formatting pill.
             cx.notify();
         }
@@ -2112,7 +2222,7 @@ impl EditorView {
         let layouts = self.layouts.clone();
         let entity = frame.entity.clone();
         let focus = self.focus.clone();
-        let focused = frame.focused;
+        let caret_on = frame.focused && frame.caret_shown;
         let reveal = frame.reveal_caret && has_caret;
         let typewriter = frame.lit.is_some();
         let list_state = self.list.clone();
@@ -2155,7 +2265,7 @@ impl EditorView {
                             point(origin.x - px(0.75), origin.y),
                             size(px(1.5), line_height),
                         );
-                        if focused {
+                        if caret_on {
                             window.paint_quad(fill(caret, caret_color));
                         }
                         // The popover hangs from what is drawn; when that has
@@ -2212,6 +2322,8 @@ pub struct FindCount {
 struct Frame {
     entity: Entity<EditorView>,
     focused: bool,
+    /// The blink's phase: off, a focused caret isn't drawn.
+    caret_shown: bool,
     head: Position,
     reveal_caret: bool,
     /// The selection in document order, by index into `order`.
@@ -2296,6 +2408,7 @@ impl Render for EditorView {
         // Layouts are re-registered as this frame paints.
         self.layouts.borrow_mut().clear();
         let focused = self.focus.is_focused(window);
+        self.keep_blinking(focused, head, cx);
         let popover = self
             .popover()
             .filter(|p| matches!(p, Popover::LinkForm) || (focused && caret_drawn));
@@ -2327,6 +2440,7 @@ impl Render for EditorView {
         let frame = Rc::new(Frame {
             entity: cx.entity(),
             focused: self.focus.is_focused(window),
+            caret_shown: self.caret_shown,
             head: selection.head,
             reveal_caret: self.reveal_caret,
             start: (index(start), start),
@@ -2479,7 +2593,6 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(Self::edit_link_action))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-            .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .cursor(CursorStyle::IBeam)
@@ -2489,6 +2602,25 @@ impl Render for EditorView {
             .text_color(body)
             .font_family(theme::SERIF)
             .child(blocks)
+            .when(self.selecting, |root| {
+                // A drag-select hears the pointer wherever it goes, as the
+                // root's own listener only does over the editor.
+                let entity = cx.entity();
+                root.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                                if phase == gpui::DispatchPhase::Bubble {
+                                    entity.update(cx, |view, cx| view.mouse_move(event, cx));
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .size_0(),
+                )
+            })
             .children(self.render_popover(popover, &theme, cx))
     }
 }
