@@ -9,6 +9,7 @@ use gpui::{
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::codex::{CodexEvent, CodexScreen};
 use crate::editor::{EditorView, OpenWriting, Saved};
 use crate::export_dialog::{ExportDialog, ExportEvent};
 use crate::history::{HistoryEvent, HistoryPanel};
@@ -81,6 +82,7 @@ pub struct Shell {
     scene: Option<(Entity<ScenePanel>, Subscription)>,
     /// Recently deleted, in place of home while it shows.
     trash: Option<(Entity<TrashScreen>, Subscription)>,
+    codex: Option<(Entity<CodexScreen>, Subscription)>,
     /// The export dialog, while it's open.
     export: Option<(Entity<ExportDialog>, Subscription)>,
     /// Settings, in place of home and the library while it shows.
@@ -124,6 +126,7 @@ impl Shell {
             history: None,
             scene: None,
             trash: None,
+            codex: None,
             settings: None,
             export: None,
             toasts,
@@ -165,7 +168,7 @@ impl Shell {
                 return;
             }
         };
-        if self.leave_writing(cx).is_err() {
+        if !self.leave_pages(cx) || self.leave_writing(cx).is_err() {
             return;
         }
         self.show_writing(path, name, text, window, cx);
@@ -227,6 +230,8 @@ impl Shell {
         screen.update(cx, |screen, cx| screen.set_focus_mode(focus_mode, cx));
         self.writing = Some(screen);
         self.settings = None;
+        self.trash = None;
+        self.codex = None;
         self.open_name = Some(name.clone());
         self.scene = None;
         if cx.global::<Store>().get("outlineOpen") == Some("true") {
@@ -427,8 +432,9 @@ impl Shell {
             Ok(false) => {}
             Err(SaveFailed) => return,
         }
-        self.settings = None;
-        self.trash = None;
+        if !self.leave_pages(cx) {
+            return;
+        }
         self.home.update(cx, |home, cx| home.show(binder, cx));
         self.home.focus_handle(cx).focus(window, cx);
         cx.notify();
@@ -473,6 +479,9 @@ impl Shell {
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.leave_pages(cx) {
+            return;
+        }
         self.set_focus_mode(false, window, cx);
         match self.leave_writing(cx) {
             Ok(true) => self.reload_library(cx),
@@ -483,7 +492,6 @@ impl Shell {
         let shell = cx.weak_entity();
         let screen = cx.new(|cx| SettingsScreen::new(content, history, shell, cx));
         screen.focus_handle(cx).focus(window, cx);
-        self.trash = None;
         self.settings = Some(screen);
         cx.notify();
     }
@@ -581,6 +589,7 @@ impl Shell {
             }
             Choice::Trash => self.trash_writing(window, cx),
             Choice::OpenTrash => self.open_trash(window, cx),
+            Choice::OpenCodex => self.open_codex(window, cx),
             Choice::Settings => self.open_settings(window, cx),
             Choice::Export => self.open_export(window, cx),
             Choice::Publish => {
@@ -605,7 +614,7 @@ impl Shell {
         let Some(root) = self.content_dir.clone() else {
             return;
         };
-        if self.leave_writing(cx).is_err() {
+        if !self.leave_pages(cx) || self.leave_writing(cx).is_err() {
             return;
         }
         let Some((path, name)) = self.write_new(&root, dir, title, "", cx) else {
@@ -985,6 +994,64 @@ impl Shell {
         }
     }
 
+    // ----- pages ----------------------------------------------------------
+
+    /// Puts away settings, the trash and the codex, saving the codex's open
+    /// sheet first: whether they're gone. A sheet that can't be saved keeps
+    /// the codex showing.
+    fn leave_pages(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some((codex, _)) = &self.codex
+            && !codex.update(cx, |codex, cx| codex.save(cx))
+        {
+            return false;
+        }
+        self.settings = None;
+        self.trash = None;
+        self.codex = None;
+        true
+    }
+
+    /// The codex of the binder home is showing, or the shared one.
+    pub fn open_codex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.content_dir.clone() else {
+            return;
+        };
+        if self.codex.is_some() {
+            return;
+        }
+        let binder = match &self.open_name {
+            Some(name) => name.split_once('/').map(|(b, _)| b.to_string()),
+            None => self.home.read(cx).binder().map(str::to_string),
+        };
+        if !self.leave_pages(cx) {
+            return;
+        }
+        self.set_focus_mode(false, window, cx);
+        match self.leave_writing(cx) {
+            Ok(true) => self.reload_library(cx),
+            Ok(false) => {}
+            Err(SaveFailed) => return,
+        }
+        let library = self.library.clone();
+        let screen = cx.new(|cx| CodexScreen::new(root, library, binder, window, cx));
+        let subscription =
+            cx.subscribe_in(&screen, window, |shell, _, event, window, cx| match event {
+                CodexEvent::Close => {
+                    let dir = shell.home.read(cx).dir().map(str::to_string);
+                    shell.go_home(dir, window, cx);
+                }
+                CodexEvent::Open(name) => {
+                    if let Some(writing) = shell.library.find(name) {
+                        let path = writing.path.clone();
+                        shell.open(path, name.clone(), window, cx);
+                    }
+                }
+            });
+        screen.focus_handle(cx).focus(window, cx);
+        self.codex = Some((screen, subscription));
+        cx.notify();
+    }
+
     // ----- trash ----------------------------------------------------------
 
     /// Recently deleted, in place of whatever was showing, the open writing
@@ -993,13 +1060,15 @@ impl Shell {
         let Some(root) = self.content_dir.clone() else {
             return;
         };
+        if !self.leave_pages(cx) {
+            return;
+        }
         self.set_focus_mode(false, window, cx);
         match self.leave_writing(cx) {
             Ok(true) => self.reload_library(cx),
             Ok(false) => {}
             Err(SaveFailed) => return,
         }
-        self.settings = None;
         let screen = cx.new(|cx| TrashScreen::new(root, cx));
         let subscription =
             cx.subscribe_in(&screen, window, |shell, _, event, window, cx| match event {
@@ -1105,11 +1174,20 @@ impl Shell {
         ));
         let library = self.library.clone();
         self.home
-            .update(cx, |home, cx| home.set_library(library, cx));
+            .update(cx, |home, cx| home.set_library(library.clone(), cx));
+        if let Some((codex, _)) = &self.codex {
+            codex.update(cx, |codex, cx| codex.set_library(library, cx));
+        }
         cx.notify();
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.writing.is_none()
+            && let Some((codex, _)) = &self.codex
+        {
+            codex.focus_handle(cx).focus(window, cx);
+            return;
+        }
         match (&self.writing, &self.settings, &self.trash) {
             (Some(screen), _, _) => screen.read(cx).editor().focus_handle(cx).focus(window, cx),
             (None, Some(settings), _) => settings.focus_handle(cx).focus(window, cx),
@@ -1135,6 +1213,8 @@ impl Render for Shell {
             None => (
                 if self.trash.is_some() {
                     Place::Trash
+                } else if self.codex.is_some() {
+                    Place::Codex
                 } else {
                     Place::Home(binder.as_deref())
                 },
@@ -1186,6 +1266,11 @@ impl Render for Shell {
         });
         let screen = match (&self.writing, &self.settings, &self.trash) {
             (Some(screen), _, _) => screen.clone().into_any_element(),
+            (None, None, None) if self.codex.is_some() => self
+                .codex
+                .as_ref()
+                .map(|(codex, _)| codex.clone().into_any_element())
+                .unwrap_or_else(|| self.home.clone().into_any_element()),
             (None, Some(settings), _) => settings.clone().into_any_element(),
             (None, None, Some((trash, _))) => trash.clone().into_any_element(),
             (None, None, None) => self.home.clone().into_any_element(),

@@ -3,6 +3,7 @@
 //! See `docs/gpui-rewrite.md`. Opens on home, the library beside it; or
 //! straight into a writing: `cargo run -p memoire-gpui -- path/to/writing.md`.
 
+mod codex;
 mod editor;
 mod export_dialog;
 mod find_bar;

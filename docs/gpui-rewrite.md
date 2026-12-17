@@ -371,7 +371,7 @@ writings. A selected tile wears a ring; hovering only fills it.
 - Only web, mail and writing links open; anything else isn't handed to the
   system to run.
 - The popover hides while the caret's block is scrolled away.
-- The sidebar's shared codex and new-binder button are hidden, and Export is
+- The sidebar's new-binder button is hidden, and Export is
   disabled, until those are built: no controls that do nothing.
 - Home's Continue excerpt reads the current version, as opening it does.
 
@@ -511,5 +511,23 @@ half of it the pointer is over; a bar in the gap shows where. As
 tens (`order: "0010"`, …) in its front matter, a version recorded for each
 one that changed. Dropped on a folder it still moves there.
 
-Not yet: the codex. Type to
+## Codex
+
+`codex.rs`, a page in Home's place (the sidebar's Codex row, or ⌘K
+"Codex"), for the binder home is showing or the shared codex alone, picked
+from the chip beside the title. The shelf is cards in the library's page
+look, narrowed by kind chips and a search, each with how often the binder's
+writings name it (counted off the main thread with `codex::matrix`).
+Opening one gives the sheet the page: name, kind (switching swaps the empty
+template fields), where it belongs, aliases, summary, details,
+relationships, notes, the writings that mention it in book order (a click
+opens one), and the assistant's match mode and pin. Save, ↵ in a one-line
+field or ⌘S writes it through `codex::save_entity`, which moves the file
+when the name, kind or scope changed; leaving the sheet or the page saves
+it too (`Shell::leave_pages`), and one with no name keeps the writer on it.
+Delete asks first, in a bar under the name. New entry offers the four kinds.
+
+Not yet: the Mentions matrix tab, AI suggestions for empty fields, the
+find-and-replace offer after a rename, and codex names highlighted in the
+editor. Type to
 find moved to ⌘K.

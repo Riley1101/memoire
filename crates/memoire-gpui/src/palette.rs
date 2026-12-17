@@ -52,6 +52,8 @@ pub enum Choice {
     Trash,
     /// Recently deleted.
     OpenTrash,
+    /// The codex: characters, places, factions and items.
+    OpenCodex,
     Settings,
     /// The export dialog.
     Export,
@@ -461,6 +463,19 @@ impl Palette {
                 detail: None,
                 dot: None,
                 choice: Choice::OpenTrash,
+            });
+        }
+
+        if !query.is_empty()
+            && matches("codex characters people places locations factions items world wiki")
+        {
+            rows.push(Row {
+                group: "Library",
+                icon: IconName::BookUser,
+                label: "Codex".into(),
+                detail: None,
+                dot: None,
+                choice: Choice::OpenCodex,
             });
         }
 

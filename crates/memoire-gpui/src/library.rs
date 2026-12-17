@@ -316,6 +316,7 @@ pub enum Place<'a> {
     Writing,
     /// Recently deleted.
     Trash,
+    Codex,
 }
 
 pub fn sidebar(
@@ -400,7 +401,7 @@ pub fn sidebar(
 
     let current = match place {
         Place::Home(dir) => dir,
-        Place::Writing | Place::Trash => None,
+        Place::Writing | Place::Trash | Place::Codex => None,
     };
     let mut home = row(
         theme,
@@ -413,8 +414,24 @@ pub fn sidebar(
         home = home.raised(theme).font_weight(FontWeight::MEDIUM);
     }
 
-    // The codex and a new-binder button come with those features: until
-    // then they'd be controls that do nothing.
+    let mut codex = row(
+        theme,
+        "codex",
+        row_icon(theme, IconName::BookUser),
+        "Codex".into(),
+    )
+    .on_click({
+        let shell = shell.clone();
+        move |_, window, cx| {
+            shell
+                .update(cx, |shell, cx| shell.open_codex(window, cx))
+                .ok();
+        }
+    });
+    if place == Place::Codex {
+        codex = codex.raised(theme).font_weight(FontWeight::MEDIUM);
+    }
+
     let mut nav = div()
         .flex()
         .flex_col()
@@ -422,6 +439,7 @@ pub fn sidebar(
         .pt(px(8.))
         .pb(px(12.))
         .child(home)
+        .child(codex)
         .child(head(theme, "Binders"));
     // Each binder, and the folders down to the one showing, opened.
     let mut stack: Vec<(String, usize)> = library
