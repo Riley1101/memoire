@@ -6391,6 +6391,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "memoire-core",
+ "regex",
  "rusqlite",
  "serde_json",
  "unicode-segmentation",

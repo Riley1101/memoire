@@ -70,6 +70,9 @@ pub struct Prose {
     pub counter: Hsla,
     pub rule: Hsla,
     pub selection: Hsla,
+    /// Find's matches, and the one being looked at.
+    pub found: Hsla,
+    pub found_current: Hsla,
     pub selection_text: Hsla,
     pub ornament: Hsla,
     pub checkbox: Hsla,
@@ -186,6 +189,8 @@ impl Prose {
                 mix(c.border.into(), 60.)
             },
             selection: hsla(if paper { c.paper_selection } else { c.primary }),
+            found: hsla(c.warning).opacity(0.28),
+            found_current: hsla(c.warning).opacity(0.6),
             selection_text: hsla(if paper {
                 c.paper_ink
             } else {

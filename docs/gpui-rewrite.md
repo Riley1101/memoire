@@ -332,3 +332,14 @@ as in Tauri.
   puts the text. GPUI puts it at the end of the upper row, which also made
   Down stick there. A click, End, or Up/Down aimed at a row's right edge
   lands before the wrap.
+- Find in this writing (`find_bar.rs`, `editor/find.rs`): Ctrl/⌘+F, with
+  the selected text as the query. Ctrl+H (⌘⌥F) adds replace. The pattern
+  comes from `memoire_core::search::build_regex`, so case, whole word and
+  regex behave as in the project search; `$1` / `${name}` expand in regex
+  mode. Every match is highlighted and the current one is selected, which
+  also scrolls it into view. ↵/⇧↵ or Ctrl+G/Ctrl+⇧G step through the matches;
+  from a caret moved in between, the nearest match in that direction is
+  next. Replace changes the selected match only, so nothing is replaced
+  unseen. Replace All (Ctrl+↵) is one undo step. Esc closes the bar and
+  leaves the match selected. Edits made with the bar open are rescanned
+  (per document revision).

@@ -9,6 +9,7 @@ use gpui::{
 use std::path::Path;
 
 use crate::editor::{EditorView, SaveStatus};
+use crate::find_bar::{FindBar, FindBarEvent, FindNext, FindPrevious, OpenFind, OpenReplace};
 use crate::icons::IconName;
 use crate::library;
 use crate::store::Store;
@@ -60,6 +61,10 @@ pub struct WritingScreen {
     /// Focus mode: the toolbar and the command bar fade out until the
     /// pointer reaches them.
     focus_mode: bool,
+    /// Find in this writing. Kept once made, so it reopens on the last query
+    /// and options.
+    find: Option<(Entity<FindBar>, gpui::Subscription)>,
+    find_open: bool,
 }
 
 impl WritingScreen {
@@ -81,6 +86,45 @@ impl WritingScreen {
             history_open: false,
             _tick: tick,
             focus_mode: false,
+            find: None,
+            find_open: false,
+        }
+    }
+
+    /// ⌘F / ⌘⌥F: the find bar, made the first time.
+    pub fn open_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let bar = match &self.find {
+            Some((bar, _)) => bar.clone(),
+            None => {
+                let editor = self.editor.clone();
+                let bar = cx.new(|cx| FindBar::new(editor, window, cx));
+                let subscription =
+                    cx.subscribe_in(&bar, window, |screen, _, event, window, cx| match event {
+                        FindBarEvent::Close => screen.close_find(window, cx),
+                    });
+                self.find = Some((bar.clone(), subscription));
+                bar
+            }
+        };
+        self.find_open = true;
+        bar.update(cx, |bar, cx| bar.open(replace, window, cx));
+        cx.notify();
+    }
+
+    /// Closes the bar, leaving the match it was on selected in the writing.
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_open = false;
+        self.editor
+            .update(cx, |editor, cx| editor.search(None, false, cx));
+        self.editor.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn find_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.find {
+            Some((bar, _)) if self.find_open => bar.update(cx, |bar, cx| bar.step(forward, cx)),
+            // ⌘G with the bar closed opens it on the last query.
+            _ => self.open_find(false, window, cx),
         }
     }
 
@@ -134,7 +178,10 @@ impl Render for WritingScreen {
             _ => None,
         };
         let editor = self.editor.clone();
-        let save_label = save_label.map(|label| {
+        // Always there, empty until the first edit, so the title doesn't
+        // move when the label appears.
+        let save_label = {
+            let label = save_label.unwrap_or_default();
             div()
                 .id("save-status")
                 .flex_none()
@@ -162,7 +209,7 @@ impl Render for WritingScreen {
                     label.tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone())).into())
                 })
                 .child(label)
-        });
+        };
 
         // The paper's own toolbar: the library on the left, the writing's
         // title in the middle, its panels and export on the right. Without
@@ -218,7 +265,7 @@ impl Render for WritingScreen {
                             }),
                     ),
             )
-            .children(save_label)
+            .child(save_label)
             .child(
                 capsule(&theme)
                     .child(
@@ -309,6 +356,21 @@ impl Render for WritingScreen {
             .flex_col()
             .overflow_hidden()
             .rounded(px(l.radius_group))
+            .key_context("Writing")
+            .on_action(
+                cx.listener(|screen, _: &OpenFind, window, cx| screen.open_find(false, window, cx)),
+            )
+            .on_action(
+                cx.listener(|screen, _: &OpenReplace, window, cx| {
+                    screen.open_find(true, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|screen, _: &FindNext, window, cx| screen.find_step(true, window, cx)),
+            )
+            .on_action(cx.listener(|screen, _: &FindPrevious, window, cx| {
+                screen.find_step(false, window, cx)
+            }))
             .child(toolbar)
             .child(
                 div()
@@ -316,7 +378,19 @@ impl Render for WritingScreen {
                     .flex_1()
                     .min_h_0()
                     .child(self.editor.clone())
-                    .child(command_bar),
+                    .child(command_bar)
+                    .children(
+                        self.find
+                            .as_ref()
+                            .filter(|_| self.find_open)
+                            .map(|(bar, _)| {
+                                div()
+                                    .absolute()
+                                    .top(px(8.))
+                                    .right(px(16.))
+                                    .child(bar.clone())
+                            }),
+                    ),
             )
     }
 }

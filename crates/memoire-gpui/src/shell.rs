@@ -447,6 +447,11 @@ impl Shell {
                 let on = !self.focus_mode;
                 self.set_focus_mode(on, window, cx);
             }
+            Choice::Find(replace) => {
+                if let Some(screen) = &self.writing {
+                    screen.update(cx, |screen, cx| screen.open_find(replace, window, cx));
+                }
+            }
             Choice::Trash => self.trash_writing(window, cx),
             Choice::OpenTrash => self.open_trash(None, window, cx),
         }

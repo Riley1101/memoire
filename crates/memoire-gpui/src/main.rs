@@ -4,6 +4,7 @@
 //! straight into a writing: `cargo run -p memoire-gpui -- path/to/writing.md`.
 
 mod editor;
+mod find_bar;
 mod fuzzy;
 mod history;
 mod home;
@@ -95,6 +96,7 @@ fn main() {
             ui::field::bind_keys(cx);
             shell::bind_keys(cx);
             trash::bind_keys(cx);
+            find_bar::bind_keys(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();

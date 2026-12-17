@@ -44,6 +44,8 @@ pub enum Choice {
     ToggleHistory,
     ToggleScene,
     ToggleFocusMode,
+    /// Find in the open writing; `true` with replace.
+    Find(bool),
     /// Move the open writing to the trash.
     Trash,
     /// Recently deleted.
@@ -236,6 +238,24 @@ impl Palette {
                     "history versions restore go back",
                     Some(shortcut("U")),
                     Choice::ToggleHistory,
+                ),
+                (
+                    IconName::TextSearch,
+                    "Find in this writing",
+                    "find search look for locate",
+                    Some(shortcut("F")),
+                    Choice::Find(false),
+                ),
+                (
+                    IconName::Replace,
+                    "Find and replace",
+                    "replace substitute change rename all",
+                    Some(if cfg!(target_os = "macos") {
+                        "⌘⌥F".to_string()
+                    } else {
+                        "Ctrl+H".to_string()
+                    }),
+                    Choice::Find(true),
                 ),
                 (
                     IconName::Focus,

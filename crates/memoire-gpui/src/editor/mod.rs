@@ -5,9 +5,11 @@
 //! and the input method's candidate window) and the input method's
 //! uncommitted text. Every edit is an engine command, applied directly.
 
+mod find;
 mod input;
 mod links;
 pub use links::DOC_REF_PREFIX;
+
 mod popover;
 mod prose;
 mod slash;
@@ -27,6 +29,7 @@ use gpui::{
     WrappedLineLayout, actions, canvas, div, fill, font, list, point, prelude::*, px, size,
 };
 use prose::Prose;
+use regex::Regex;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -243,6 +246,8 @@ pub struct EditorView {
     /// Focus mode: every block but the caret's dimmed, the caret's line kept
     /// in the middle of the page.
     focus_mode: bool,
+    /// Find in this writing: the pattern and where it matches.
+    find: Option<Find>,
 }
 
 /// Saved this long after the last change.
@@ -358,6 +363,7 @@ impl EditorView {
             autosave_for: saved_revision,
             last_saved: None,
             focus_mode: false,
+            find: None,
         }
     }
 
@@ -413,6 +419,188 @@ impl EditorView {
             cx.background_executor().timer(AUTOSAVE_DELAY).await;
             let _ = view.update(cx, |view, cx| view.save_if_dirty(cx));
         }));
+    }
+
+    // ----- find -----------------------------------------------------------
+
+    /// Searches the writing for `regex`, and selects the first match from the
+    /// selection on. `None` stops searching. With `expand`, a replacement's
+    /// `$1` means the pattern's first group.
+    pub fn search(&mut self, regex: Option<Regex>, expand: bool, cx: &mut Context<Self>) {
+        let Some(regex) = regex else {
+            self.find = None;
+            return cx.notify();
+        };
+        self.find = Some(Find {
+            regex,
+            expand,
+            matches: Vec::new(),
+            current: None,
+            revision: None,
+        });
+        self.refresh_find();
+        self.go_to_match(cx);
+    }
+
+    /// How many matches there are, and which is selected.
+    pub fn find_count(&self) -> Option<FindCount> {
+        self.find.as_ref().map(|find| FindCount {
+            total: find.matches.len(),
+            current: find.current,
+            capped: find.matches.len() >= find::MAX_MATCHES,
+        })
+    }
+
+    /// The next match, or the previous. From a caret moved since the last
+    /// match, the nearest one in that direction.
+    pub fn find_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.refresh_find();
+        let on_match = self.on_current_match();
+        let (from, _) = self.editor.selection().ordered(self.editor.document());
+        let rank = self.block_rank();
+        let Some(find) = &mut self.find else { return };
+        let total = find.matches.len();
+        if total == 0 {
+            return;
+        }
+        find.current = Some(match (on_match, find.current) {
+            (true, Some(at)) if forward => (at + 1) % total,
+            (true, Some(at)) => (at + total - 1) % total,
+            _ => {
+                let next = find::first_from(&find.matches, rank, from).unwrap_or(0);
+                // The first one at or after the caret is the next one; the
+                // one before it is the previous.
+                if forward {
+                    next
+                } else {
+                    (next + total - 1) % total
+                }
+            }
+        });
+        self.go_to_match(cx);
+    }
+
+    /// Replaces the selected match and selects the next. When the selection
+    /// isn't on a match, selects the match it would replace instead, so
+    /// nothing is replaced unseen.
+    pub fn replace_current(&mut self, replacement: &str, cx: &mut Context<Self>) {
+        self.refresh_find();
+        if !self.on_current_match() {
+            return self.find_step(true, cx);
+        }
+        let Some(find) = &self.find else { return };
+        let Some(found) = find.current.map(|at| find.matches[at]) else {
+            return;
+        };
+        let text = self.engine_text(found.block);
+        let with = find::replacement_for(&find.regex, &text, &found, replacement, find.expand);
+        self.apply_all(find::replace_commands(&[(found, with)]), cx);
+        // The caret is now just past what went in, so the rescan carries on
+        // from there rather than finding the replacement itself.
+        self.refresh_find();
+        self.go_to_match(cx);
+    }
+
+    /// Replaces every match, as one undo step. Returns how many.
+    pub fn replace_all(&mut self, replacement: &str, cx: &mut Context<Self>) -> usize {
+        self.refresh_find();
+        let Some(find) = &self.find else { return 0 };
+        let replacements: Vec<_> = find
+            .matches
+            .iter()
+            .map(|found| {
+                let text = self.engine_text(found.block);
+                let with =
+                    find::replacement_for(&find.regex, &text, found, replacement, find.expand);
+                (*found, with)
+            })
+            .collect();
+        if replacements.is_empty() {
+            return 0;
+        }
+        self.apply_all(find::replace_commands(&replacements), cx);
+        self.refresh_find();
+        replacements.len()
+    }
+
+    /// The selected text, to search for, when it is some and on one line.
+    pub fn selected_query(&self) -> Option<String> {
+        let selection = self.editor.selection();
+        let (start, end) = selection.ordered(self.editor.document());
+        if start.block != end.block || start == end {
+            return None;
+        }
+        let text: String = self
+            .engine_text(start.block)
+            .chars()
+            .skip(start.offset)
+            .take(end.offset - start.offset)
+            .filter(|c| *c != '\u{FFFC}')
+            .collect();
+        (!text.trim().is_empty()).then_some(text)
+    }
+
+    /// Scans again when the writing changed since the last scan. The match
+    /// selected stays the one at or after the selection.
+    fn refresh_find(&mut self) {
+        let revision = self.editor.revision();
+        let Some(find) = &self.find else { return };
+        if find.revision == Some(revision) {
+            return;
+        }
+        let order = text_blocks(self.editor.document());
+        let texts: Vec<_> = order
+            .iter()
+            .map(|id| (*id, self.engine_text(*id)))
+            .collect();
+        let matches = find::find_all(
+            texts.iter().map(|(id, text)| (*id, text.as_str())),
+            &find.regex,
+        );
+        let (from, _) = self.editor.selection().ordered(self.editor.document());
+        let current = find::first_from(&matches, self.block_rank(), from);
+        if let Some(find) = &mut self.find {
+            find.matches = matches;
+            find.current = current;
+            find.revision = Some(revision);
+        }
+    }
+
+    /// The selection is exactly the current match.
+    fn on_current_match(&self) -> bool {
+        let Some(find) = &self.find else { return false };
+        let Some(found) = find.current.map(|at| find.matches[at]) else {
+            return false;
+        };
+        let (start, end) = self.editor.selection().ordered(self.editor.document());
+        start == Position::new(found.block, found.start)
+            && end == Position::new(found.block, found.end)
+    }
+
+    /// Selects the current match, which brings it into view.
+    fn go_to_match(&mut self, cx: &mut Context<Self>) {
+        let found = self
+            .find
+            .as_ref()
+            .and_then(|find| Some(find.matches[find.current?]));
+        match found {
+            Some(found) => self.select(
+                Position::new(found.block, found.start),
+                Position::new(found.block, found.end),
+                cx,
+            ),
+            None => cx.notify(),
+        }
+    }
+
+    /// Each text block's place in the writing.
+    fn block_rank(&self) -> impl Fn(BlockId) -> usize + use<> {
+        let order: HashMap<BlockId, usize> = text_blocks(self.editor.document())
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| (id, i))
+            .collect();
+        move |block| order.get(&block).copied().unwrap_or(usize::MAX)
     }
 
     /// Focus mode on or off. The room above the first line changes (so it
@@ -1834,6 +2022,18 @@ impl EditorView {
             text::char_to_byte(&display.text, display.display_offset(range.start))
                 ..text::char_to_byte(&display.text, display.display_offset(range.end))
         });
+        let to_bytes = |range: Range<usize>| {
+            text::char_to_byte(&display.text, display.display_offset(range.start))
+                ..text::char_to_byte(&display.text, display.display_offset(range.end))
+        };
+        let found: Vec<(Range<usize>, bool)> = self.find.as_ref().map_or_else(Vec::new, |find| {
+            find.matches
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.block == block.id)
+                .map(|(at, m)| (to_bytes(m.start..m.end), find.current == Some(at)))
+                .collect()
+        });
         let runs = runs(&display, &look, &frame.prose, selected_bytes.clone());
         let styled = StyledText::new(display.text.clone()).with_runs(runs);
         let layout = styled.layout().clone();
@@ -1860,6 +2060,7 @@ impl EditorView {
         let typewriter = frame.lit.is_some();
         let list_state = self.list.clone();
         let selection = frame.prose.selection;
+        let (found_color, found_current) = (frame.prose.found, frame.prose.found_current);
         let caret_color = frame.caret;
         let anchor = (has_caret && frame.popover).then(|| self.anchor.clone());
 
@@ -1874,6 +2075,12 @@ impl EditorView {
                     move |bounds, _, window, cx| {
                         layouts.borrow_mut().insert(id, layout.clone());
                         let line_height = layout.line_height();
+                        for (range, current) in &found {
+                            let color = if *current { found_current } else { found_color };
+                            for rect in range_rects(&layout, range.clone(), bounds, line_height) {
+                                window.paint_quad(fill(rect, color).corner_radii(px(2.)));
+                            }
+                        }
                         let rects = selected_bytes.map_or_else(Vec::new, |range| {
                             range_rects(&layout, range, bounds, line_height)
                         });
@@ -1921,6 +2128,27 @@ impl EditorView {
             )
             .child(styled)
     }
+}
+
+/// The search Find in this writing is running.
+struct Find {
+    regex: Regex,
+    /// `$1` in a replacement means the pattern's first group.
+    expand: bool,
+    matches: Vec<find::Match>,
+    /// Index into `matches` of the match being looked at.
+    current: Option<usize>,
+    /// The writing's revision `matches` were found in.
+    revision: Option<u64>,
+}
+
+/// What the find bar counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FindCount {
+    pub total: usize,
+    pub current: Option<usize>,
+    /// The search stopped at `find::MAX_MATCHES`.
+    pub capped: bool,
 }
 
 /// What every block needs to know about this frame.
@@ -1971,6 +2199,7 @@ impl Render for EditorView {
         }
         // A caret whose block wasn't on screen last frame can't measure itself
         // into view: bring its block in first, and let the paint fine-tune.
+        self.refresh_find();
         let head = self.editor.selection().head;
         let drawn = self.drawn.take();
         if self.reveal_caret
