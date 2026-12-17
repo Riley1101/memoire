@@ -500,7 +500,11 @@ the status presets plus whatever is typed. A copy is called "… copy" (then
 numbered) and takes the keys. Setting the status of a writing that isn't
 open rewrites only its front matter and records a version, as a save does.
 
+Writings and folders a binder's export leaves out (unticked in its
+contents, or by status, from `<binder>/.compile.json` or else the writer's
+export settings) show faded under a wash of the page; hovering says "not
+exported". The library is read again when the export dialog closes.
+
 Not yet: reordering writings by drag (it means writing `order` into each
-writing's front matter), dimming writings the export leaves out, and the
-codex. Type to
+writing's front matter), and the codex. Type to
 find moved to ⌘K.

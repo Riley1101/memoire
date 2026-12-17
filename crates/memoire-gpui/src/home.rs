@@ -797,7 +797,11 @@ impl HomeScreen {
                     shell.move_writing(&name, &target, cx)
                 });
             }))
-            .child(tiles::folder(colour, theme, count.min(2), badge))
+            .child(faded(
+                tiles::folder(colour, theme, count.min(2), badge),
+                self.library.left_out.contains(path),
+                theme,
+            ))
             .child(self.name_line(&tile, label, None, theme, cx))
             .child(Self::meta_line(meta, theme))
             .into_any_element()
@@ -820,6 +824,9 @@ impl HomeScreen {
         // The pointer swaps when it was edited for how long it is.
         if hovered {
             meta.push(words_label(writing.words));
+            if writing.left_out {
+                meta.push("not exported".into());
+            }
         } else if self.dir.is_none() {
             meta.push(when(writing.edited));
         }
@@ -836,7 +843,11 @@ impl HomeScreen {
             .on_drag(dragged, |dragged, _, _, cx| {
                 cx.new(|_| Ghost(dragged.title.clone()))
             })
-            .child(tiles::page(&title, &writing.opening, theme))
+            .child(faded(
+                tiles::page(&title, &writing.opening, theme),
+                writing.left_out,
+                theme,
+            ))
             .child(self.name_line(&tile, title, dot, theme, cx))
             .child(Self::meta_line(meta.join(" · "), theme))
             .into_any_element()
@@ -946,6 +957,20 @@ impl Focusable for HomeScreen {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+/// What the export leaves out shows faded, as in its contents: under a
+/// wash of the page, since opacity would show its layers through each other.
+fn faded(tile: impl IntoElement, faded: bool, theme: &Theme) -> AnyElement {
+    if !faded {
+        return tile.into_any_element();
+    }
+    let page: Hsla = theme.colors().page.into();
+    div()
+        .relative()
+        .child(tile)
+        .child(div().absolute().inset_0().bg(page.opacity(0.6)))
+        .into_any_element()
 }
 
 /// The folder above `dir`, or Home above a binder.

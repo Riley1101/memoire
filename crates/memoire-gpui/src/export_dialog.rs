@@ -203,6 +203,17 @@ pub struct ExportDialog {
 
 impl EventEmitter<ExportEvent> for ExportDialog {}
 
+/// The statuses the writer's export leaves out, for binders with none of
+/// their own.
+pub fn exclude_statuses(cx: &App) -> Vec<String> {
+    cx.global::<Store>()
+        .object(SETTINGS_KEY)
+        .get("excludeStatuses")
+        .and_then(Value::as_array)
+        .map(|list| strings(list))
+        .unwrap_or_default()
+}
+
 impl ExportDialog {
     /// The dialog for `writing` (open, by name) or, from home, `dir` (a
     /// binder). It offers the writing, then each folder above it up to its

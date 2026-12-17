@@ -105,6 +105,7 @@ impl Shell {
         let library = Rc::new(Library::load(
             content_dir.as_deref(),
             history_dir.as_deref(),
+            &crate::export_dialog::exclude_statuses(cx),
         ));
         let shell = cx.weak_entity();
         let home = cx.new(|cx| HomeScreen::new(library.clone(), shell, cx));
@@ -930,6 +931,8 @@ impl Shell {
 
     fn close_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.export.take().is_some() {
+            // Its book settings may leave out other writings now.
+            self.reload_library(cx);
             self.focus(window, cx);
             cx.notify();
         }
@@ -1051,6 +1054,7 @@ impl Shell {
         self.library = Rc::new(Library::load(
             self.content_dir.as_deref(),
             self.history_dir.as_deref(),
+            &crate::export_dialog::exclude_statuses(cx),
         ));
         let library = self.library.clone();
         self.home

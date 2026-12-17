@@ -30,6 +30,8 @@ pub struct Writing {
     pub order: Option<String>,
     /// Its opening words, for the page its tile draws.
     pub opening: String,
+    /// Its binder's export leaves it out, by name or by status.
+    pub left_out: bool,
     pub words: usize,
 }
 
@@ -50,11 +52,18 @@ pub struct Library {
     pub binders: Vec<(String, usize)>,
     /// Every folder, binders included, content-relative.
     pub folders: Vec<String>,
+    /// Folders their binder's export leaves out.
+    pub left_out: std::collections::HashSet<String>,
 }
 
 impl Library {
     /// The writings in `content_dir`, dated by their versions in `history_dir`.
-    pub fn load(content_dir: Option<&Path>, history_dir: Option<&Path>) -> Self {
+    /// `exclude_statuses` are the writer's own, for binders with none saved.
+    pub fn load(
+        content_dir: Option<&Path>,
+        history_dir: Option<&Path>,
+        exclude_statuses: &[String],
+    ) -> Self {
         let Some(dir) = content_dir else {
             return Self::default();
         };
@@ -79,6 +88,7 @@ impl Library {
                     name: file.name,
                     path: file.path,
                     edited,
+                    left_out: false,
                 }
             })
             .collect();
@@ -98,10 +108,63 @@ impl Library {
             })
             .collect();
         let folders = memoire_core::fs::list_folders(dir).unwrap_or_default();
-        Self {
+        let mut library = Self {
             writings,
             binders,
             folders,
+            left_out: Default::default(),
+        };
+        library.mark_left_out(dir, exclude_statuses);
+        library
+    }
+
+    /// Marks what each binder's export leaves out, as the export dialog
+    /// reads its book settings: writings (or folders) unticked there, and
+    /// writings whose status it leaves out.
+    fn mark_left_out(&mut self, dir: &Path, exclude_statuses: &[String]) {
+        for (binder, _) in &self.binders {
+            let saved = memoire_core::export::read_compile_settings(dir, binder)
+                .ok()
+                .flatten()
+                .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok())
+                .unwrap_or_default();
+            let strings = |key: &str| -> Option<Vec<String>> {
+                saved[key].as_array().map(|list| {
+                    list.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+            };
+            let statuses: Vec<String> = strings("excludeStatuses")
+                .unwrap_or_else(|| exclude_statuses.to_vec())
+                .iter()
+                .map(|s| s.trim().to_lowercase())
+                .collect();
+            let excluded: std::collections::HashSet<String> = strings("excluded")
+                .unwrap_or_default()
+                .iter()
+                .map(|p| format!("{binder}/{p}"))
+                .collect();
+            if statuses.is_empty() && excluded.is_empty() {
+                continue;
+            }
+            for folder in &self.folders {
+                if folder.starts_with(&format!("{binder}/"))
+                    && crate::manuscript::is_excluded(folder, &excluded)
+                {
+                    self.left_out.insert(folder.clone());
+                }
+            }
+            for writing in &mut self.writings {
+                if writing.binder.as_ref() != Some(binder) {
+                    continue;
+                }
+                writing.left_out = crate::manuscript::is_excluded(&writing.name, &excluded)
+                    || writing
+                        .status
+                        .as_ref()
+                        .is_some_and(|s| statuses.contains(&s.trim().to_lowercase()));
+            }
         }
     }
 
@@ -534,4 +597,34 @@ pub fn sidebar(
                 .child(nav),
         )
         .child(bottom)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Library;
+
+    #[test]
+    fn what_a_binders_export_leaves_out_is_marked() {
+        let root = std::env::temp_dir().join(format!("memoire-left-out-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Novel/Notes")).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        write("Novel/One.md", "One.");
+        write("Novel/Two.md", "---\nstatus: \"To Do\"\n---\n\nTwo.");
+        write("Novel/Notes/Idea.md", "Idea.");
+        write("Loose.md", "---\nstatus: To Do\n---\n\nLoose.");
+        write(
+            "Novel/.compile.json",
+            r#"{"excludeStatuses":["to do"],"excluded":["Notes"]}"#,
+        );
+        let library = Library::load(Some(&root), None, &[]);
+        let left_out = |name: &str| library.find(name).unwrap().left_out;
+        assert!(!left_out("Novel/One.md"));
+        assert!(left_out("Novel/Two.md"));
+        assert!(left_out("Novel/Notes/Idea.md"));
+        // Outside any binder there is no book to leave it out of.
+        assert!(!left_out("Loose.md"));
+        assert!(library.left_out.contains("Novel/Notes"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
