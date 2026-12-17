@@ -92,7 +92,12 @@ Testing note: each `wtype` invocation creates a new virtual keyboard and its
 first key is dropped; drive a sequence in one invocation, starting with a
 throwaway key. Below `-d 40` key repeats get lost under load.
 
-Not yet: tables and images as editable views, spellcheck, HTML paste.
+Pasted HTML (a web page, Word, Google Docs) comes in as Markdown, ported
+from `html-paste.js` into `editor/html_paste.rs`. GPUI's clipboard only reads
+plain text, so the HTML is read with `arboard`, off the main thread: when the
+app owns the clipboard, its own event loop has to answer the request.
+
+Not yet: tables and images as editable views, spellcheck.
 
 ## Foundations (Phase 2)
 

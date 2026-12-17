@@ -6,6 +6,7 @@
 //! uncommitted text. Every edit is an engine command, applied directly.
 
 mod find;
+mod html_paste;
 mod input;
 mod links;
 pub use links::DOC_REF_PREFIX;
@@ -1680,10 +1681,30 @@ impl EditorView {
         self.copy(&Copy, window, cx);
         self.apply(EditorCommand::Delete(Direction::Backward), cx);
     }
+    /// Pastes rich text (a web page, Word, Google Docs) as the Markdown of
+    /// its headings, lists, emphasis and links, plain text as it is. GPUI's
+    /// clipboard only gives plain text, so the HTML is asked for apart, off
+    /// the main thread: when this app owns the clipboard, it has to answer.
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.apply(EditorCommand::InsertMarkdown(text), cx);
-        }
+        let plain = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        cx.spawn(async move |editor, cx| {
+            let html = cx
+                .background_executor()
+                .spawn(async { arboard::Clipboard::new().ok()?.get().html().ok() })
+                .await;
+            let markdown = html_paste::pasted_markdown(&plain, html.as_deref());
+            if !markdown.is_empty() {
+                editor
+                    .update(cx, |editor, cx| {
+                        editor.apply(EditorCommand::InsertMarkdown(markdown), cx);
+                    })
+                    .ok();
+            }
+        })
+        .detach();
     }
 
     fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
