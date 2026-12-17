@@ -251,6 +251,8 @@ pub enum Place<'a> {
     /// Home, or the binder or folder showing.
     Home(Option<&'a str>),
     Writing,
+    /// Recently deleted.
+    Trash,
 }
 
 pub fn sidebar(
@@ -334,7 +336,7 @@ pub fn sidebar(
 
     let current = match place {
         Place::Home(dir) => dir,
-        Place::Writing => None,
+        Place::Writing | Place::Trash => None,
     };
     let mut home = row(
         theme,
@@ -435,21 +437,23 @@ pub fn sidebar(
         }
     }
 
+    let mut trash_row = row(
+        theme,
+        "trash",
+        row_icon(theme, IconName::Trash2),
+        "Recently deleted".into(),
+    )
+    .on_click(trash);
+    if place == Place::Trash {
+        trash_row = trash_row.raised(theme).font_weight(FontWeight::MEDIUM);
+    }
     let bottom = div()
         .flex()
         .flex_col()
         .gap(px(1.))
         .pt(px(8.))
         .flex_none()
-        .child(
-            row(
-                theme,
-                "trash",
-                row_icon(theme, IconName::Trash2),
-                "Recently deleted".into(),
-            )
-            .on_click(trash),
-        )
+        .child(trash_row)
         .child(
             row(
                 theme,

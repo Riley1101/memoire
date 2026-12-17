@@ -269,17 +269,20 @@ features behind them.
 
 ## Trash
 
-"Recently deleted" in the library, or the command menu, opens the trash over
-whatever is showing: a compact sheet, the way a Mac app does it. One quiet
-list, and the buttons act on the selected item: Put back (the default),
-Delete…, Empty trash…. Keys: ↑ ↓ pick, ↵ puts back, ⌫ asks to delete
-forever, Esc closes. Deleting forever asks in the sheet, with Cancel lit; Tab
-lights Delete forever instead. Double-click puts an item back.
+"Recently deleted" in the library, or the command menu, opens the trash as a
+page in Home's place, the library beside it with its row lit (an open writing
+is saved and closed first, as for settings). Each item is a row: what it was,
+where it lived, when it went; the row under the pointer or selected shows Put
+back and a delete-forever button. Empty trash… sits in the top bar. Keys: ↑ ↓
+pick, ↵ puts back, ⌫ asks to delete forever, Esc goes back to the binder or
+folder Home was showing. Deleting forever asks in a bar at the foot of the
+page, with Cancel lit; Tab lights Delete forever instead. Double-click puts an
+item back.
 
-"Move to trash" in the command menu (shown only once typed for) trashes the
-open writing, goes home and opens the trash with it at the top, so undoing is
-one ↵; the port has no toasts yet. Anything past the 30 days goes at startup,
-as in Tauri.
+"Move to trash" in the command menu (shown only once typed for), or on a tile,
+trashes it and shows the trash with it at the top and selected, so undoing is
+one ↵ and Esc goes to its folder; the port has no toasts yet. Anything past
+the 30 days goes at startup, as in Tauri.
 
 ## Review fixes (Dec 2026)
 

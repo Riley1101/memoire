@@ -1,15 +1,15 @@
-//! Recently deleted (`trash-sheet.svelte`): what was deleted, put back or gone
-//! for good. Deleting forever is the one thing in the app that can't be
-//! undone, so it asks first, in the dialog's footer, with Cancel as the
-//! default.
+//! Recently deleted, a page in Home's place with the library beside it: what
+//! was deleted, put back or gone for good. Deleting forever is the one thing
+//! in the app that can't be undone, so it asks first, in a bar at the foot of
+//! the page, with Cancel as the default.
 //!
 //! Keys: ↑ ↓ pick an item, ↵ puts it back, ⌫ deletes it forever (after
-//! asking), Esc closes. While asking, Tab moves between Cancel and Delete and
-//! ↵ presses the one lit.
+//! asking), Esc goes back. While asking, Tab moves between Cancel and Delete
+//! and ↵ presses the one lit.
 
 use gpui::{
-    AnyElement, App, BorrowAppContext, Context, EventEmitter, FocusHandle, Focusable, Hsla,
-    InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, ScrollHandle,
+    AnyElement, App, BorrowAppContext, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
+    Hsla, InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, ScrollHandle,
     StatefulInteractiveElement, Styled, Window, actions, div, prelude::*, px,
 };
 use memoire_core::trash::{self, RETENTION_DAYS, TrashEntry, TrashKind};
@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use crate::icons::{IconName, icon};
 use crate::theme::{self, Theme};
-use crate::ui::Chrome;
+use crate::ui::{Chrome, Tooltip, capsule};
 use crate::versions::Versions;
 
 actions!(trash, [Up, Down, PutBack, DeleteForever, Toggle, Cancel]);
@@ -41,6 +41,7 @@ pub fn bind_keys(cx: &mut App) {
 pub enum TrashEvent {
     /// Something came back: the library needs reading again.
     Restored,
+    /// Back to where the writer came from.
     Close,
 }
 
@@ -51,10 +52,12 @@ enum Confirm {
     All,
 }
 
-pub struct TrashSheet {
+pub struct TrashScreen {
     content_dir: PathBuf,
     entries: Vec<TrashEntry>,
     selected: usize,
+    /// The row under the pointer, which shows its buttons too.
+    hovered: Option<usize>,
     confirming: Option<Confirm>,
     /// While asking: whether Delete, not Cancel, is the lit button.
     armed: bool,
@@ -64,7 +67,7 @@ pub struct TrashSheet {
     focus: FocusHandle,
 }
 
-impl EventEmitter<TrashEvent> for TrashSheet {}
+impl EventEmitter<TrashEvent> for TrashScreen {}
 
 /// "Chapters/Draft.md" → "Draft".
 fn label(path: &str) -> String {
@@ -79,20 +82,21 @@ fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
-impl TrashSheet {
+impl TrashScreen {
     pub fn new(content_dir: PathBuf, notice: Option<String>, cx: &mut Context<Self>) -> Self {
-        let mut sheet = Self {
+        let mut screen = Self {
             content_dir,
             entries: Vec::new(),
             selected: 0,
+            hovered: None,
             confirming: None,
             armed: false,
             notice,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
         };
-        sheet.refresh();
-        sheet
+        screen.refresh();
+        screen
     }
 
     fn refresh(&mut self) {
@@ -179,9 +183,7 @@ impl TrashSheet {
         if self.confirming.is_some() {
             let armed = self.armed;
             self.answer(armed, cx);
-        } else if self.entries.is_empty() {
-            cx.emit(TrashEvent::Close);
-        } else {
+        } else if !self.entries.is_empty() {
             self.put_back(self.selected, cx);
         }
     }
@@ -211,67 +213,142 @@ impl TrashSheet {
     ) -> AnyElement {
         let c = theme.colors();
         let selected = ix == self.selected;
+        let lit = selected || self.hovered == Some(ix);
         let deleted = chrono::DateTime::from_timestamp(entry.deleted_at as i64, 0)
             .map(|t| crate::home::when(t.into()))
             .unwrap_or_default();
-        let mut detail: Vec<String> = entry
+        let place = entry
             .original_path
             .rsplit_once('/')
-            .map(|(dir, _)| dir.to_string())
-            .into_iter()
-            .collect();
+            .map_or_else(|| "Home".to_string(), |(dir, _)| dir.replace('/', " › "));
+        let mut detail = vec![place];
         if entry.kind == TrashKind::Folder {
             detail.push(plural(entry.item_count, "writing"));
         }
-        detail.push(deleted);
         let glyph = match entry.kind {
             TrashKind::Folder => IconName::Folder,
             TrashKind::File => IconName::FileText,
         };
+        let busy = self.confirming.is_some();
+        let actions = (lit && !busy).then(|| {
+            let (destructive, muted) = (c.destructive, c.muted_foreground);
+            let group: gpui::SharedString = format!("forever-{ix}").into();
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(4.))
+                .child(
+                    small_button(theme, ("back", ix), "Put back").on_click(cx.listener(
+                        move |screen, _, _, cx| {
+                            screen.selected = ix;
+                            screen.put_back(ix, cx);
+                        },
+                    )),
+                )
+                .child(
+                    div()
+                        .id(("forever", ix))
+                        .group(group.clone())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(26.))
+                        .rounded(px(6.))
+                        .hover(move |s| s.bg(c.fill))
+                        .cursor_pointer()
+                        .child(
+                            icon(IconName::Trash2, 14., 1.7)
+                                .text_color(muted)
+                                .group_hover(group, move |s| s.text_color(destructive)),
+                        )
+                        .tooltip(|_, cx| cx.new(|_| Tooltip("Delete forever…".into())).into())
+                        .on_click(cx.listener(move |screen, _, _, cx| {
+                            if let Some(entry) = screen.entries.get(ix).cloned() {
+                                screen.selected = ix;
+                                screen.ask(Confirm::One(entry), cx);
+                            }
+                        })),
+                )
+        });
         div()
             .id(ix)
             .flex()
             .items_center()
-            .gap(px(8.))
-            .h(px(30.))
-            .px(px(8.))
-            .rounded(px(6.))
+            .gap(px(12.))
+            .h(px(48.))
+            .px(px(12.))
+            .rounded(px(8.))
             .when(selected, |r| r.bg(c.selection))
+            .when(!selected && lit, |r| r.bg(c.fill))
+            .on_hover(cx.listener(move |screen, hovered: &bool, _, cx| {
+                let now = if *hovered {
+                    Some(ix)
+                } else if screen.hovered == Some(ix) {
+                    None
+                } else {
+                    screen.hovered
+                };
+                if now != screen.hovered {
+                    screen.hovered = now;
+                    cx.notify();
+                }
+            }))
             .child(
-                icon(glyph, 14., 1.6)
+                div()
+                    .flex()
                     .flex_none()
-                    .text_color(c.muted_foreground),
+                    .items_center()
+                    .justify_center()
+                    .size(px(30.))
+                    .rounded(px(7.))
+                    .bg(c.fill)
+                    .child(icon(glyph, 15., 1.6).text_color(c.muted_foreground)),
             )
             .child(
                 div()
+                    .flex()
+                    .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .child(label(&entry.original_path)),
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(label(&entry.original_path)),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(c.muted_foreground)
+                            .child(detail.join(" · ")),
+                    ),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .max_w(gpui::relative(0.5))
-                    .truncate()
-                    .text_size(px(12.))
-                    .text_color(c.muted_foreground)
-                    .child(detail.join(" · ")),
-            )
-            .on_click(cx.listener(move |sheet, event: &gpui::ClickEvent, _, cx| {
-                if sheet.confirming.is_some() {
+            .children(actions)
+            .when(!lit || busy, |r| {
+                r.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .text_color(c.muted_foreground)
+                        .child(deleted),
+                )
+            })
+            .on_click(cx.listener(move |screen, event: &gpui::ClickEvent, _, cx| {
+                if screen.confirming.is_some() {
                     return;
                 }
-                sheet.selected = ix;
+                screen.selected = ix;
                 if event.click_count() == 2 {
-                    sheet.put_back(ix, cx);
+                    screen.put_back(ix, cx);
                 }
                 cx.notify();
             }))
             .into_any_element()
     }
 
-    /// The line above the buttons: a question, what just happened, or nothing.
+    /// The question at the foot of the page, or what was just done.
     fn status(&self) -> Option<(String, bool)> {
         match &self.confirming {
             Some(Confirm::One(entry)) => Some((
@@ -292,14 +369,88 @@ impl TrashSheet {
         }
     }
 
-    fn render_buttons(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
-        let row = div().flex().items_center().gap(px(8.));
+    fn top_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let c = theme.colors();
+        let l = theme.layout();
+        let empty = (!self.entries.is_empty()).then(|| {
+            let (foreground, muted) = (c.foreground, c.muted_foreground);
+            capsule(theme).child(
+                div()
+                    .id("empty")
+                    .group("empty")
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(l.control_height))
+                    .px(px(12.))
+                    .rounded_full()
+                    .text_color(c.muted_foreground)
+                    .hover(move |s| s.text_color(foreground))
+                    .cursor_pointer()
+                    .child(
+                        icon(IconName::Trash2, 14., 1.7)
+                            .text_color(muted)
+                            .group_hover("empty", move |s| s.text_color(foreground)),
+                    )
+                    .child("Empty trash…")
+                    .on_click(cx.listener(|screen, _, _, cx| screen.ask(Confirm::All, cx))),
+            )
+        });
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .h(px(l.toolbar_height))
+            .pl(px(l.toolbar_pad_left))
+            .pr(px(l.toolbar_pad_right))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Recently deleted"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .ml(px(6.))
+                    .text_size(px(12.))
+                    .text_color(c.muted_foreground)
+                    .child(plural(self.entries.len(), "item")),
+            )
+            .children(empty)
+            .into_any_element()
+    }
+
+    /// The bar at the foot: the question with its answers, or the notice.
+    fn footer(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let c = theme.colors();
+        let (text, warn) = self.status()?;
+        let mut bar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .min_h(px(48.))
+            .px(px(20.))
+            .py(px(8.))
+            .border_t_1()
+            .border_color(c.hair)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(if warn {
+                        c.destructive
+                    } else {
+                        c.muted_foreground
+                    })
+                    .child(text),
+            );
         if self.confirming.is_some() {
-            return row
-                .child(div().flex_1())
+            bar = bar
                 .child(
                     button(theme, "cancel", "Cancel", Kind::Plain, !self.armed)
-                        .on_click(cx.listener(|sheet, _, _, cx| sheet.answer(false, cx))),
+                        .on_click(cx.listener(|screen, _, _, cx| screen.answer(false, cx))),
                 )
                 .child(
                     button(
@@ -309,44 +460,20 @@ impl TrashSheet {
                         Kind::Destructive,
                         self.armed,
                     )
-                    .on_click(cx.listener(|sheet, _, _, cx| sheet.answer(true, cx))),
+                    .on_click(cx.listener(|screen, _, _, cx| screen.answer(true, cx))),
                 );
         }
-        if self.entries.is_empty() {
-            return row.child(div().flex_1()).child(
-                button(theme, "done", "Done", Kind::Primary, true)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(TrashEvent::Close))),
-            );
-        }
-        row.child(
-            button(theme, "empty", "Empty trash…", Kind::Plain, false)
-                .on_click(cx.listener(|sheet, _, _, cx| sheet.ask(Confirm::All, cx))),
-        )
-        .child(div().flex_1())
-        .child(
-            button(theme, "forever", "Delete…", Kind::Plain, false).on_click(cx.listener(
-                |sheet, _, _, cx| {
-                    if let Some(entry) = sheet.entries.get(sheet.selected).cloned() {
-                        sheet.ask(Confirm::One(entry), cx);
-                    }
-                },
-            )),
-        )
-        .child(
-            button(theme, "back", "Put back", Kind::Primary, true)
-                .on_click(cx.listener(|sheet, _, _, cx| sheet.put_back(sheet.selected, cx))),
-        )
+        Some(bar.into_any_element())
     }
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Plain,
-    Primary,
     Destructive,
 }
 
-/// A push button, the way a Mac sheet has them; `default` is the one ↵ presses.
+/// A push button; `default` is the one ↵ presses.
 fn button(
     theme: &Theme,
     id: &'static str,
@@ -358,47 +485,84 @@ fn button(
     let (bg, fg): (Hsla, Hsla) = match (kind, default) {
         (Kind::Destructive, true) => (c.destructive.into(), c.destructive_foreground.into()),
         (Kind::Destructive, false) => (c.fill.into(), c.destructive.into()),
-        (Kind::Primary, true) => (c.primary.into(), c.primary_foreground.into()),
-        _ => (c.fill.into(), c.foreground.into()),
+        (Kind::Plain, _) => (c.fill.into(), c.foreground.into()),
     };
     div()
         .id(id)
         .flex()
         .items_center()
         .justify_center()
-        .h(px(26.))
-        .min_w(px(72.))
+        .h(px(28.))
+        .min_w(px(76.))
         .px(px(12.))
-        .rounded(px(6.))
+        .rounded(px(7.))
         .bg(bg)
         .text_color(fg)
-        .text_size(px(13.))
-        .when(default, |b| b.font_weight(gpui::FontWeight::MEDIUM))
+        .when(default, |b| b.font_weight(FontWeight::MEDIUM))
+        // The lit plain button wears the accent ring, so ↵'s target shows.
+        .when(default && kind == Kind::Plain, |b| {
+            b.border_1().border_color(c.primary)
+        })
         .hover(|b| b.opacity(0.88))
+        .cursor_pointer()
         .child(label)
 }
 
-impl Focusable for TrashSheet {
+/// A row's own button.
+fn small_button(
+    theme: &Theme,
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+) -> gpui::Stateful<gpui::Div> {
+    let c = theme.colors();
+    let hover = c.primary_hover;
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .h(px(26.))
+        .px(px(10.))
+        .rounded(px(6.))
+        .bg(c.primary)
+        .text_color(c.primary_foreground)
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .hover(move |b| b.bg(hover))
+        .cursor_pointer()
+        .child(label)
+}
+
+impl Focusable for TrashScreen {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
 }
 
-impl Render for TrashSheet {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Render for TrashScreen {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme::theme(cx);
         let c = theme.colors();
-        let list: AnyElement = if self.entries.is_empty() {
+        let l = theme.layout();
+        let body: AnyElement = if self.entries.is_empty() {
             div()
                 .flex()
                 .flex_col()
+                .flex_1()
                 .items_center()
                 .justify_center()
-                .gap(px(6.))
-                .h(px(120.))
+                .gap(px(8.))
+                .pb(px(48.))
                 .text_color(c.muted_foreground)
-                .child(icon(IconName::Trash2, 20., 1.5).text_color(c.muted_foreground))
-                .child("Nothing deleted")
+                .child(icon(IconName::Trash2, 28., 1.4).text_color(c.placeholder))
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .text_color(c.foreground)
+                        .child("Nothing deleted"),
+                )
+                .child(format!(
+                    "Deleted writings and folders stay here for {RETENTION_DAYS} days."
+                ))
                 .into_any_element()
         } else {
             let rows: Vec<AnyElement> = self
@@ -409,70 +573,56 @@ impl Render for TrashSheet {
                 .collect();
             div()
                 .id("trash-list")
-                .max_h(window.viewport_size().height * 0.5)
+                .flex_1()
+                .min_h_0()
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)
-                .p(px(4.))
+                .px(px(24.))
+                .pb(px(24.))
+                .child(
+                    div()
+                        .px(px(12.))
+                        .pb(px(10.))
+                        .text_size(px(12.))
+                        .text_color(c.muted_foreground)
+                        .child(format!(
+                            "Kept for {RETENTION_DAYS} days, then gone for good."
+                        )),
+                )
                 .children(rows)
                 .into_any_element()
         };
-        let status = self.status().map(|(text, warn)| {
-            div()
-                .text_size(px(12.))
-                .text_color(if warn {
-                    c.destructive
-                } else {
-                    c.muted_foreground
-                })
-                .child(text)
-        });
 
         div()
             .id("trash")
             .key_context("Trash")
             .track_focus(&self.focus)
-            .on_action(cx.listener(|sheet, _: &Up, _, cx| sheet.step(-1, cx)))
-            .on_action(cx.listener(|sheet, _: &Down, _, cx| sheet.step(1, cx)))
+            .on_action(cx.listener(|screen, _: &Up, _, cx| screen.step(-1, cx)))
+            .on_action(cx.listener(|screen, _: &Down, _, cx| screen.step(1, cx)))
             .on_action(cx.listener(Self::on_put_back))
             .on_action(cx.listener(Self::on_delete))
-            .on_action(cx.listener(|sheet, _: &Toggle, _, cx| {
-                if sheet.confirming.is_some() {
-                    sheet.armed = !sheet.armed;
+            .on_action(cx.listener(|screen, _: &Toggle, _, cx| {
+                if screen.confirming.is_some() {
+                    screen.armed = !screen.armed;
                     cx.notify();
                 }
             }))
             .on_action(cx.listener(Self::on_cancel))
-            .occlude()
+            .lifted(&theme)
+            .h_full()
+            .flex_1()
+            .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .w(px(440.))
-            .max_w_full()
-            .p(px(16.))
-            .rounded(px(12.))
-            .glass(&theme)
-            .bg(c.glass_solid)
+            .overflow_hidden()
+            .rounded(px(l.radius_group))
+            .font_family(theme::system_ui())
             .text_size(px(13.))
             .line_height(px(18.))
-            .child(
-                div()
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Recently deleted"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(c.muted_foreground)
-                            .child(format!(
-                                "Kept for {RETENTION_DAYS} days, then gone for good."
-                            )),
-                    ),
-            )
-            .child(div().well(&theme).rounded(px(8.)).child(list))
-            .children(status)
-            .child(self.render_buttons(&theme, cx))
+            .text_color(c.foreground)
+            .child(self.top_bar(&theme, cx))
+            .child(body)
+            .children(self.footer(&theme, cx))
     }
 }
 

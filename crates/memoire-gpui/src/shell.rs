@@ -19,7 +19,7 @@ use crate::scene_panel::ScenePanel;
 use crate::settings::SettingsScreen;
 use crate::store::Store;
 use crate::theme;
-use crate::trash::{TrashEvent, TrashSheet};
+use crate::trash::{TrashEvent, TrashScreen};
 use crate::versions::Versions;
 use crate::writing::{self, WritingScreen};
 
@@ -78,8 +78,8 @@ pub struct Shell {
     history: Option<(Entity<HistoryPanel>, Subscription)>,
     /// The open writing's scene panel, while it is open.
     scene: Option<(Entity<ScenePanel>, Subscription)>,
-    /// Recently deleted, while it's open.
-    trash: Option<(Entity<TrashSheet>, Subscription)>,
+    /// Recently deleted, in place of home while it shows.
+    trash: Option<(Entity<TrashScreen>, Subscription)>,
     /// The export dialog, while it's open.
     export: Option<(Entity<ExportDialog>, Subscription)>,
     /// Settings, in place of home and the library while it shows.
@@ -404,6 +404,7 @@ impl Shell {
             Err(SaveFailed) => return,
         }
         self.settings = None;
+        self.trash = None;
         self.home.update(cx, |home, cx| home.show(binder, cx));
         self.home.focus_handle(cx).focus(window, cx);
         cx.notify();
@@ -450,6 +451,7 @@ impl Shell {
         let shell = cx.weak_entity();
         let screen = cx.new(|cx| SettingsScreen::new(content, history, shell, cx));
         screen.focus_handle(cx).focus(window, cx);
+        self.trash = None;
         self.settings = Some(screen);
         cx.notify();
     }
@@ -753,7 +755,8 @@ impl Shell {
 
     // ----- trash ----------------------------------------------------------
 
-    /// Recently deleted, over whatever is showing; `notice` says what just went.
+    /// Recently deleted, in place of whatever was showing, the open writing
+    /// saved and closed first; `notice` says what just went.
     pub fn open_trash(
         &mut self,
         notice: Option<String>,
@@ -763,26 +766,30 @@ impl Shell {
         let Some(root) = self.content_dir.clone() else {
             return;
         };
-        let sheet = cx.new(|cx| TrashSheet::new(root, notice, cx));
+        self.set_focus_mode(false, window, cx);
+        match self.leave_writing(cx) {
+            Ok(true) => self.reload_library(cx),
+            Ok(false) => {}
+            Err(SaveFailed) => return,
+        }
+        self.settings = None;
+        let screen = cx.new(|cx| TrashScreen::new(root, notice, cx));
         let subscription =
-            cx.subscribe_in(&sheet, window, |shell, _, event, window, cx| match event {
+            cx.subscribe_in(&screen, window, |shell, _, event, window, cx| match event {
                 TrashEvent::Restored => shell.reload_library(cx),
-                TrashEvent::Close => shell.close_trash(window, cx),
+                // Back to the binder or folder home was showing.
+                TrashEvent::Close => {
+                    let dir = shell.home.read(cx).dir().map(str::to_string);
+                    shell.go_home(dir, window, cx);
+                }
             });
-        sheet.focus_handle(cx).focus(window, cx);
-        self.trash = Some((sheet, subscription));
+        screen.focus_handle(cx).focus(window, cx);
+        self.trash = Some((screen, subscription));
         cx.notify();
     }
 
-    fn close_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.trash.take().is_some() {
-            self.focus(window, cx);
-            cx.notify();
-        }
-    }
-
-    /// Moves the open writing to the trash and goes home, with the trash open
-    /// on it so putting it back is one ↵ away.
+    /// Moves the open writing to the trash and shows the trash, it at the
+    /// top, so putting it back is one ↵ away; Esc goes to its folder.
     fn trash_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self.open_name.clone() else {
             return;
@@ -790,12 +797,13 @@ impl Shell {
         if self.leave_writing(cx).is_err() {
             return;
         }
-        self.go_home(None, window, cx);
+        let folder = name.rsplit_once('/').map(|(dir, _)| dir.to_string());
+        self.go_home(folder, window, cx);
         self.trash_item(&name, false, window, cx);
     }
 
     /// Moves a writing, or a folder with everything in it, to the trash, its
-    /// versions with it, and opens the trash on it.
+    /// versions with it, and shows the trash with it at the top.
     pub fn trash_item(
         &mut self,
         name: &str,
@@ -819,7 +827,7 @@ impl Shell {
                 });
                 let title = name.rsplit('/').next().unwrap_or(name);
                 format!(
-                    "Moved “{}” to the trash. ↵ puts it back.",
+                    "Moved “{}” to the trash.",
                     title.strip_suffix(".md").unwrap_or(title)
                 )
             }
@@ -841,10 +849,11 @@ impl Shell {
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        match (&self.writing, &self.settings) {
-            (Some(screen), _) => screen.read(cx).editor().focus_handle(cx).focus(window, cx),
-            (None, Some(settings)) => settings.focus_handle(cx).focus(window, cx),
-            (None, None) => self.home.focus_handle(cx).focus(window, cx),
+        match (&self.writing, &self.settings, &self.trash) {
+            (Some(screen), _, _) => screen.read(cx).editor().focus_handle(cx).focus(window, cx),
+            (None, Some(settings), _) => settings.focus_handle(cx).focus(window, cx),
+            (None, None, Some((trash, _))) => trash.focus_handle(cx).focus(window, cx),
+            (None, None, None) => self.home.focus_handle(cx).focus(window, cx),
         }
     }
 }
@@ -863,7 +872,11 @@ impl Render for Shell {
                 library::docked_beside_writing(store, window),
             ),
             None => (
-                Place::Home(binder.as_deref()),
+                if self.trash.is_some() {
+                    Place::Trash
+                } else {
+                    Place::Home(binder.as_deref())
+                },
                 window.viewport_size().width >= px(1024.),
             ),
         };
@@ -901,10 +914,11 @@ impl Render for Shell {
                         .occlude(),
                 )
         });
-        let screen = match (&self.writing, &self.settings) {
-            (Some(screen), _) => screen.clone().into_any_element(),
-            (None, Some(settings)) => settings.clone().into_any_element(),
-            (None, None) => self.home.clone().into_any_element(),
+        let screen = match (&self.writing, &self.settings, &self.trash) {
+            (Some(screen), _, _) => screen.clone().into_any_element(),
+            (None, Some(settings), _) => settings.clone().into_any_element(),
+            (None, None, Some((trash, _))) => trash.clone().into_any_element(),
+            (None, None, None) => self.home.clone().into_any_element(),
         };
 
         let palette = self.palette.as_ref().map(|(palette, _)| {
@@ -925,22 +939,6 @@ impl Render for Shell {
                 .child(palette.clone())
         });
 
-        let trash = self.trash.as_ref().map(|(sheet, _)| {
-            div()
-                .id("trash-scrim")
-                .absolute()
-                .inset_0()
-                .flex()
-                .justify_center()
-                .items_center()
-                .p(px(24.))
-                .bg(crate::ui::mix(gpui::black(), 18.))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|shell, _, window, cx| shell.close_trash(window, cx)),
-                )
-                .child(sheet.clone())
-        });
 
         let export = self.export.as_ref().map(|(dialog, _)| {
             div()
@@ -1046,7 +1044,6 @@ impl Render for Shell {
             )
             .children(sheet)
             .children(palette)
-            .children(trash)
             .children(export)
     }
 }
