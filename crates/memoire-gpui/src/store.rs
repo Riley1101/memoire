@@ -14,7 +14,7 @@ use gpui::Global;
 /// The Tauri app's identifier; WebKit files its storage under it.
 const TAURI_IDENTIFIER: &str = "com.memoire.app";
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Store {
     values: BTreeMap<String, String>,
     path: Option<PathBuf>,
@@ -66,6 +66,34 @@ impl Store {
     pub fn set(&mut self, key: &str, value: impl Into<String>) {
         self.values.insert(key.to_string(), value.into());
         self.save();
+    }
+
+    /// The JSON object stored under `key` (`writing`, `export`), or an empty
+    /// one when there is none or it can't be read.
+    pub fn object(&self, key: &str) -> serde_json::Map<String, serde_json::Value> {
+        self.get(key)
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .and_then(|value| match value {
+                serde_json::Value::Object(map) => Some(map),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    /// Sets one entry of the JSON object under `key`, keeping every other
+    /// entry as it was: the Svelte app keeps more there than this app reads.
+    pub fn set_in(&mut self, key: &str, entry: &str, value: serde_json::Value) {
+        let mut object = self.object(key);
+        object.insert(entry.to_string(), value);
+        self.set(key, serde_json::Value::Object(object).to_string());
+    }
+
+    /// A true-or-false preference in the `writing` object, `default` when unset.
+    pub fn writing_flag(&self, entry: &str, default: bool) -> bool {
+        self.object("writing")
+            .get(entry)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(default)
     }
 
     fn save(&self) {

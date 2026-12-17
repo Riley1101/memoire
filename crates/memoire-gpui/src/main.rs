@@ -4,15 +4,18 @@
 //! straight into a writing: `cargo run -p memoire-gpui -- path/to/writing.md`.
 
 mod editor;
+mod export_dialog;
 mod find_bar;
 mod fuzzy;
 mod history;
 mod home;
 mod icons;
 mod library;
+mod manuscript;
 mod palette;
 mod scene;
 mod scene_panel;
+mod settings;
 mod shell;
 mod store;
 mod theme;
@@ -84,13 +87,8 @@ fn main() {
         .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
             load_fonts(cx);
-            let store = store::Store::load();
-            let mut theme = theme::Theme::from_store(&store, cx.window_appearance());
-            if let Ok(spec) = std::env::var("MEMOIRE_THEME") {
-                theme = theme.with_overrides(&spec);
-            }
-            cx.set_global(theme);
-            cx.set_global(store);
+            cx.set_global(store::Store::load());
+            theme::refresh(cx);
             cx.set_global(versions);
             editor::bind_keys(cx);
             ui::field::bind_keys(cx);
@@ -110,6 +108,10 @@ fn main() {
                     ..Default::default()
                 },
                 move |window, cx| {
+                    // "System" follows the desktop going light or dark.
+                    window
+                        .observe_window_appearance(|_, cx| theme::refresh(cx))
+                        .detach();
                     let shell = cx.new(|cx| shell::Shell::new(content_dir, history_dir, cx));
                     shell.update(cx, |shell, cx| match path {
                         Some(path) => {

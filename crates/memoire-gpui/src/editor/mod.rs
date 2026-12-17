@@ -1274,16 +1274,8 @@ impl EditorView {
             return None;
         }
         // Tauri's writing preferences, both on unless turned off.
-        let prefs = cx
-            .try_global::<crate::store::Store>()
-            .and_then(|store| store.get("writing"))
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
-        let pref = |key: &str| {
-            prefs
-                .as_ref()
-                .and_then(|p| p.get(key)?.as_bool())
-                .unwrap_or(true)
-        };
+        let store = cx.try_global::<crate::store::Store>();
+        let pref = |key: &str| store.is_none_or(|store| store.writing_flag(key, true));
         let text = self.engine_text(selection.head.block);
         let (start, end) = (
             selection.anchor.offset.min(selection.head.offset),

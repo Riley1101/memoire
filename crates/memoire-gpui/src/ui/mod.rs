@@ -117,7 +117,6 @@ pub struct ToolbarButton {
     icon: IconName,
     tip: SharedString,
     pressed: bool,
-    disabled: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -131,7 +130,6 @@ pub fn tb_btn(
         icon,
         tip: tip.into(),
         pressed: false,
-        disabled: false,
         on_click: None,
     }
 }
@@ -139,11 +137,6 @@ pub fn tb_btn(
 impl ToolbarButton {
     pub fn pressed(mut self, pressed: bool) -> Self {
         self.pressed = pressed;
-        self
-    }
-
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
         self
     }
 
@@ -176,14 +169,10 @@ impl ToolbarButton {
                     .bg(c.paper)
                     .shadow(vec![shadow(0., 1., 2., 0., mix(black(), 9.), false)]);
         }
-        if self.disabled {
-            button = button.opacity(0.4);
-        } else {
-            let fill = c.fill;
-            button = button.hover(move |s| s.bg(fill));
-            if let Some(on_click) = self.on_click {
-                button = button.on_click(on_click);
-            }
+        let fill = c.fill;
+        button = button.hover(move |s| s.bg(fill));
+        if let Some(on_click) = self.on_click {
+            button = button.on_click(on_click);
         }
         button.into_any_element()
     }
@@ -211,5 +200,159 @@ impl gpui::Render for Tooltip {
             .bg(c.foreground)
             .text_color(c.background)
             .child(self.0.clone())
+    }
+}
+
+/// `.group-head`: the small label over an inset group.
+pub fn group_head(theme: &Theme, text: impl Into<SharedString>) -> Div {
+    div()
+        .pt(px(theme.layout().section_pad_top))
+        .pb(px(8.))
+        .px(px(12.))
+        .font_family(theme::system_ui())
+        .text_size(px(12.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(theme.colors().muted_foreground)
+        .child(text.into())
+}
+
+/// `.inset-group`: rows on a card, a hairline between each.
+pub fn inset_group(theme: &Theme, rows: impl IntoIterator<Item = AnyElement>) -> Div {
+    let c = theme.colors();
+    let mut group = div()
+        .flex()
+        .flex_col()
+        .bg(c.card)
+        .rounded(px(theme.layout().radius_group))
+        .shadow(vec![shadow(0., 0., 0., 1., c.hair, false)])
+        .overflow_hidden();
+    for (i, row) in rows.into_iter().enumerate() {
+        if i > 0 {
+            group = group.child(div().h(px(1.)).bg(c.hair));
+        }
+        group = group.child(row);
+    }
+    group
+}
+
+/// `.inset-row`: a label on the left, its control on the right.
+pub fn inset_row(theme: &Theme) -> Div {
+    let l = theme.layout();
+    div()
+        .flex()
+        .items_center()
+        .gap(px(l.chrome_gap))
+        .min_h(px(l.inset_row_min_height))
+        .py(px(l.inset_row_pad_y))
+        .px(px(l.inset_row_pad_x))
+        .font_family(theme::system_ui())
+        .text_size(px(13.))
+        .text_color(theme.colors().foreground)
+}
+
+/// A setting's name, with a muted line explaining it when there is one.
+pub fn row_label(theme: &Theme, title: impl Into<SharedString>, hint: Option<&str>) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .child(div().child(title.into()))
+        .children(hint.map(|hint| {
+            div()
+                .mt(px(2.))
+                .meta(theme)
+                .line_height(px(12. * 1.375))
+                .child(hint.to_string())
+        }))
+}
+
+/// The settings' toggle switch (`role="switch"`): the caller adds the click.
+pub fn switch(id: impl Into<ElementId>, on: bool, theme: &Theme) -> gpui::Stateful<Div> {
+    let c = theme.colors();
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .w(px(36.))
+        .h(px(22.))
+        .rounded_full()
+        .cursor_pointer()
+        .bg(if on {
+            Hsla::from(c.primary)
+        } else {
+            mix(c.foreground.into(), 15.)
+        })
+        .child(
+            div()
+                .size(px(18.))
+                .ml(px(if on { 16. } else { 2. }))
+                .rounded_full()
+                .bg(gpui::white())
+                .shadow(vec![shadow(0., 1., 2., 0., mix(black(), 25.), false)]),
+        )
+}
+
+/// `.seg`: a capsule of choices, the chosen one a raised chip.
+pub fn segmented(theme: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded_full()
+        .bg(theme.colors().fill)
+}
+
+/// One choice in a [`segmented`] capsule: the caller adds the click.
+pub fn seg_button(id: impl Into<ElementId>, pressed: bool, theme: &Theme) -> gpui::Stateful<Div> {
+    let c = theme.colors();
+    let button = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .h(px(24.))
+        .px(px(12.))
+        .rounded_full()
+        .cursor_pointer()
+        .text_size(px(12.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(c.muted_foreground);
+    if pressed {
+        button
+            .bg(c.paper)
+            .text_color(c.foreground)
+            .shadow(vec![shadow(0., 1., 2., 0., mix(black(), 9.), false)])
+    } else {
+        let foreground = c.foreground;
+        button.hover(move |s| s.text_color(foreground))
+    }
+}
+
+/// A checkbox's box, ticked or not; the row it sits in takes the click.
+pub fn checkbox(on: bool, theme: &Theme) -> Div {
+    let c = theme.colors();
+    let tick = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(14.))
+        .rounded(px(4.));
+    if on {
+        tick.bg(c.primary)
+            .child(icon(IconName::Check, 11., 2.5).text_color(c.primary_foreground))
+    } else {
+        tick.bg(c.card).shadow(vec![shadow(
+            0.,
+            0.,
+            0.,
+            1.,
+            mix(c.foreground.into(), 30.),
+            true,
+        )])
     }
 }

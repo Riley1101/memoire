@@ -679,8 +679,10 @@ impl Element for Line {
             point(bounds.left() - px(1.), bounds.top()),
             size(bounds.size.width + px(2.), bounds.size.height),
         );
+        let focused = focus.is_focused(window);
         window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
-            if let Some(selection) = shaped.selection.take() {
+            // As an input, the selection shows only while the field has focus.
+            if focused && let Some(selection) = shaped.selection.take() {
                 window.paint_quad(selection);
             }
             let _ = shaped.line.paint(
@@ -691,9 +693,7 @@ impl Element for Line {
                 window,
                 cx,
             );
-            if focus.is_focused(window)
-                && let Some(caret) = shaped.caret.take()
-            {
+            if focused && let Some(caret) = shaped.caret.take() {
                 window.paint_quad(caret);
             }
         });

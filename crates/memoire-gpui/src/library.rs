@@ -135,7 +135,7 @@ pub fn binder_colour(name: &str, store: &Store, c: &Colors) -> Rgba {
 }
 
 /// `.sb-head`: a section's small label.
-fn head(theme: &Theme, label: &'static str) -> Div {
+pub(crate) fn head(theme: &Theme, label: &'static str) -> Div {
     let c = theme.colors();
     let l = theme.layout();
     div()
@@ -152,7 +152,7 @@ fn head(theme: &Theme, label: &'static str) -> Div {
 }
 
 /// `.sb-row`: one line of the panel, with its icon or swatch in front.
-fn row(
+pub(crate) fn row(
     theme: &Theme,
     id: impl Into<SharedString>,
     lead: AnyElement,
@@ -176,7 +176,7 @@ fn row(
         .child(div().flex_1().min_w_0().truncate().child(label))
 }
 
-fn row_icon(theme: &Theme, name: IconName) -> AnyElement {
+pub(crate) fn row_icon(theme: &Theme, name: IconName) -> AnyElement {
     icon(name, 16., 1.7)
         .flex_none()
         .text_color(theme.colors().primary)
@@ -228,6 +228,14 @@ pub fn sidebar(
         move |_: &gpui::ClickEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
             shell
                 .update(cx, |shell, cx| shell.open_trash(None, window, cx))
+                .ok();
+        }
+    };
+    let settings = {
+        let shell = shell.clone();
+        move |_: &gpui::ClickEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
+            shell
+                .update(cx, |shell, cx| shell.open_settings(window, cx))
                 .ok();
         }
     };
@@ -354,12 +362,15 @@ pub fn sidebar(
             )
             .on_click(trash),
         )
-        .child(row(
-            theme,
-            "settings",
-            row_icon(theme, IconName::Settings),
-            "Settings".into(),
-        ));
+        .child(
+            row(
+                theme,
+                "settings",
+                row_icon(theme, IconName::Settings),
+                "Settings".into(),
+            )
+            .on_click(settings),
+        );
 
     div()
         .well(theme)

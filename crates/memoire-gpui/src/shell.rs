@@ -10,11 +10,13 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::editor::{EditorView, OpenWriting, Saved};
+use crate::export_dialog::{ExportDialog, ExportEvent};
 use crate::history::{HistoryEvent, HistoryPanel};
 use crate::home::HomeScreen;
 use crate::library::{self, Library, Place};
 use crate::palette::{Choice, Palette, PaletteEvent};
 use crate::scene_panel::ScenePanel;
+use crate::settings::SettingsScreen;
 use crate::store::Store;
 use crate::theme;
 use crate::trash::{TrashEvent, TrashSheet};
@@ -32,6 +34,7 @@ actions!(
         ToggleScene,
         Escape,
         ToggleFocusMode,
+        Export,
     ]
 );
 
@@ -75,6 +78,10 @@ pub struct Shell {
     scene: Option<(Entity<ScenePanel>, Subscription)>,
     /// Recently deleted, while it's open.
     trash: Option<(Entity<TrashSheet>, Subscription)>,
+    /// The export dialog, while it's open.
+    export: Option<(Entity<ExportDialog>, Subscription)>,
+    /// Settings, in place of home and the library while it shows.
+    settings: Option<Entity<SettingsScreen>>,
     /// Focus mode: only the paper, its chrome faded, the panels away.
     focus_mode: bool,
     /// Focus mode took the window full screen, so leaving it gives it back.
@@ -107,6 +114,8 @@ impl Shell {
             history: None,
             scene: None,
             trash: None,
+            settings: None,
+            export: None,
             focus_mode: false,
             entered_fullscreen: false,
         }
@@ -191,6 +200,7 @@ impl Shell {
         let focus_mode = self.focus_mode;
         screen.update(cx, |screen, cx| screen.set_focus_mode(focus_mode, cx));
         self.writing = Some(screen);
+        self.settings = None;
         self.open_name = Some(name.clone());
         self.scene = None;
         if cx.global::<Store>().get("outlineOpen") == Some("true") {
@@ -216,12 +226,7 @@ impl Shell {
         if let Some(screen) = &self.writing {
             screen.update(cx, |screen, cx| screen.set_focus_mode(on, cx));
         }
-        let wants_fullscreen = cx
-            .global::<Store>()
-            .get("writing")
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-            .and_then(|prefs| prefs.get("focusFullscreen")?.as_bool())
-            .unwrap_or(false);
+        let wants_fullscreen = cx.global::<Store>().writing_flag("focusFullscreen", false);
         if on && wants_fullscreen && !window.is_fullscreen() {
             window.toggle_fullscreen();
             self.entered_fullscreen = true;
@@ -396,6 +401,7 @@ impl Shell {
             Ok(false) => {}
             Err(SaveFailed) => return,
         }
+        self.settings = None;
         self.home.update(cx, |home, cx| home.show(binder, cx));
         self.home.focus_handle(cx).focus(window, cx);
         cx.notify();
@@ -417,6 +423,23 @@ impl Shell {
         self.history = None;
         self.scene = None;
         Ok(true)
+    }
+
+    /// Settings, in place of whatever was showing; the open writing is saved
+    /// and closed first, as the web app leaves it for its settings page.
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_focus_mode(false, window, cx);
+        match self.leave_writing(cx) {
+            Ok(true) => self.reload_library(cx),
+            Ok(false) => {}
+            Err(SaveFailed) => return,
+        }
+        let (content, history) = (self.content_dir.clone(), self.history_dir.clone());
+        let shell = cx.weak_entity();
+        let screen = cx.new(|cx| SettingsScreen::new(content, history, shell, cx));
+        screen.focus_handle(cx).focus(window, cx);
+        self.settings = Some(screen);
+        cx.notify();
     }
 
     /// ⌘K: the command menu, over whatever is showing.
@@ -486,6 +509,8 @@ impl Shell {
             }
             Choice::Trash => self.trash_writing(window, cx),
             Choice::OpenTrash => self.open_trash(None, window, cx),
+            Choice::Settings => self.open_settings(window, cx),
+            Choice::Export => self.open_export(window, cx),
         }
     }
 
@@ -542,6 +567,45 @@ impl Shell {
         });
         self.reload_library(cx);
         self.show_writing(path, name, String::new(), window, cx);
+    }
+
+    // ----- export ---------------------------------------------------------
+
+    /// Export, over whatever is showing: the open writing and the folders
+    /// above it, or from home the binder showing. The open writing is saved
+    /// first, so what's exported is what's on screen.
+    pub fn open_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.content_dir.clone() else {
+            return;
+        };
+        if let Some(screen) = &self.writing {
+            let editor = screen.read(cx).editor().clone();
+            if !editor.update(cx, |editor, cx| editor.save_if_dirty(cx)) {
+                return;
+            }
+        }
+        let writing = self.open_name.clone();
+        let dir = match &writing {
+            Some(name) => name.rsplit_once('/').map_or("", |(dir, _)| dir).to_string(),
+            None => self.home.read(cx).binder().unwrap_or_default().to_string(),
+        };
+        let library = self.library.clone();
+        let dialog =
+            cx.new(|cx| ExportDialog::new(root, writing.as_deref(), &dir, library, window, cx));
+        let subscription = cx.subscribe_in(&dialog, window, |shell, _, event, window, cx| {
+            let ExportEvent::Close = event;
+            shell.close_export(window, cx);
+        });
+        dialog.focus_handle(cx).focus(window, cx);
+        self.export = Some((dialog, subscription));
+        cx.notify();
+    }
+
+    fn close_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.export.take().is_some() {
+            self.focus(window, cx);
+            cx.notify();
+        }
     }
 
     // ----- trash ----------------------------------------------------------
@@ -618,9 +682,10 @@ impl Shell {
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        match &self.writing {
-            Some(screen) => screen.read(cx).editor().focus_handle(cx).focus(window, cx),
-            None => self.home.focus_handle(cx).focus(window, cx),
+        match (&self.writing, &self.settings) {
+            (Some(screen), _) => screen.read(cx).editor().focus_handle(cx).focus(window, cx),
+            (None, Some(settings)) => settings.focus_handle(cx).focus(window, cx),
+            (None, None) => self.home.focus_handle(cx).focus(window, cx),
         }
     }
 }
@@ -653,7 +718,9 @@ impl Render for Shell {
             .as_ref()
             .filter(|_| !self.focus_mode)
             .map(|(panel, _)| panel.clone());
-        let docked = docked && self.history.is_none() && !self.focus_mode;
+        // Settings has its own sidebar of panes in the library's place.
+        let docked =
+            docked && self.history.is_none() && !self.focus_mode && self.settings.is_none();
         let sidebar =
             docked.then(|| library::sidebar(&self.library, &theme, store, place, cx.weak_entity()));
         // Too narrow to dock beside a writing, the library opens as a sheet
@@ -675,9 +742,10 @@ impl Render for Shell {
                         .occlude(),
                 )
         });
-        let screen = match &self.writing {
-            Some(screen) => screen.clone().into_any_element(),
-            None => self.home.clone().into_any_element(),
+        let screen = match (&self.writing, &self.settings) {
+            (Some(screen), _) => screen.clone().into_any_element(),
+            (None, Some(settings)) => settings.clone().into_any_element(),
+            (None, None) => self.home.clone().into_any_element(),
         };
 
         let palette = self.palette.as_ref().map(|(palette, _)| {
@@ -715,6 +783,30 @@ impl Render for Shell {
                 .child(sheet.clone())
         });
 
+        let export = self.export.as_ref().map(|(dialog, _)| {
+            div()
+                .id("export-scrim")
+                .absolute()
+                .inset_0()
+                .flex()
+                .justify_center()
+                .items_center()
+                .p(px(24.))
+                .bg(crate::ui::mix(gpui::black(), 18.))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|shell, _, window, cx| {
+                        let dialog = shell.export.as_ref().map(|(d, _)| d.clone());
+                        if let Some(dialog) = dialog {
+                            dialog.update(cx, |d, cx| d.dismiss(cx));
+                        } else {
+                            shell.close_export(window, cx);
+                        }
+                    }),
+                )
+                .child(dialog.clone())
+        });
+
         // Panels and paper laid on the desk with one gutter.
         div()
             .key_context("Shell")
@@ -749,6 +841,10 @@ impl Render for Shell {
                 } else {
                     cx.propagate();
                 }
+            }))
+            .on_action(cx.listener(|shell, _: &Export, window, cx| {
+                shell.close_palette(window, cx);
+                shell.open_export(window, cx);
             }))
             .on_action(cx.listener(|shell, _: &ToggleFocusMode, window, cx| {
                 let on = !shell.focus_mode;
@@ -787,5 +883,6 @@ impl Render for Shell {
             .children(sheet)
             .children(palette)
             .children(trash)
+            .children(export)
     }
 }

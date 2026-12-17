@@ -50,6 +50,9 @@ pub enum Choice {
     Trash,
     /// Recently deleted.
     OpenTrash,
+    Settings,
+    /// The export dialog.
+    Export,
 }
 
 pub enum PaletteEvent {
@@ -278,6 +281,13 @@ impl Palette {
                     Some(shortcut("\\")),
                     Choice::ToggleLibrary,
                 ),
+                (
+                    IconName::Share,
+                    "Export…",
+                    "export compile word docx pdf epub html markdown",
+                    None,
+                    Choice::Export,
+                ),
             ];
             for (glyph, label, words, keys, choice) in commands {
                 if matches(&format!("{label} {words}").to_lowercase()) {
@@ -311,6 +321,37 @@ impl Palette {
                 detail: None,
                 dot: None,
                 choice: Choice::OpenTrash,
+            });
+        }
+
+        // From home, the binder showing; the open writing's own row is above.
+        if self.open.is_none()
+            && !query.is_empty()
+            && matches("export compile binder word docx pdf epub html markdown")
+        {
+            rows.push(Row {
+                group: "Library",
+                icon: IconName::Share,
+                label: if self.target.is_empty() {
+                    "Export…".into()
+                } else {
+                    format!("Export {}…", self.target)
+                },
+                detail: None,
+                dot: None,
+                choice: Choice::Export,
+            });
+        }
+        if !query.is_empty()
+            && matches("settings preferences options theme dark light appearance accent style")
+        {
+            rows.push(Row {
+                group: "Library",
+                icon: IconName::Settings,
+                label: "Settings".into(),
+                detail: None,
+                dot: None,
+                choice: Choice::Settings,
             });
         }
 

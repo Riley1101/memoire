@@ -343,3 +343,39 @@ as in Tauri.
   unseen. Replace All (Ctrl+↵) is one undo step. Esc closes the bar and
   leaves the match selected. Edits made with the bar open are rescanned
   (per document revision).
+
+**Settings** (`settings.rs`, from `routes/settings/+page.svelte`): its own
+sidebar of panes in the library's place, one pane on the paper. Opening it
+saves and closes the open writing, as the web app's route does; "Writings"
+goes home. Ported panes:
+
+- Writing: paragraph style, smart punctuation, auto-close brackets, focus
+  mode full screen, all in the `writing` object (`Store::set_in` keeps the
+  entries this app doesn't read, such as the word log and goals).
+- Appearance: theme (System follows the desktop live, through
+  `observe_window_appearance`), density (with its text size, as
+  `setDensity`), accent colour and style. `theme::refresh` re-reads the theme
+  from the store and redraws every window, so changes show at once.
+- Storage: the content and history folders.
+
+Not ported, as their features aren't: spellcheck, codex highlighting, the
+experimental Rust editor switch and the daily goal (no stats panel yet), and
+the AI, Cloud sync and Updates panes.
+
+**Export** (`export_dialog.rs`, `manuscript.rs`, from `export-dialog.svelte`
+and `export.js`): opened from the toolbar's export button or "Export…" in
+⌘K, over the open writing (saved first) or, from home, the binder showing.
+It offers the writing and each folder up to its binder, starting on the
+binder. `manuscript.rs` lists the contents in the binder tree's order
+(writings by their `order` key, then by name; then sub-folders) and builds
+the request's items; `memoire_core::export` renders it, off the UI thread,
+into Downloads (home if there is none). Everything in the web dialog works:
+the five formats, title and author, chapter heading templates, writing
+titles, page breaks, contents page, separator, page size, manuscript format,
+running head, leaving out writings, folders and statuses, and front and back
+matter from a writing. The writer's settings go in the store under `export`
+and the book's in the binder's `.compile.json`, both as the web app keeps
+them. One gap: text typed for a matter page can't be edited here (no
+multi-line field yet); pages already written are kept, shown and exported.
+There's no toast system yet, so the dialog itself reports the file written,
+with "Show in folder".

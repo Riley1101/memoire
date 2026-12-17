@@ -298,10 +298,11 @@ impl Render for WritingScreen {
                     ),
             )
             .child(
-                // Export isn't ported yet: shown, but not offered.
                 capsule(&theme).child(
-                    tb_btn("export", IconName::Share, "Export (coming soon)")
-                        .disabled(true)
+                    tb_btn("export", IconName::Share, "Export")
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::shell::Export), cx)
+                        })
                         .render(&theme),
                 ),
             );

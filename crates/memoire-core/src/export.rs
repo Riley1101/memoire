@@ -393,7 +393,7 @@ fn load_manuscript(request: &ExportRequest, content_dir: &Path) -> Result<Vec<Pa
 }
 
 /// The value of `key` in a writing's metadata block, unquoted, if set.
-fn front_matter_value(markdown: &str, key: &str) -> Option<String> {
+pub fn front_matter_value(markdown: &str, key: &str) -> Option<String> {
     let rest = strip_front_matter(markdown);
     if rest.len() == markdown.len() {
         return None;

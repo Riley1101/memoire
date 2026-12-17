@@ -160,10 +160,8 @@ impl Theme {
                 Density::Compact => 16.,
             });
         // The writing preferences are one JSON object (writing.svelte.js).
-        let indented = store
-            .get("writing")
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-            .is_some_and(|writing| writing["paragraphStyle"] == "indented");
+        let indented = store.object("writing").get("paragraphStyle")
+            == Some(&serde_json::Value::from("indented"));
         Self {
             appearance,
             palette,
@@ -228,6 +226,18 @@ impl Theme {
             Density::Compact => 15.,
         }
     }
+}
+
+/// Reads the theme again from the store, after Settings changed it or the
+/// system went light or dark, and redraws every window with it.
+/// `MEMOIRE_THEME` still wins, as at launch.
+pub fn refresh(cx: &mut App) {
+    let mut theme = Theme::from_store(cx.global::<Store>(), cx.window_appearance());
+    if let Ok(spec) = std::env::var("MEMOIRE_THEME") {
+        theme = theme.with_overrides(&spec);
+    }
+    cx.set_global(theme);
+    cx.refresh_windows();
 }
 
 /// The theme in effect.
