@@ -295,6 +295,42 @@ impl HomeScreen {
         });
     }
 
+    /// A copy beside it, which then has the keys.
+    fn duplicate(&mut self, tile: &Tile, window: &mut Window, cx: &mut Context<Self>) {
+        let Tile::Writing(name) = tile else { return };
+        let name = name.clone();
+        let home = cx.entity();
+        self.with_shell(window, cx, move |shell, _, cx| {
+            if let Some(copy) = shell.duplicate(&name, cx) {
+                home.update(cx, |home, cx| home.select(&Tile::Writing(copy), cx));
+            }
+        });
+    }
+
+    fn pick_move(&mut self, tile: &Tile, window: &mut Window, cx: &mut Context<Self>) {
+        let (name, folder) = match tile {
+            Tile::Folder(path) => (path.clone(), true),
+            Tile::Writing(name) => (name.clone(), false),
+        };
+        self.with_shell(window, cx, move |shell, window, cx| {
+            shell.pick_move(name, folder, window, cx)
+        });
+    }
+
+    fn pick_status(&mut self, tile: &Tile, window: &mut Window, cx: &mut Context<Self>) {
+        let Tile::Writing(name) = tile else { return };
+        let name = name.clone();
+        self.with_shell(window, cx, move |shell, window, cx| {
+            shell.pick_status(name, window, cx)
+        });
+    }
+
+    /// Puts the keys on `tile`, if it's showing.
+    fn select(&mut self, tile: &Tile, cx: &mut Context<Self>) {
+        self.selected = self.all_tiles().iter().position(|t| t == tile);
+        cx.notify();
+    }
+
     fn reveal(&self, tile: &Tile, window: &mut Window, cx: &mut App) {
         let path = match tile {
             Tile::Folder(path) => path,
@@ -817,20 +853,34 @@ impl HomeScreen {
                 cx.notify();
             }));
         type Act = fn(&mut HomeScreen, &Tile, &mut Window, &mut Context<HomeScreen>);
-        let items: [(&str, &str, bool, Act); 4] = [
+        let writing = matches!(tile, Tile::Writing(_));
+        let mut items: Vec<(&str, &str, bool, Act)> = vec![
             ("Open", "↵", false, |this, tile, window, cx| {
                 this.open(tile, window, cx)
             }),
             ("Rename", "F2", false, |this, tile, window, cx| {
                 this.start_rename(tile.clone(), window, cx)
             }),
-            ("Show in folder", "", false, |this, tile, window, cx| {
-                this.reveal(tile, window, cx)
-            }),
-            ("Move to trash", "Del", true, |this, tile, window, cx| {
-                this.trash(tile, window, cx)
-            }),
         ];
+        if writing {
+            items.push(("Duplicate", "", false, |this, tile, window, cx| {
+                this.duplicate(tile, window, cx)
+            }));
+        }
+        items.push(("Move to…", "", false, |this, tile, window, cx| {
+            this.pick_move(tile, window, cx)
+        }));
+        if writing {
+            items.push(("Set status…", "", false, |this, tile, window, cx| {
+                this.pick_status(tile, window, cx)
+            }));
+        }
+        items.push(("Show in folder", "", false, |this, tile, window, cx| {
+            this.reveal(tile, window, cx)
+        }));
+        items.push(("Move to trash", "Del", true, |this, tile, window, cx| {
+            this.trash(tile, window, cx)
+        }));
         for (i, (label, key, danger, act)) in items.into_iter().enumerate() {
             if danger {
                 list = list.child(crate::ui::menu_rule(theme));

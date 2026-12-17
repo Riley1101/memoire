@@ -14,7 +14,7 @@ use crate::export_dialog::{ExportDialog, ExportEvent};
 use crate::history::{HistoryEvent, HistoryPanel};
 use crate::home::HomeScreen;
 use crate::library::{self, Library, Place};
-use crate::palette::{Choice, Palette, PaletteEvent};
+use crate::palette::{Choice, Mode, Palette, PaletteEvent};
 use crate::scene_panel::ScenePanel;
 use crate::settings::SettingsScreen;
 use crate::store::Store;
@@ -154,9 +154,7 @@ impl Shell {
             self.focus(window, cx);
             return;
         }
-        // As the Tauri app reads a writing: its current version, else the file.
-        let version = cx.update_global::<Versions, _>(|versions, _| versions.current(&name));
-        let text = match version.map_or_else(|| std::fs::read_to_string(&path), Ok) {
+        let text = match read_writing(&name, &path, cx) {
             Ok(text) => text,
             Err(error) => {
                 toast::show(
@@ -491,9 +489,34 @@ impl Shell {
 
     /// ⌘K: the command menu, over whatever is showing.
     pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette_for(Mode::Commands, window, cx);
+    }
+
+    /// The command menu as a picker of where to move a writing or folder.
+    pub fn pick_move(
+        &mut self,
+        name: String,
+        folder: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_palette_for(Mode::Move { name, folder }, window, cx);
+    }
+
+    /// The command menu as a picker of a writing's status.
+    pub fn pick_status(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self
+            .library
+            .find(&name)
+            .and_then(|w| w.status.clone())
+            .unwrap_or_default();
+        self.open_palette_for(Mode::Status { name, current }, window, cx);
+    }
+
+    fn open_palette_for(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         let binder = self.home.read(cx).binder().map(str::to_string);
         let (library, open) = (self.library.clone(), self.open_name.clone());
-        let palette = cx.new(|cx| Palette::new(library, open, binder, window, cx));
+        let palette = cx.new(|cx| Palette::new(library, open, binder, mode, window, cx));
         let subscription =
             cx.subscribe_in(&palette, window, |shell, palette, event, window, cx| {
                 let choice = match event {
@@ -564,6 +587,14 @@ impl Shell {
                     sync.update(cx, |sync, cx| sync.publish(cx));
                 }
             }
+            Choice::Move { name, folder, to } => {
+                if folder {
+                    self.move_folder(&name, &to, cx);
+                } else {
+                    self.move_writing(&name, &to, cx);
+                }
+            }
+            Choice::SetStatus { name, status } => self.set_status(&name, &status, cx),
         }
     }
 
@@ -573,6 +604,26 @@ impl Shell {
         let Some(root) = self.content_dir.clone() else {
             return;
         };
+        if self.leave_writing(cx).is_err() {
+            return;
+        }
+        let Some((path, name)) = self.write_new(&root, dir, title, "", cx) else {
+            return;
+        };
+        self.reload_library(cx);
+        self.show_writing(path, name, String::new(), window, cx);
+    }
+
+    /// Writes `text` as a new writing called `title` in `dir`, numbered if
+    /// the name is taken: its path and name, or nothing (said in a toast).
+    fn write_new(
+        &self,
+        root: &Path,
+        dir: &str,
+        title: &str,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<(PathBuf, String)> {
         let name_for = |base: &str| {
             if dir.is_empty() {
                 format!("{base}.md")
@@ -593,36 +644,94 @@ impl Shell {
             n += 1;
             name = name_for(&format!("{title} {n}"));
         }
-        if self.leave_writing(cx).is_err() {
-            return;
-        }
         let path = root.join(&name);
         let made = path
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|_| {
+                use std::io::Write;
                 std::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
-                    .open(&path)
+                    .open(&path)?
+                    .write_all(text.as_bytes())
             });
         if let Err(error) = made {
             toast::show(
                 Toast::error("Couldn't make the writing").description(error.to_string()),
                 cx,
             );
-            return;
+            return None;
         }
         // A writing deleted before its history went to the trash with it may
         // have left one under the name, and reads prefer it to the file: the
-        // new, empty text becomes its current version.
+        // new text becomes its current version.
         cx.update_global::<Versions, _>(|versions, _| {
             if versions.current(&name).is_some() {
-                versions.record(&name, "");
+                versions.record(&name, text);
             }
         });
+        Some((path, name))
+    }
+
+    /// A copy of a writing beside it, called "… copy": its name.
+    pub fn duplicate(&mut self, name: &str, cx: &mut Context<Self>) -> Option<String> {
+        let root = self.content_dir.clone()?;
+        let writing = self.library.find(name)?;
+        let (path, title) = (writing.path.clone(), writing.title());
+        let text = match read_writing(name, &path, cx) {
+            Ok(text) => text,
+            Err(error) => {
+                toast::show(
+                    Toast::error("Couldn't copy that writing").description(error.to_string()),
+                    cx,
+                );
+                return None;
+            }
+        };
+        let dir = name.rsplit_once('/').map_or("", |(dir, _)| dir);
+        let (_, copy) = self.write_new(&root, dir, &format!("{title} copy"), &text, cx)?;
         self.reload_library(cx);
-        self.show_writing(path, name, String::new(), window, cx);
+        Some(copy)
+    }
+
+    /// Sets a writing's status in its front matter, as the scene panel does;
+    /// "" clears it.
+    pub fn set_status(&mut self, name: &str, status: &str, cx: &mut Context<Self>) {
+        // Open, the editor owns its text and saves it.
+        if self.open_name.as_deref() == Some(name) {
+            if let Some(screen) = &self.writing {
+                let editor = screen.read(cx).editor().clone();
+                editor.update(cx, |editor, cx| editor.set_meta("status", status, cx));
+            }
+            self.reload_library(cx);
+            return;
+        }
+        let Some(path) = self.library.find(name).map(|w| w.path.clone()) else {
+            return;
+        };
+        let written = read_writing(name, &path, cx).and_then(|text| {
+            let (front, body) = editor_core::markdown::split_frontmatter(&text);
+            let mut front =
+                crate::scene::FrontMatter::parse(front.as_ref().map(|f| f.raw.as_str()));
+            if front.meta.get("status") == status.trim() {
+                return Ok(None);
+            }
+            front.meta.set("status", status);
+            let text = format!("{}{body}", front.to_text());
+            std::fs::write(&path, &text).map(|_| Some(text))
+        });
+        match written {
+            Ok(Some(text)) => {
+                cx.update_global::<Versions, _>(|versions, _| versions.record(name, &text));
+                self.reload_library(cx);
+            }
+            Ok(None) => {}
+            Err(error) => toast::show(
+                Toast::error("Couldn't set the status").description(error.to_string()),
+                cx,
+            ),
+        }
     }
 
     // ----- binders and folders -------------------------------------------
@@ -659,12 +768,29 @@ impl Shell {
 
     /// Moves a writing into the folder `dir`, its versions with it.
     pub fn move_writing(&mut self, name: &str, dir: &str, cx: &mut Context<Self>) {
-        let base = name.rsplit('/').next().unwrap_or(name);
-        let target = format!("{dir}/{base}");
-        if target == name {
+        self.relocate(name, &moved_into(name, dir), false, cx);
+    }
+
+    /// Moves a folder (or a binder) into `dir`, or to the top level as a
+    /// binder; everything inside keeps its versions.
+    pub fn move_folder(&mut self, path: &str, dir: &str, cx: &mut Context<Self>) {
+        // Never into itself.
+        if dir == path || dir.starts_with(&format!("{path}/")) {
             return;
         }
-        self.relocate(name, &target, false, cx);
+        let target = moved_into(path, dir);
+        let showing = self.home.read(cx).dir().map(str::to_string);
+        if self.relocate(path, &target, true, cx) {
+            // Showing it or something in it, follow it.
+            if let Some(rest) = showing
+                .as_deref()
+                .and_then(|d| d.strip_prefix(path))
+                .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+            {
+                let dir = format!("{target}{rest}");
+                self.home.update(cx, |home, cx| home.show(Some(dir), cx));
+            }
+        }
     }
 
     /// Gives a writing a new title, in the folder it's in.
@@ -1145,4 +1271,39 @@ impl Render for Shell {
 /// hidden.
 fn valid_name(name: &str) -> bool {
     !name.is_empty() && !name.contains(['/', '\\']) && !name.starts_with('.')
+}
+
+/// Where `name` lands moved into `dir` ("" is the top level).
+fn moved_into(name: &str, dir: &str) -> String {
+    let base = name.rsplit('/').next().unwrap_or(name);
+    if dir.is_empty() {
+        base.to_string()
+    } else {
+        format!("{dir}/{base}")
+    }
+}
+
+/// A writing's text as the Tauri app reads it: its current version, else
+/// the file.
+fn read_writing(name: &str, path: &Path, cx: &mut App) -> std::io::Result<String> {
+    let version = cx.update_global::<Versions, _>(|versions, _| versions.current(name));
+    version.map_or_else(|| std::fs::read_to_string(path), Ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moved_into;
+
+    #[test]
+    fn moving_keeps_the_name_and_changes_the_folder() {
+        assert_eq!(
+            moved_into("Novel/Part 1/Arrival.md", "Personal"),
+            "Personal/Arrival.md"
+        );
+        assert_eq!(moved_into("Novel/Part 1", ""), "Part 1");
+        assert_eq!(
+            moved_into("Arrival.md", "Novel/Part 2"),
+            "Novel/Part 2/Arrival.md"
+        );
+    }
 }

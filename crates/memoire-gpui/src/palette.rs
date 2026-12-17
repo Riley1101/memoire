@@ -57,6 +57,27 @@ pub enum Choice {
     Export,
     /// Publish to the preferred cloud storage.
     Publish,
+    /// Move the writing (or folder) `name` into `to`; "" is the top level.
+    Move {
+        name: String,
+        folder: bool,
+        to: String,
+    },
+    /// Give the writing `name` this status; "" clears it.
+    SetStatus {
+        name: String,
+        status: String,
+    },
+}
+
+/// What the menu is for.
+pub enum Mode {
+    /// Writings and commands.
+    Commands,
+    /// A place to move the writing (or folder) `name` to.
+    Move { name: String, folder: bool },
+    /// A status for the writing `name`, which has `current`.
+    Status { name: String, current: String },
 }
 
 pub enum PaletteEvent {
@@ -83,6 +104,7 @@ struct Hit {
 }
 
 pub struct Palette {
+    mode: Mode,
     field: Entity<TextField>,
     library: Rc<Library>,
     /// The open writing's name; `None` on home.
@@ -107,13 +129,15 @@ impl Palette {
         library: Rc<Library>,
         open: Option<String>,
         binder: Option<String>,
+        mode: Mode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let placeholder = if open.is_some() {
-            "What would you like to do?"
-        } else {
-            "Go to a writing, or type a new title…"
+        let placeholder = match &mode {
+            Mode::Move { name, .. } => format!("Move “{}” to…", title_of(name)),
+            Mode::Status { name, .. } => format!("Status of “{}”…", title_of(name)),
+            Mode::Commands if open.is_some() => "What would you like to do?".into(),
+            Mode::Commands => "Go to a writing, or type a new title…".into(),
         };
         let field = cx.new(|cx| TextField::new(placeholder, cx));
         let subscription = cx.subscribe_in(&field, window, Self::field_event);
@@ -122,6 +146,7 @@ impl Palette {
             None => binder.unwrap_or_default(),
         };
         Self {
+            mode,
             field,
             library,
             open,
@@ -184,6 +209,9 @@ impl Palette {
     /// line per writing: the menu is for getting somewhere.
     fn search_contents(&mut self, cx: &mut Context<Self>) {
         let query = self.query(cx);
+        if !matches!(self.mode, Mode::Commands) {
+            return;
+        }
         if query.chars().count() < MIN_CONTENT_QUERY {
             self.search = None;
             self.searching = false;
@@ -215,6 +243,107 @@ impl Palette {
 
     /// The rows, in the order they show and ↑ ↓ walk them.
     fn rows(&self, cx: &App) -> Vec<Row> {
+        match &self.mode {
+            Mode::Commands => self.command_rows(cx),
+            Mode::Move { name, folder } => self.move_rows(name, *folder, cx),
+            Mode::Status { name, current } => self.status_rows(name, current, cx),
+        }
+    }
+
+    /// `move-picker.svelte`: the top level and every folder, but not the
+    /// folder being moved or anything inside it. Where it is now shows, but
+    /// as where it already is.
+    fn move_rows(&self, name: &str, folder: bool, cx: &App) -> Vec<Row> {
+        let lower = self.query(cx).to_lowercase();
+        let store = cx.global::<Store>();
+        let colors = theme::theme(cx).colors();
+        let here = name.rsplit_once('/').map_or("", |(dir, _)| dir);
+        let inside = |dir: &str| folder && (dir == name || dir.starts_with(&format!("{name}/")));
+        let mut dirs: Vec<&str> = self
+            .library
+            .folders
+            .iter()
+            .map(String::as_str)
+            .filter(|dir| !inside(dir))
+            .collect();
+        dirs.sort_by_key(|dir| dir.to_lowercase());
+        let mut rows = Vec::new();
+        let mut place = |dir: &str, label: String, icon: IconName, dot: Option<Hsla>| {
+            if !lower
+                .split_whitespace()
+                .all(|q| label.to_lowercase().contains(q) || dir.to_lowercase().contains(q))
+            {
+                return;
+            }
+            let detail = if dir == here {
+                Some("already here".to_string())
+            } else {
+                dir.rsplit_once('/')
+                    .map(|(parent, _)| parent.replace('/', " / "))
+            };
+            rows.push(Row {
+                group: "Move to",
+                icon,
+                label,
+                detail,
+                dot,
+                choice: Choice::Move {
+                    name: name.to_string(),
+                    folder,
+                    to: dir.to_string(),
+                },
+            });
+        };
+        place("", "Top level".into(), IconName::House, None);
+        for dir in dirs {
+            let label = dir.rsplit('/').next().unwrap_or(dir).to_string();
+            let binder = dir.split('/').next().unwrap_or(dir);
+            let dot = library::binder_colour(binder, store, colors).into();
+            place(dir, label, IconName::Folder, Some(dot));
+        }
+        rows
+    }
+
+    /// The presets, then what's typed as a status of the writer's own, then
+    /// clearing it.
+    fn status_rows(&self, name: &str, current: &str, cx: &App) -> Vec<Row> {
+        let query = self.query(cx);
+        let lower = query.to_lowercase();
+        let colors = theme::theme(cx).colors();
+        let row = |label: String, status: String, detail: Option<String>, dot| Row {
+            group: "Status",
+            icon: IconName::Circle,
+            label,
+            detail,
+            dot,
+            choice: Choice::SetStatus {
+                name: name.to_string(),
+                status,
+            },
+        };
+        let mut rows: Vec<Row> = crate::scene::STATUS_PRESETS
+            .iter()
+            .filter(|p| p.to_lowercase().contains(&lower))
+            .map(|p| {
+                let detail = (*p == current).then(|| "now".to_string());
+                let dot = Some(crate::scene::status_colour(p, colors));
+                row(p.to_string(), p.to_string(), detail, dot)
+            })
+            .collect();
+        let typed = sanitize_status(&query);
+        let known = crate::scene::STATUS_PRESETS
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(&typed));
+        if !typed.is_empty() && !known {
+            rows.push(row(format!("Set “{typed}”"), typed, None, None));
+        }
+        if !current.is_empty() && query.is_empty() {
+            rows.push(row("No status".into(), String::new(), None, None));
+        }
+        rows
+    }
+
+    fn command_rows(&self, cx: &App) -> Vec<Row> {
         let query = self.query(cx);
         let lower = query.to_lowercase();
         let store = cx.global::<Store>();
@@ -622,14 +751,17 @@ impl Render for Palette {
                     .border_t_1()
                     .border_color(c.hair)
                     .meta(&theme)
-                    .child("↵ Open")
-                    .child("↑↓ Move")
-                    .child(
-                        div()
-                            .ml_auto()
-                            .truncate()
-                            .child("Type to search writings and commands"),
-                    ),
+                    .child(match self.mode {
+                        Mode::Commands => "↵ Open",
+                        Mode::Move { .. } => "↵ Choose",
+                        Mode::Status { .. } => "↵ Set",
+                    })
+                    .child("↑↓ Select")
+                    .child(div().ml_auto().truncate().child(match self.mode {
+                        Mode::Commands => "Type to search writings and commands",
+                        Mode::Move { .. } => "Type to find a folder",
+                        Mode::Status { .. } => "Type a status of your own",
+                    })),
             )
     }
 }
@@ -687,9 +819,31 @@ pub fn sanitize_title(text: &str) -> String {
         .to_string()
 }
 
+/// A writing's title from its library name.
+fn title_of(name: &str) -> &str {
+    let file = name.rsplit('/').next().unwrap_or(name);
+    file.strip_suffix(".md").unwrap_or(file)
+}
+
+/// A typed status: one line, one space between words, at most 40 chars.
+fn sanitize_status(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(40)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_typed_status_is_one_tidy_line() {
+        assert_eq!(super::sanitize_status("  Beta   read \n"), "Beta read");
+        assert_eq!(super::sanitize_status(&"x".repeat(60)).len(), 40);
+    }
 
     #[test]
     fn titles_are_safe_file_names() {

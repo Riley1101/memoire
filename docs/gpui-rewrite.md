@@ -492,7 +492,15 @@ style the writer picks.
 - **Back**: the writing's toolbar has a back arrow (Alt+Left, ⌘[ on macOS, and "Back to its folder" in ⌘K) to
   the binder or folder the writing is in, Home for one at the top.
 
+The tile menu (right-click or ⋯) has Open, Rename, Duplicate, Move to…, Set
+status…, Show in folder and Move to trash; folders have no Duplicate or
+status. Move to… and Set status… open the ⌘K menu as a picker
+(`palette::Mode`): every folder but the one moving and what's inside it, or
+the status presets plus whatever is typed. A copy is called "… copy" (then
+numbered) and takes the keys. Setting the status of a writing that isn't
+open rewrites only its front matter and records a version, as a save does.
+
 Not yet: reordering writings by drag (it means writing `order` into each
-writing's front matter), setting a status, duplicating or "Move to…" from
-the menu, dimming writings the export leaves out, and the codex. Type to
+writing's front matter), dimming writings the export leaves out, and the
+codex. Type to
 find moved to ⌘K.
