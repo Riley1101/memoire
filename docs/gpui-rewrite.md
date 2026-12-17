@@ -106,7 +106,14 @@ right-click offers up to five corrections and "Add to dictionary", kept in
 `writing.personalDictionary`. On and off in Settings and the palette, as the
 Svelte app's `writing.spellcheck`.
 
-Not yet: tables and images as editable views.
+Tables draw as a grid after `.markdown table`: equal columns (GPUI has no
+table layout), the header row bold on a muted ground. Each cell is an
+ordinary stack of editable blocks, so the caret, typing and saving work as
+in a list item. Up and Down take the nearest block in the direction of travel,
+then the nearest across, so they move by row; a click breaks ties across.
+
+Not yet: images as views; an inline image is still its placeholder, as
+GPUI's shaped text can't hold one.
 
 ## Foundations (Phase 2)
 

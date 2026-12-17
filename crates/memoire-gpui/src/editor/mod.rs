@@ -1096,11 +1096,33 @@ impl EditorView {
                 if !down {
                     ahead.reverse();
                 }
-                let containing = ahead.iter().find(|(_, l)| {
+                // The nearest block reaching past the target height in the
+                // direction of travel, then the nearest across: table cells
+                // in a row sit side by side, with padding between rows.
+                let across = |l: &TextLayout| {
                     let b = l.bounds();
-                    at.y >= b.top() && at.y < b.bottom()
-                });
-                *containing.or(ahead.first())?
+                    f32::from((b.left() - at.x).max(at.x - b.right()).max(px(0.)))
+                };
+                let away = |l: &TextLayout| {
+                    let b = l.bounds();
+                    f32::from((b.top() - at.y).max(at.y - b.bottom()).max(px(0.)))
+                };
+                let nearest = ahead
+                    .iter()
+                    .filter(|(_, l)| {
+                        let b = l.bounds();
+                        if down {
+                            b.bottom() > at.y
+                        } else {
+                            b.top() < at.y
+                        }
+                    })
+                    .min_by(|(_, a), (_, b)| {
+                        away(a)
+                            .total_cmp(&away(b))
+                            .then(across(a).total_cmp(&across(b)))
+                    });
+                *nearest.or(ahead.first())?
             }
             None => candidates.min_by(|(_, a), (_, b)| {
                 let distance = |l: &TextLayout| {
@@ -1113,9 +1135,14 @@ impl EditorView {
                         px(0.)
                     }
                 };
-                distance(a)
-                    .partial_cmp(&distance(b))
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                // Then across, for table cells side by side in a row.
+                let across = |l: &TextLayout| {
+                    let b = l.bounds();
+                    (b.left() - at.x).max(at.x - b.right()).max(px(0.))
+                };
+                f32::from(distance(a))
+                    .total_cmp(&f32::from(distance(b)))
+                    .then(f32::from(across(a)).total_cmp(&f32::from(across(b))))
             })?,
         };
         let display = self.display_of(id)?;
@@ -2268,7 +2295,56 @@ impl EditorView {
                 column.into_any_element()
             }
             BlockKind::ThematicBreak => div().h(px(1.)).bg(prose.rule).into_any_element(),
-            // Tables, images and raw HTML get real views later.
+            BlockKind::Table { table } => {
+                // `.markdown table`: 0.95em, bordered cells padded 0.6em by
+                // 0.875em, the header row bold on a muted ground. Columns
+                // share the width evenly; GPUI has no table layout.
+                let size = em * 0.95;
+                let columns = table.rows.iter().map(|r| r.cells.len()).max().unwrap_or(0);
+                let mut grid = div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .border_1()
+                    .border_color(prose.rule);
+                for (index, row) in table.rows.iter().enumerate() {
+                    let head = index == 0;
+                    let inner = Around {
+                        size,
+                        weight: if head {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            around.weight
+                        },
+                        ..around
+                    };
+                    let mut line = div().flex().w_full();
+                    if head {
+                        line = line.bg(prose.code_bg).border_b_2().border_color(prose.rule);
+                    } else if index + 1 < table.rows.len() {
+                        line = line.border_b_1().border_color(prose.rule);
+                    }
+                    for column in 0..columns {
+                        let mut cell = div()
+                            .flex_1()
+                            .min_w_0()
+                            .px(px(size * 0.875))
+                            .py(px(size * 0.6));
+                        if column + 1 < columns {
+                            cell = cell.border_r_1().border_color(prose.rule);
+                        }
+                        if let Some(content) = row.cells.get(column) {
+                            let (_, _, body) =
+                                self.stack(&content.blocks, frame, inner, Nest::Item);
+                            cell = cell.child(body);
+                        }
+                        line = line.child(cell);
+                    }
+                    grid = grid.child(line);
+                }
+                grid.into_any_element()
+            }
+            // Raw HTML gets a real view later.
             other => div()
                 .text_color(prose.counter)
                 .child(format!("[{}]", other.name()))
@@ -2895,6 +2971,7 @@ fn margins(block: &Block, prose: &Prose, em: f32, nest: Nest) -> (f32, f32) {
             )
         }
         BlockKind::ThematicBreak => both(em * prose::RULE_GAP),
+        BlockKind::Table { .. } => both(em * 1.5),
         _ => both(em * prose::PARAGRAPH_GAP),
     }
 }
@@ -3036,9 +3113,7 @@ fn text_blocks(document: &Document) -> Vec<BlockId> {
             if block.kind.holds_text() {
                 out.push(block.id);
             }
-            if !matches!(block.kind, BlockKind::Table { .. }) {
-                walk(&block.children(), out);
-            }
+            walk(&block.children(), out);
         }
     }
     let mut out = Vec::new();
