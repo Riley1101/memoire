@@ -295,6 +295,31 @@ from anywhere. Failures that only went to stderr before (opening, making,
 renaming or moving a writing or folder, a link to a missing writing) are error
 toasts now. Sticky toasts, keys and Try again come when something needs them.
 
+
+## Cloud sync
+
+`sync.rs`, after `sync.svelte.js`, `git.svelte.js` and `dropbox.svelte.js`,
+calling `memoire_core::{git, dropbox}` as the Tauri commands do and reading
+and writing the same `config.yaml` (`sync_provider`, `github_repo`,
+`auto_push_on_exit`, `dropbox_folder`, `dropbox_auto_push_on_exit`). Core's
+network calls need tokio: they run on a two-thread runtime of their own and
+are awaited from GPUI; git's blocking calls go to its blocking pool.
+
+- Settings → Cloud sync: preferred storage (This machine, GitHub, Dropbox).
+  GitHub signs in with the device code (the page opens, the code shows with
+  Copy, Cancel), then owner/repo with Save and Import, the changes and a
+  commit message with Commit & Push. Dropbox signs in through the browser,
+  then its folder with Save and Pull, the changes and Push. Each has
+  auto-push on exit. A session that can't be read says why in the pane, not
+  in a toast at every launch.
+- The library's foot: Publish with the count to send while there's
+  something, else "Synced to …" or "… not set up". Publish in ⌘K too. Both go
+  to the preferred storage only.
+- Closing the window with auto-push on: the window waits for the push, a
+  toast says so, then the app quits; closing again quits at once.
+- Results and failures are toasts. Avatars are the initial: fetching the
+  picture isn't worth it.
+
 ## Review fixes (Dec 2026)
 
 - A writing that can't be saved is never closed: going home, opening another,
@@ -378,7 +403,7 @@ goes home. Ported panes:
 
 Not ported, as their features aren't: spellcheck, codex highlighting, the
 experimental Rust editor switch and the daily goal (no stats panel yet), and
-the AI, Cloud sync and Updates panes.
+the AI and Updates panes.
 
 **Export** (`export_dialog.rs`, `manuscript.rs`, from `export-dialog.svelte`
 and `export.js`): opened from the toolbar's export button or "Export…" in

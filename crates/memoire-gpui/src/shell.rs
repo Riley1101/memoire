@@ -109,6 +109,9 @@ impl Shell {
         let shell = cx.weak_entity();
         let home = cx.new(|cx| HomeScreen::new(library.clone(), shell, cx));
         let toasts = crate::toast::init(cx);
+        // The sidebar's Publish row follows the sync state.
+        let sync = crate::sync::init(cx);
+        cx.observe(&sync, |_, _, cx| cx.notify()).detach();
         Self {
             content_dir,
             history_dir,
@@ -538,6 +541,11 @@ impl Shell {
             Choice::OpenTrash => self.open_trash(window, cx),
             Choice::Settings => self.open_settings(window, cx),
             Choice::Export => self.open_export(window, cx),
+            Choice::Publish => {
+                if let Some(sync) = crate::sync::sync(cx) {
+                    sync.update(cx, |sync, cx| sync.publish(cx));
+                }
+            }
         }
     }
 
@@ -701,12 +709,12 @@ impl Shell {
                 .map_err(|e| e.to_string())
         };
         if let Err(error) = moved {
-            let what = if from.rsplit_once('/').map(|(d, _)| d) == to.rsplit_once('/').map(|(d, _)| d)
-            {
-                "Couldn't rename that"
-            } else {
-                "Couldn't move that"
-            };
+            let what =
+                if from.rsplit_once('/').map(|(d, _)| d) == to.rsplit_once('/').map(|(d, _)| d) {
+                    "Couldn't rename that"
+                } else {
+                    "Couldn't move that"
+                };
             toast::show(Toast::error(what).description(error), cx);
             return false;
         }
@@ -895,7 +903,7 @@ impl Shell {
         );
     }
 
-    fn reload_library(&mut self, cx: &mut Context<Self>) {
+    pub fn reload_library(&mut self, cx: &mut Context<Self>) {
         self.library = Rc::new(Library::load(
             self.content_dir.as_deref(),
             self.history_dir.as_deref(),
@@ -951,8 +959,17 @@ impl Render for Shell {
         // Settings has its own sidebar of panes in the library's place.
         let docked =
             docked && self.history.is_none() && !self.focus_mode && self.settings.is_none();
-        let sidebar =
-            docked.then(|| library::sidebar(&self.library, &theme, store, place, cx.weak_entity()));
+        let sync = crate::sync::sync(cx).map(|sync| sync.read(cx).target());
+        let sidebar = docked.then(|| {
+            library::sidebar(
+                &self.library,
+                &theme,
+                store,
+                place,
+                sync.clone(),
+                cx.weak_entity(),
+            )
+        });
         // Too narrow to dock beside a writing, the library opens as a sheet
         // over it instead, as the web app does.
         let sheet = self.library_sheet_open(store, window).then(|| {
@@ -968,7 +985,7 @@ impl Render for Shell {
                     cx.listener(|shell, _, window, cx| shell.toggle_library(window, cx)),
                 )
                 .child(
-                    library::sidebar(&self.library, &theme, store, place, cx.weak_entity())
+                    library::sidebar(&self.library, &theme, store, place, sync, cx.weak_entity())
                         .occlude(),
                 )
         });
@@ -996,7 +1013,6 @@ impl Render for Shell {
                 )
                 .child(palette.clone())
         });
-
 
         let export = self.export.as_ref().map(|(dialog, _)| {
             div()

@@ -55,6 +55,8 @@ pub enum Choice {
     Settings,
     /// The export dialog.
     Export,
+    /// Publish to the preferred cloud storage.
+    Publish,
 }
 
 pub enum PaletteEvent {
@@ -349,6 +351,16 @@ impl Palette {
                 detail: None,
                 dot: None,
                 choice: Choice::Export,
+            });
+        }
+        if !query.is_empty() && matches("publish sync push upload backup cloud github dropbox") {
+            rows.push(Row {
+                group: "Library",
+                icon: IconName::UploadCloud,
+                label: "Publish".into(),
+                detail: Some("to cloud sync".into()),
+                dot: None,
+                choice: Choice::Publish,
             });
         }
         if !query.is_empty()

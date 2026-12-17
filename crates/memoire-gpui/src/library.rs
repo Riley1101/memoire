@@ -260,6 +260,7 @@ pub fn sidebar(
     theme: &Theme,
     store: &Store,
     place: Place,
+    sync: Option<crate::sync::Target>,
     shell: WeakEntity<Shell>,
 ) -> Div {
     let search = {
@@ -447,6 +448,55 @@ pub fn sidebar(
     if place == Place::Trash {
         trash_row = trash_row.raised(theme).font_weight(FontWeight::MEDIUM);
     }
+    // Publish goes to the preferred storage only, as `:sync` and auto-push
+    // on exit do: a button while there's something to send, else how it is.
+    let sync_row = sync
+        .filter(|t| t.provider != memoire_core::config::SyncProvider::None)
+        .map(|t| {
+            if t.ready && t.pending > 0 {
+                row(
+                    theme,
+                    "publish",
+                    row_icon(theme, IconName::UploadCloud),
+                    if t.busy { "Publishing…" } else { "Publish" }.into(),
+                )
+                .tooltip(move |_, cx| {
+                    gpui::AppContext::new(cx, |_| {
+                        crate::ui::Tooltip(format!("Publish to {}", t.label).into())
+                    })
+                    .into()
+                })
+                .on_click(|_, _, cx| {
+                    if let Some(sync) = crate::sync::sync(cx) {
+                        sync.update(cx, |sync, cx| sync.publish(cx));
+                    }
+                })
+                .child(
+                    div()
+                        .ml_auto()
+                        .text_size(px(12.))
+                        .text_color(c.muted_foreground)
+                        .child(t.pending.to_string()),
+                )
+            } else {
+                // How it stands: a line, not a button, so no hover.
+                div()
+                    .id("synced")
+                    .flex()
+                    .items_center()
+                    .gap(px(l.row_gap))
+                    .w_full()
+                    .h(px(l.row_height))
+                    .px(px(l.row_pad_x))
+                    .text_color(c.muted_foreground)
+                    .child(row_icon(theme, IconName::Cloud))
+                    .child(div().flex_1().min_w_0().truncate().child(if t.ready {
+                        format!("Synced to {}", t.label)
+                    } else {
+                        format!("{} not set up", t.label)
+                    }))
+            }
+        });
     let bottom = div()
         .flex()
         .flex_col()
@@ -454,6 +504,7 @@ pub fn sidebar(
         .pt(px(8.))
         .flex_none()
         .child(trash_row)
+        .children(sync_row)
         .child(
             row(
                 theme,

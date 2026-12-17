@@ -18,6 +18,7 @@ mod scene_panel;
 mod settings;
 mod shell;
 mod store;
+mod sync;
 mod theme;
 mod tiles;
 mod toast;
@@ -126,9 +127,10 @@ fn main() {
                     // can't be saved keeps the window open, its error showing.
                     let closing = shell.downgrade();
                     window.on_window_should_close(cx, move |_, cx| {
-                        closing
+                        let saved = closing
                             .update(cx, |shell, cx| shell.leave_writing(cx).is_ok())
-                            .unwrap_or(true)
+                            .unwrap_or(true);
+                        saved && !sync::hold_close_for_push(cx)
                     });
                     shell
                 },

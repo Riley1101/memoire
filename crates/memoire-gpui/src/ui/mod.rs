@@ -357,3 +357,64 @@ pub fn checkbox(on: bool, theme: &Theme) -> Div {
         )])
     }
 }
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum ButtonKind {
+    /// Filled with the accent: the thing to do here.
+    Primary,
+    /// On the fill: everything else.
+    Secondary,
+    /// Text only until hovered.
+    Ghost,
+}
+
+/// shadcn's `Button size="sm"`, as the settings use it: an optional icon and
+/// a label. A disabled one is dimmed; the caller leaves its click off.
+pub fn button(
+    id: impl Into<ElementId>,
+    glyph: Option<IconName>,
+    label: impl Into<SharedString>,
+    kind: ButtonKind,
+    enabled: bool,
+    theme: &Theme,
+) -> gpui::Stateful<Div> {
+    let c = theme.colors();
+    let (bg, fg, hover): (Hsla, Hsla, Hsla) = match kind {
+        ButtonKind::Primary => (
+            c.primary.into(),
+            c.primary_foreground.into(),
+            c.primary_hover.into(),
+        ),
+        ButtonKind::Secondary => (
+            c.fill.into(),
+            c.foreground.into(),
+            mix(c.foreground.into(), 12.),
+        ),
+        ButtonKind::Ghost => (
+            gpui::transparent_black(),
+            c.foreground.into(),
+            c.fill.into(),
+        ),
+    };
+    let b = div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .h(px(28.))
+        .px(px(10.))
+        .rounded(px(7.))
+        .bg(bg)
+        .text_color(fg)
+        .text_size(px(12.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .children(glyph.map(|g| icon(g, 14., 1.75).text_color(fg)))
+        .child(label.into());
+    if enabled {
+        b.cursor_pointer().hover(move |s| s.bg(hover))
+    } else {
+        b.opacity(0.5)
+    }
+}

@@ -6,8 +6,7 @@
 
 use gpui::{
     App, AppContext, Context, Entity, FontWeight, Global, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
-    px,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use std::rc::Rc;
 use std::time::Duration;
@@ -70,7 +69,6 @@ impl Toast {
         self.action = Some((label.into(), Rc::new(f)));
         self
     }
-
 }
 
 struct Shown {
