@@ -73,6 +73,9 @@ pub struct WritingScreen {
     others: usize,
     /// Word count and goals, while open.
     stats: Option<(Entity<StatsPopover>, gpui::Subscription)>,
+    /// Where the press that closed the popover from outside was: that same
+    /// press landing on the word count mustn't open it again.
+    stats_closed_at: Option<gpui::Point<gpui::Pixels>>,
 }
 
 impl WritingScreen {
@@ -109,6 +112,7 @@ impl WritingScreen {
             counted,
             others: 0,
             stats: None,
+            stats_closed_at: None,
         }
     }
 
@@ -131,8 +135,9 @@ impl WritingScreen {
                 &popover,
                 window,
                 |screen, _, event, window, cx| match event {
-                    StatsEvent::Close => {
+                    StatsEvent::Close(at) => {
                         screen.stats = None;
+                        screen.stats_closed_at = *at;
                         screen.editor.focus_handle(cx).focus(window, cx);
                         cx.notify();
                     }
@@ -396,89 +401,98 @@ impl Render for WritingScreen {
                 .justify_center()
                 .child(popover.clone())
         });
-        let command_bar =
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom(px(12.))
-                .flex()
-                .justify_center()
-                .px(px(16.))
-                .children(stats)
-                .child(
-                    div()
-                        .id("command-pill")
-                        .when(fade, |pill| pill.opacity(0.).hover(|pill| pill.opacity(1.)))
-                        .glass(&theme)
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .h(px(40.))
-                        .px(px(4.))
-                        .rounded_full()
-                        .meta(&theme)
-                        .child(
-                            div()
-                                .id("word-count")
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .h(px(32.))
-                                .px(px(12.))
-                                .rounded_full()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(c.fill).text_color(c.foreground))
-                                .when(self.stats.is_some(), |b| {
-                                    b.bg(c.fill).text_color(c.foreground)
-                                })
-                                .children(goal.as_ref().map(|(_, value, goal)| {
+        let command_bar = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(px(12.))
+            .flex()
+            .justify_center()
+            .px(px(16.))
+            .children(stats)
+            .child(
+                div()
+                    .id("command-pill")
+                    // Its clicks are its own, not the writing's under it.
+                    .occlude()
+                    .when(fade, |pill| pill.opacity(0.).hover(|pill| pill.opacity(1.)))
+                    .glass(&theme)
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(40.))
+                    .px(px(4.))
+                    .rounded_full()
+                    .meta(&theme)
+                    .child(
+                        div()
+                            .id("word-count")
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .h(px(32.))
+                            .px(px(12.))
+                            .rounded_full()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c.fill).text_color(c.foreground))
+                            .when(self.stats.is_some(), |b| {
+                                b.bg(c.fill).text_color(c.foreground)
+                            })
+                            .children(
+                                goal.as_ref().map(|(_, value, goal)| {
                                     crate::stats::ring(*value, *goal, &theme)
-                                }))
-                                .child(if selected > 0 {
-                                    format!(
-                                        "{} of {} words",
-                                        crate::stats::grouped(selected),
-                                        crate::stats::grouped(words)
-                                    )
-                                } else {
-                                    format!(
-                                        "{} {}",
-                                        crate::stats::grouped(words),
-                                        if words == 1 { "word" } else { "words" }
-                                    )
+                                }),
+                            )
+                            .child(if selected > 0 {
+                                format!(
+                                    "{} of {} words",
+                                    crate::stats::grouped(selected),
+                                    crate::stats::grouped(words)
+                                )
+                            } else {
+                                format!(
+                                    "{} {}",
+                                    crate::stats::grouped(words),
+                                    if words == 1 { "word" } else { "words" }
+                                )
+                            })
+                            .when_some(goal, |b, (label, value, goal)| {
+                                let tip = format!(
+                                    "{label}: {} of {} words",
+                                    crate::stats::grouped(value),
+                                    crate::stats::grouped(goal)
+                                );
+                                b.tooltip(move |_, cx| {
+                                    cx.new(|_| Tooltip(tip.clone().into())).into()
                                 })
-                                .when_some(goal, |b, (label, value, goal)| {
-                                    let tip = format!(
-                                        "{label}: {} of {} words",
-                                        crate::stats::grouped(value),
-                                        crate::stats::grouped(goal)
-                                    );
-                                    b.tooltip(move |_, cx| {
-                                        cx.new(|_| Tooltip(tip.clone().into())).into()
-                                    })
-                                })
-                                .on_click(cx.listener(|screen, _, window, cx| {
+                            })
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|screen, event: &gpui::MouseDownEvent, window, cx| {
+                                    if screen.stats_closed_at.take() == Some(event.position) {
+                                        return;
+                                    }
                                     screen.toggle_stats(window, cx)
-                                })),
-                        )
-                        .child(
-                            div()
-                                .id("commands")
-                                .flex()
-                                .items_center()
-                                .h(px(32.))
-                                .px(px(12.))
-                                .rounded_full()
-                                .bg(gpui::Hsla::from(c.foreground).opacity(0.06))
-                                .text_color(c.foreground)
-                                .hover(|s| s.bg(c.fill))
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(crate::shell::OpenPalette), cx)
-                                })
-                                .child(shortcut("K")),
-                        ),
-                );
+                                }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("commands")
+                            .flex()
+                            .items_center()
+                            .h(px(32.))
+                            .px(px(12.))
+                            .rounded_full()
+                            .bg(gpui::Hsla::from(c.foreground).opacity(0.06))
+                            .text_color(c.foreground)
+                            .hover(|s| s.bg(c.fill))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::shell::OpenPalette), cx)
+                            })
+                            .child(shortcut("K")),
+                    ),
+            );
 
         // The paper, laid on the shell's desk.
         div()

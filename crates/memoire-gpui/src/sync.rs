@@ -81,6 +81,8 @@ pub struct Github {
     pub connecting: bool,
     pub status: Vec<GitFileStatus>,
     pub loading_status: bool,
+    /// Asked for again while loading: read again once it's done.
+    status_again: bool,
     pub importing: bool,
     pub pushing: bool,
     poll: Option<Task<()>>,
@@ -98,6 +100,8 @@ pub struct Dropbox {
     pub connecting: bool,
     pub status: Vec<DropboxFileStatus>,
     pub loading_status: bool,
+    /// Asked for again while loading: read again once it's done.
+    status_again: bool,
     pub pulling: bool,
     pub pushing: bool,
     poll: Option<Task<()>>,
@@ -410,8 +414,14 @@ impl Sync {
         let Some(dir) = self.content_dir() else {
             return;
         };
-        if self.config.as_ref().and_then(|c| c.github_repo.as_ref()) != Some(&repo) {
-            self.github_set_repo(repo, cx);
+        let saved =
+            |sync: &Self| sync.config.as_ref().and_then(|c| c.github_repo.as_ref()) == Some(&repo);
+        if !saved(self) {
+            self.github_set_repo(repo.clone(), cx);
+            // Not saved (it said why): pulling would use the old remote.
+            if !saved(self) {
+                return;
+            }
         }
         if self.github.importing {
             return;
@@ -447,6 +457,7 @@ impl Sync {
             return;
         };
         if self.github.loading_status {
+            self.github.status_again = true;
             return;
         }
         self.github.loading_status = true;
@@ -458,6 +469,10 @@ impl Sync {
                 match status {
                     Ok(status) => sync.github.status = status,
                     Err(error) => error_toast("Couldn't read the changes", error, cx),
+                }
+                // A push or import finished meanwhile: this read is stale.
+                if std::mem::take(&mut sync.github.status_again) {
+                    sync.github_status(cx);
                 }
                 cx.notify();
             })
@@ -615,6 +630,7 @@ impl Sync {
             return;
         };
         if self.dropbox.loading_status {
+            self.dropbox.status_again = true;
             return;
         }
         self.dropbox.loading_status = true;
@@ -631,6 +647,9 @@ impl Sync {
                 match status {
                     Ok(status) => sync.dropbox.status = status,
                     Err(error) => error_toast("Couldn't read the changes", error, cx),
+                }
+                if std::mem::take(&mut sync.dropbox.status_again) {
+                    sync.dropbox_status(cx);
                 }
                 cx.notify();
             })

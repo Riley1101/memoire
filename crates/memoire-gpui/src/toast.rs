@@ -142,6 +142,11 @@ impl Toasts {
 
     fn close(&mut self, id: u64, cx: &mut Context<Self>) {
         self.items.retain(|shown| shown.id != id);
+        // Gone from under the pointer, the stack hears no hover-out: without
+        // this the next toasts would wait for one forever.
+        if self.items.is_empty() {
+            self.hovered = false;
+        }
         cx.notify();
     }
 

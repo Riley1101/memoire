@@ -20,7 +20,8 @@ use crate::ui::field::{FieldEvent, TextField};
 const WORDS_PER_MINUTE: usize = 238;
 
 pub enum StatsEvent {
-    Close,
+    /// Closed; by a press outside it, where that press was.
+    Close(Option<gpui::Point<Pixels>>),
 }
 
 pub struct StatsPopover {
@@ -100,7 +101,7 @@ impl StatsPopover {
                 }
                 cx.notify();
             }
-            FieldEvent::Submit | FieldEvent::Cancel => cx.emit(StatsEvent::Close),
+            FieldEvent::Submit | FieldEvent::Cancel => cx.emit(StatsEvent::Close(None)),
             _ => {}
         }
     }
@@ -343,7 +344,9 @@ impl Render for StatsPopover {
             .text_size(px(13.))
             .line_height(px(18.))
             .font_family(theme::system_ui())
-            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::Close)))
+            .on_mouse_down_out(cx.listener(|_, event: &gpui::MouseDownEvent, _, cx| {
+                cx.emit(StatsEvent::Close(Some(event.position)))
+            }))
             .child(
                 div()
                     .flex()
