@@ -26,6 +26,7 @@ impl EditorView {
     ) -> Option<AnyElement> {
         let target = self.anchor.get()?;
         let (body, gap) = match popover? {
+            Popover::Spelling(spelling) => (self.spelling_menu(spelling, theme, cx), 6.),
             Popover::Slash(_, items) => (self.slash_menu(&items, theme, cx), 6.),
             Popover::Selection => (self.selection_pill(theme, cx), 8.),
             Popover::Link(link) => (self.link_bar(link, theme, cx), 6.),
@@ -42,6 +43,74 @@ impl EditorView {
             .with_priority(1)
             .into_any_element(),
         )
+    }
+
+    /// What a right-clicked misspelled word might be, and learning it as
+    /// it is: the menu a webview's spellcheck gives.
+    fn spelling_menu(
+        &self,
+        spelling: super::Spelling,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = theme.colors();
+        let row = |id: SharedString| {
+            div()
+                .id(id)
+                .px(px(10.))
+                .py(px(5.))
+                .rounded(px(6.))
+                .text_color(c.foreground)
+                .hover(|row| row.bg(c.fill))
+        };
+        let suggestions = spelling.suggestions.into_iter().map(|word| {
+            row(format!("suggest-{word}").into())
+                .font_weight(FontWeight::MEDIUM)
+                .child(word.clone())
+                .on_click(
+                    cx.listener(move |view, _, _, cx| view.correct_spelling(word.clone(), cx)),
+                )
+        });
+        div()
+            .id("spelling-menu")
+            .occlude()
+            .flex()
+            .flex_col()
+            .min_w(px(180.))
+            .max_w(px(280.))
+            .p(px(4.))
+            .rounded(px(GROUP_RADIUS))
+            .glass(theme)
+            .bg(c.glass_solid)
+            .font_family(theme::system_ui())
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .children(suggestions)
+            .when(self.spelling_suggestions_empty(), |menu| {
+                menu.child(
+                    div()
+                        .px(px(10.))
+                        .py(px(5.))
+                        .text_color(c.muted_foreground)
+                        .child("No suggestions"),
+                )
+            })
+            .child(div().my(px(4.)).h(px(1.)).bg(c.border))
+            .child(
+                row("learn".into())
+                    .child(format!(
+                        "Add \u{201c}{}\u{201d} to dictionary",
+                        spelling.word
+                    ))
+                    .on_click(cx.listener(|view, _, _, cx| view.learn_spelling(cx))),
+            )
+            .into_any_element()
+    }
+
+    fn spelling_suggestions_empty(&self) -> bool {
+        self.spelling
+            .as_ref()
+            .is_some_and(|s| s.suggestions.is_empty())
     }
 
     /// `SlashMenu.svelte`: a glass list of label and description rows.

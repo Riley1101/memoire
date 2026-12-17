@@ -331,6 +331,16 @@ impl SettingsScreen {
                         ))
                         .child(toggle("autoPair", true, cx))
                         .into_any_element(),
+                    inset_row(theme)
+                        .child(row_label(
+                            theme,
+                            "Spellcheck",
+                            Some(
+                                "Underlines words the dictionary doesn't know. Right-click one for corrections, or to add it to your dictionary.",
+                            ),
+                        ))
+                        .child(toggle("spellcheck", true, cx))
+                        .into_any_element(),
                 ],
             )
             .into_any_element(),

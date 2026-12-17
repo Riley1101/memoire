@@ -259,6 +259,11 @@ pub struct EditorView {
     anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The link form, while it is open.
     link: Option<LinkForm>,
+    /// Each block's misspelled words (char ranges), with the text and the
+    /// checker version they were found for.
+    spelled: RefCell<HashMap<BlockId, Spelled>>,
+    /// The spelling menu a right-click on a misspelled word opened.
+    spelling: Option<Spelling>,
     /// Its name in the library, which its version history is kept under.
     library_name: Option<String>,
     /// The scene metadata in its front matter, written back on save.
@@ -339,8 +344,21 @@ struct Menu {
 /// One trigger: its block, where its `/` is, and the query after it.
 type MenuKey = (BlockId, usize, String);
 
+/// A block's misspelled words: the checker version, the text, the words.
+type Spelled = (u64, String, Vec<Range<usize>>);
+
+/// A misspelled word the writer right-clicked, and what it might be.
+#[derive(Clone)]
+struct Spelling {
+    block: BlockId,
+    range: Range<usize>,
+    word: String,
+    suggestions: Vec<String>,
+}
+
 /// What floats over the writing this frame.
 enum Popover {
+    Spelling(Spelling),
     Slash(slash::Trigger, Vec<&'static slash::Item>),
     Selection,
     /// The caret touches a link: where it goes, with open, edit and remove.
@@ -395,6 +413,8 @@ impl EditorView {
             menu: Menu::default(),
             anchor: Rc::default(),
             link: None,
+            spelled: RefCell::default(),
+            spelling: None,
             library_name: None,
             front,
             save_error: None,
@@ -1407,6 +1427,12 @@ impl EditorView {
             return Some(Popover::LinkForm);
         }
         let selection = self.editor.selection();
+        if let Some(spelling) = &self.spelling
+            && selection.anchor == Position::new(spelling.block, spelling.range.start)
+            && selection.head == Position::new(spelling.block, spelling.range.end)
+        {
+            return Some(Popover::Spelling(spelling.clone()));
+        }
         if !selection.is_collapsed() {
             return (!self.selecting).then_some(Popover::Selection);
         }
@@ -1763,6 +1789,7 @@ impl EditorView {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.link = None;
+        self.spelling = None;
         window.focus(&self.focus, cx);
         self.commit_composition(cx);
         self.goal_x = None;
@@ -1882,6 +1909,81 @@ impl EditorView {
             self.autoscroll = None;
             // A finished selection brings up the formatting pill.
             cx.notify();
+        }
+    }
+
+    /// A right-click on a misspelled word selects it and offers corrections.
+    fn right_click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.link = None;
+        self.spelling = None;
+        window.focus(&self.focus, cx);
+        self.commit_composition(cx);
+        let Some(checker) = crate::spell::checker(cx) else {
+            return;
+        };
+        let Some(at) = self.position_at(event.position, None) else {
+            return;
+        };
+        let Some(block) = self.block(at.block).cloned() else {
+            return;
+        };
+        let Some(range) = self
+            .misspelled_in(&block, &checker)
+            .into_iter()
+            .find(|word| word.start <= at.offset && at.offset <= word.end)
+        else {
+            return;
+        };
+        let word: String = self
+            .engine_text(at.block)
+            .chars()
+            .skip(range.start)
+            .take(range.len())
+            .collect();
+        self.spelling = Some(Spelling {
+            block: at.block,
+            range: range.clone(),
+            suggestions: checker.suggest(&word),
+            word,
+        });
+        self.select(
+            Position::new(at.block, range.start),
+            Position::new(at.block, range.end),
+            cx,
+        );
+        cx.stop_propagation();
+    }
+
+    /// The block's misspelled words, as char ranges in its engine text;
+    /// worked out again only when its text or the checker changes.
+    fn misspelled_in(&self, block: &Block, checker: &crate::spell::Checker) -> Vec<Range<usize>> {
+        let text = self.engine_text(block.id);
+        if let Some((version, seen, found)) = self.spelled.borrow().get(&block.id)
+            && *version == checker.version
+            && *seen == text
+        {
+            return found.clone();
+        }
+        let found = checker.misspelled(&text, &text::unchecked(block));
+        self.spelled
+            .borrow_mut()
+            .insert(block.id, (checker.version, text, found.clone()));
+        found
+    }
+
+    /// Puts a correction in place of the word the spelling menu is for.
+    fn correct_spelling(&mut self, with: String, cx: &mut Context<Self>) {
+        if self.spelling.take().is_some() {
+            self.apply(EditorCommand::InsertText(with), cx);
+        }
+    }
+
+    /// Learns the word the spelling menu is for.
+    fn learn_spelling(&mut self, cx: &mut Context<Self>) {
+        if let Some(spelling) = self.spelling.take() {
+            crate::spell::add_word(&spelling.word, cx);
+            let end = Position::new(spelling.block, spelling.range.end);
+            self.collapse_to(end, cx);
         }
     }
 
@@ -2222,6 +2324,17 @@ impl EditorView {
                 .map(|(at, m)| (to_bytes(m.start..m.end), find.current == Some(at)))
                 .collect()
         });
+        let misspelled: Vec<Range<usize>> = frame.spell.as_ref().map_or_else(Vec::new, |checker| {
+            let caret =
+                (frame.focused && frame.head.block == block.id).then_some(frame.head.offset);
+            self.misspelled_in(block, checker)
+                .into_iter()
+                // The word being typed isn't judged until it's left.
+                .filter(|word| caret != Some(word.end))
+                .map(to_bytes)
+                .collect()
+        });
+        let squiggle = frame.prose.misspelled;
         let runs = runs(&display, &look, &frame.prose, selected_bytes.clone());
         let styled = StyledText::new(display.text.clone()).with_runs(runs);
         let layout = styled.layout().clone();
@@ -2267,6 +2380,20 @@ impl EditorView {
                             let color = if *current { found_current } else { found_color };
                             for rect in range_rects(&layout, range.clone(), bounds, line_height) {
                                 window.paint_quad(fill(rect, color).corner_radii(px(2.)));
+                            }
+                        }
+                        for range in &misspelled {
+                            for rect in range_rects(&layout, range.clone(), bounds, line_height) {
+                                let y = rect.center().y + px(font_size * 0.45);
+                                window.paint_underline(
+                                    point(rect.left(), y),
+                                    rect.size.width,
+                                    &UnderlineStyle {
+                                        color: Some(squiggle),
+                                        thickness: px(1.),
+                                        wavy: true,
+                                    },
+                                );
                             }
                         }
                         let rects = selected_bytes.map_or_else(Vec::new, |range| {
@@ -2355,6 +2482,8 @@ struct Frame {
     caret: Hsla,
     /// A popover is open, so the caret's block measures where it hangs.
     popover: bool,
+    /// Spellcheck, when it's on and its dictionary has loaded.
+    spell: Option<crate::spell::Checker>,
     /// Focus mode: the top-level block holding the caret, the one not dimmed.
     lit: Option<BlockId>,
 }
@@ -2470,6 +2599,7 @@ impl Render for EditorView {
             prose: Prose::new(&theme),
             caret: theme.colors().primary.into(),
             popover: popover.is_some(),
+            spell: crate::spell::checker(cx),
             lit: self
                 .focus_mode
                 .then(|| self.top_level_of(selection.head.block))
@@ -2614,6 +2744,7 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(Self::edit_link_action))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_click))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .cursor(CursorStyle::IBeam)

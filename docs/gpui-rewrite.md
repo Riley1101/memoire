@@ -97,7 +97,16 @@ from `html-paste.js` into `editor/html_paste.rs`. GPUI's clipboard only reads
 plain text, so the HTML is read with `arboard`, off the main thread: when the
 app owns the clipboard, its own event loop has to answer the request.
 
-Not yet: tables and images as editable views, spellcheck.
+Spellcheck (`spell.rs`) reads a Hunspell dictionary with `spellbook`: the
+system's for the locale (`/usr/share/hunspell`) when there is one, else the
+bundled en_US from SCOWL (`assets/dictionaries`, licence alongside), which
+leaves words in other scripts alone. It loads off the main thread at start.
+Misspellings get a wavy underline, except the word the caret ends; a
+right-click offers up to five corrections and "Add to dictionary", kept in
+`writing.personalDictionary`. On and off in Settings and the palette, as the
+Svelte app's `writing.spellcheck`.
+
+Not yet: tables and images as editable views.
 
 ## Foundations (Phase 2)
 

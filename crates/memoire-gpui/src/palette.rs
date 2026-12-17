@@ -46,6 +46,7 @@ pub enum Choice {
     ToggleHistory,
     ToggleScene,
     ToggleFocusMode,
+    ToggleSpellcheck,
     /// Find in the open writing; `true` with replace.
     Find(bool),
     /// Move the open writing to the trash.
@@ -408,6 +409,17 @@ impl Palette {
                     "focus zen distraction free typewriter dim",
                     Some(shortcut(".")),
                     Choice::ToggleFocusMode,
+                ),
+                (
+                    IconName::SpellCheck,
+                    if store.writing_flag("spellcheck", true) {
+                        "Turn spellcheck off"
+                    } else {
+                        "Turn spellcheck on"
+                    },
+                    "spellcheck spelling dictionary typos",
+                    None,
+                    Choice::ToggleSpellcheck,
                 ),
                 (
                     IconName::PanelRight,

@@ -19,6 +19,7 @@ mod scene;
 mod scene_panel;
 mod settings;
 mod shell;
+mod spell;
 mod stats;
 mod store;
 mod sync;
@@ -96,6 +97,7 @@ fn main() {
         .run(move |cx: &mut App| {
             load_fonts(cx);
             cx.set_global(store::Store::load());
+            spell::init(cx);
             theme::refresh(cx);
             cx.set_global(versions);
             editor::bind_keys(cx);

@@ -73,6 +73,8 @@ pub struct Prose {
     /// Find's matches, and the one being looked at.
     pub found: Hsla,
     pub found_current: Hsla,
+    /// Spellcheck's squiggle.
+    pub misspelled: Hsla,
     pub selection_text: Hsla,
     pub ornament: Hsla,
     pub checkbox: Hsla,
@@ -191,6 +193,7 @@ impl Prose {
             selection: hsla(if paper { c.paper_selection } else { c.primary }),
             found: hsla(c.warning).opacity(0.28),
             found_current: hsla(c.warning).opacity(0.6),
+            misspelled: hsla(c.destructive).opacity(0.8),
             selection_text: hsla(if paper {
                 c.paper_ink
             } else {

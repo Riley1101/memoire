@@ -582,6 +582,21 @@ impl Shell {
                 let on = !self.focus_mode;
                 self.set_focus_mode(on, window, cx);
             }
+            Choice::ToggleSpellcheck => {
+                let on = !cx.global::<Store>().writing_flag("spellcheck", true);
+                cx.update_global::<Store, _>(|store, _| {
+                    store.set_in("writing", "spellcheck", on.into())
+                });
+                toast::show(
+                    Toast::success(if on {
+                        "Spellcheck on"
+                    } else {
+                        "Spellcheck off"
+                    }),
+                    cx,
+                );
+                cx.refresh_windows();
+            }
             Choice::Find(replace) => {
                 if let Some(screen) = &self.writing {
                     screen.update(cx, |screen, cx| screen.open_find(replace, window, cx));

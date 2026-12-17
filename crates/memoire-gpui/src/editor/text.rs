@@ -141,6 +141,24 @@ pub fn engine_text(block: &Block) -> Option<String> {
     Some(pieces(block)?.into_iter().map(|(text, _)| text).collect())
 }
 
+/// What spellcheck passes over in a text block, as char ranges: code,
+/// links, and the whole of a code block.
+pub fn unchecked(block: &Block) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for (text, span) in pieces(block).unwrap_or_default() {
+        let len = text.chars().count();
+        if span.link
+            || span.marks.contains(MarkSet::CODE)
+            || matches!(block.kind, BlockKind::CodeBlock { .. })
+        {
+            out.push(at..at + len);
+        }
+        at += len;
+    }
+    out
+}
+
 fn pieces(block: &Block) -> Option<Vec<(String, Span)>> {
     let mut pieces = Vec::new();
     match &block.kind {
