@@ -6406,6 +6406,7 @@ name = "memoire-core"
 version = "0.1.0"
 dependencies = [
  "aho-corasick",
+ "base64 0.22.1",
  "chrono",
  "dashmap",
  "dirs 6.0.0",
@@ -6415,6 +6416,7 @@ dependencies = [
  "futures-util",
  "git2",
  "hex",
+ "image",
  "keyring",
  "notify-debouncer-mini",
  "pulldown-cmark",

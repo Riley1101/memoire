@@ -2,6 +2,7 @@
 //! with the Typst engine, so the PDF has real page layout (justified text,
 //! hyphenation, page numbers, chapter breaks) without a browser or print dialog.
 
+use crate::export::{Picture, PictureFile};
 use pulldown_cmark::{Event, HeadingLevel, Tag, TagEnd};
 use std::sync::OnceLock;
 use typst::diag::{FileError, FileResult, SourceDiagnostic};
@@ -110,13 +111,19 @@ fn heading_level(level: HeadingLevel) -> usize {
 
 /// Converts cleaned Markdown events into Typst markup. Nested constructs build
 /// into their own buffer and are wrapped when they close.
-pub fn events_to_typst(events: Vec<Event<'_>>) -> String {
+/// Pictures the markup shows, by path: each is `/pictures/{index}.{ext}` to
+/// Typst, read from here.
+pub(crate) type Pictures = Vec<(std::path::PathBuf, PictureFile)>;
+
+pub(crate) fn events_to_typst(events: Vec<Event<'_>>, pictures: &mut Pictures) -> String {
     // Each open container gets a buffer; the bottom one is the document.
     let mut buffers: Vec<String> = vec![String::new()];
     // Cells of tables being built, and their column counts.
     let mut tables: Vec<(usize, Vec<String>)> = Vec::new();
     let mut code_block: Option<String> = None;
     let mut discarding = 0usize;
+    // The picture whose alt text is being written into the top buffer.
+    let mut picture: Option<Picture> = None;
 
     macro_rules! out {
         () => {
@@ -148,6 +155,23 @@ pub fn events_to_typst(events: Vec<Event<'_>>) -> String {
             continue;
         }
 
+        if let Event::Start(tag) = &event {
+            if let Some(found) = Picture::from_tag(tag) {
+                picture = Some(found);
+                buffers.push(String::new());
+                continue;
+            }
+        }
+        if matches!(event, Event::End(TagEnd::Image)) {
+            if let Some(shown) = picture.take() {
+                let alt = buffers.pop().unwrap_or_default();
+                let alt = alt.trim();
+                let markup =
+                    picture_markup(&shown, alt, pictures).unwrap_or_else(|| alt.to_string());
+                out!().push_str(&markup);
+            }
+            continue;
+        }
         match event {
             Event::Start(tag) => match tag {
                 Tag::Paragraph => {}
@@ -232,6 +256,37 @@ pub fn events_to_typst(events: Vec<Event<'_>>) -> String {
     }
 
     buffers.into_iter().next().unwrap_or_default()
+}
+
+/// A picture in Typst: a figure (its description the caption) or, amid
+/// text, a line high. `None` when its file can't be read as a picture.
+fn picture_markup(picture: &Picture, alt: &str, pictures: &mut Pictures) -> Option<String> {
+    let index = match pictures.iter().position(|(path, _)| *path == picture.path) {
+        Some(index) => index,
+        None => {
+            pictures.push((picture.path.clone(), picture.read()?));
+            pictures.len() - 1
+        }
+    };
+    let path = string_literal(&format!(
+        "/pictures/{index}.{}",
+        pictures[index].1.extension()
+    ));
+    if !picture.figure {
+        return Some(format!("#box(image({path}, height: 1em))"));
+    }
+    let width = picture
+        .width
+        .map(|w| format!(", width: {w}%"))
+        .unwrap_or_default();
+    let caption = if alt.is_empty() {
+        String::new()
+    } else {
+        format!(", caption: [{alt}]")
+    };
+    Some(format!(
+        "#figure(image({path}{width}), numbering: none{caption})"
+    ))
 }
 
 /// Page setup, fonts and heading styles, followed by the title page.
@@ -344,9 +399,11 @@ fn library() -> &'static LazyHash<Library> {
     LIBRARY.get_or_init(|| LazyHash::new(Library::default()))
 }
 
-/// A world with a single in-memory source file and no file access.
+/// A world with a single in-memory source file, and the pictures it shows
+/// as its only files.
 struct ManuscriptWorld {
     source: Source,
+    pictures: Vec<Bytes>,
 }
 
 impl World for ManuscriptWorld {
@@ -370,8 +427,13 @@ impl World for ManuscriptWorld {
         }
     }
 
-    fn file(&self, _id: FileId) -> FileResult<Bytes> {
-        Err(FileError::AccessDenied)
+    fn file(&self, id: FileId) -> FileResult<Bytes> {
+        matches!(id.root(), typst::syntax::VirtualRoot::Project)
+            .then(|| id.vpath().get_with_slash().strip_prefix("/pictures/"))
+            .flatten()
+            .and_then(|name| name.split_once('.')?.0.parse::<usize>().ok())
+            .and_then(|index| self.pictures.get(index).cloned())
+            .ok_or(FileError::AccessDenied)
     }
 
     fn font(&self, index: usize) -> Option<Font> {
@@ -392,10 +454,18 @@ fn describe(diagnostics: &[SourceDiagnostic]) -> String {
 }
 
 /// Typesets Typst markup (body only; the preamble is added here) into PDF bytes.
-pub fn typeset(layout: &PdfLayout, body: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn typeset(
+    layout: &PdfLayout,
+    body: &str,
+    pictures: Pictures,
+) -> Result<Vec<u8>, String> {
     let markup = format!("{}{}", preamble(layout), body);
     let world = ManuscriptWorld {
         source: Source::detached(markup),
+        pictures: pictures
+            .into_iter()
+            .map(|(_, file)| Bytes::new(file.bytes))
+            .collect(),
     };
     let document: PagedDocument = typst::compile(&world)
         .output
@@ -412,7 +482,10 @@ mod tests {
     fn convert(markdown: &str) -> String {
         let options =
             Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_FOOTNOTES;
-        events_to_typst(Parser::new_ext(markdown, options).collect())
+        events_to_typst(
+            Parser::new_ext(markdown, options).collect(),
+            &mut Vec::new(),
+        )
     }
 
     fn layout() -> PdfLayout<'static> {
@@ -462,7 +535,7 @@ mod tests {
         let body = convert(
             "# Chapter (One) [draft]\n\nHe said \"hi\" — *then* left.x(1) #set page() $$ `a\"b` \\\\ end.\n\n1. first\n2. second\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nFootnote[^1].\n\n[^1]: Gone.\n\n---\n\n日本語のテキスト。",
         );
-        let pdf = typeset(&layout(), &body).expect("compiles");
+        let pdf = typeset(&layout(), &body, Vec::new()).expect("compiles");
         assert!(pdf.starts_with(b"%PDF"));
     }
 
@@ -479,7 +552,7 @@ mod tests {
             running_head: None,
             front: "",
         };
-        let pdf = typeset(&layout, &convert("Plain text.")).expect("compiles");
+        let pdf = typeset(&layout, &convert("Plain text."), Vec::new()).expect("compiles");
         assert!(pdf.starts_with(b"%PDF"));
     }
 }

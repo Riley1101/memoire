@@ -29,6 +29,10 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "sync-s
 reqwest = { version = "0.12", features = ["json", "stream"] }
 pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
 editor-core = { path = "../editor-core" }
+# Pictures in exports: their format and size, and PNG for Word. The codecs
+# come from docx-rs and Typst, which already need them.
+image = { version = "0.25", default-features = false }
+base64 = "0.22"
 docx-rs = "0.4"
 epub-builder = { version = "0.8", default-features = false, features = ["zip-library"] }
 regex = "1"

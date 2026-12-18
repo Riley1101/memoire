@@ -108,11 +108,24 @@ pub fn resolve(writing_dir: &Path, source: &str) -> Option<PathBuf> {
         return Some(PathBuf::from(percent_decode(path)));
     }
     let path = PathBuf::from(percent_decode(source));
-    Some(if path.is_absolute() {
+    let path = if path.is_absolute() {
         path
     } else {
         writing_dir.join(path)
-    })
+    };
+    // `Chapter/../Images/x.png` as `Images/x.png`, worked out on the path
+    // alone (the folders needn't exist).
+    let mut clean = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir if clean.file_name().is_some() => {
+                clean.pop();
+            }
+            part => clean.push(part),
+        }
+    }
+    Some(clean)
 }
 
 /// Rewrites a moved writing's image links so they still find their files.
@@ -137,19 +150,11 @@ pub fn relink(
             _ => path,
         }
     };
-    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
-    for (event, range) in Parser::new(markdown).into_offset_iter() {
-        let Event::Start(Tag::Image { dest_url, .. }) = event else {
-            continue;
-        };
-        let dest = dest_url.to_string();
-        if dest.is_empty() || dest.starts_with('#') || has_scheme(&dest) || dest.starts_with('/') {
-            continue;
+    rewrite_images(markdown, |dest| {
+        if dest.is_empty() || dest.starts_with('#') || has_scheme(dest) || dest.starts_with('/') {
+            return None;
         }
-        let Some(target) = normalize(dir_of(old_name), &percent_decode(&dest)) else {
-            continue;
-        };
-        let mut target = follow(target);
+        let mut target = follow(normalize(dir_of(old_name), &percent_decode(dest))?);
         let elsewhere = target
             .rsplit_once('/')
             .filter(|(dir, _)| is_images_folder(dir) && binder_of(&target) != binder_of(new_name))
@@ -164,10 +169,40 @@ pub fn relink(
                 target = home;
             }
         }
-        let fresh = link(dir_of(new_name), &target);
-        if fresh == dest {
+        Some(link(dir_of(new_name), &target))
+    })
+}
+
+/// A writing's image links made absolute, for a writing in `writing_dir`:
+/// what an export works from once writings from different folders are
+/// joined into one. Links to files that aren't there are left alone.
+pub fn absolutize(writing_dir: &Path, markdown: &str) -> String {
+    let fresh = rewrite_images(markdown, |dest| {
+        let file = resolve(writing_dir, dest).filter(|file| file.is_file())?;
+        // Forward slashes: a backslash would escape the next character.
+        let file = file.to_string_lossy().replace('\\', "/");
+        Some(if file.contains([' ', '(', ')']) {
+            format!("<{file}>")
+        } else {
+            file
+        })
+    });
+    fresh.unwrap_or_else(|| markdown.to_string())
+}
+
+/// Replaces each image's destination with what `fresh` gives for it (as it
+/// would be written in Markdown, `<…>` around one with spaces), keeping the
+/// rest of the text as it is. `None` when nothing changed.
+fn rewrite_images(markdown: &str, mut fresh: impl FnMut(&str) -> Option<String>) -> Option<String> {
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for (event, range) in Parser::new(markdown).into_offset_iter() {
+        let Event::Start(Tag::Image { dest_url, .. }) = event else {
             continue;
-        }
+        };
+        let dest = dest_url.to_string();
+        let Some(fresh) = fresh(&dest).filter(|fresh| *fresh != dest) else {
+            continue;
+        };
         // The destination as written, inside the image's `(…)`.
         let source = &markdown[range.clone()];
         let Some(open) = source.rfind("](") else {
@@ -352,7 +387,7 @@ mod tests {
         let dir = Path::new("/c/Novel/Part 1");
         assert_eq!(
             resolve(dir, "../Images/a%20b.png"),
-            Some(PathBuf::from("/c/Novel/Part 1/../Images/a b.png"))
+            Some(PathBuf::from("/c/Novel/Images/a b.png"))
         );
         assert_eq!(
             resolve(dir, "/abs/x.png"),

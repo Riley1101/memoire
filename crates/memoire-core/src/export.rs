@@ -302,7 +302,10 @@ fn load_parts(content_dir: &Path, items: &[ExportItem]) -> Result<Vec<Part>, Str
                 let markdown = std::fs::read_to_string(&path)
                     .map_err(|e| format!("Could not read \"{name}\": {e}"))?;
                 let status = front_matter_value(&markdown, "status");
-                let markdown = strip_front_matter(&markdown).to_string();
+                let markdown = crate::images::absolutize(
+                    path.parent().unwrap_or(content_dir),
+                    strip_front_matter(&markdown),
+                );
                 let label = Path::new(name)
                     .file_stem()
                     .map(|s| s.to_string_lossy().into_owned())
@@ -333,7 +336,10 @@ fn load_matter(
                 let path = safe_join(content_dir, name)?;
                 let markdown = std::fs::read_to_string(&path)
                     .map_err(|e| format!("Could not read \"{name}\": {e}"))?;
-                strip_front_matter(&markdown).to_string()
+                crate::images::absolutize(
+                    path.parent().unwrap_or(content_dir),
+                    strip_front_matter(&markdown),
+                )
             }
             None => item.text.clone(),
         };
@@ -749,11 +755,15 @@ fn markdown_options() -> Options {
 
 /// Events with app-only syntax removed: writing links keep their text, raw
 /// HTML is shown as text (EPUB needs valid XHTML), except our own separator.
+///
+/// An image whose file is there (`load_parts` made its link absolute) stays,
+/// marked up as `Picture::from_tag` reads it, its alt text inside without
+/// the width; any other keeps only its alt text.
 fn clean_events(markdown: &str) -> Vec<Event<'_>> {
     let mut skip_link_end = Vec::new();
     let mut events = Vec::new();
-    // Where the open image's alt text starts in `events`.
-    let mut image_start = None;
+    // Where the open image's alt text starts in `events`, and its file.
+    let mut image: Option<(usize, Option<CowStr>)> = None;
     for event in Parser::new_ext(markdown, markdown_options()) {
         match event {
             Event::Start(Tag::Link { ref dest_url, .. }) => {
@@ -770,10 +780,27 @@ fn clean_events(markdown: &str) -> Vec<Event<'_>> {
             }
             // Images point at files we don't bundle; keep the alt text only,
             // without the width written after it.
-            Event::Start(Tag::Image { .. }) => image_start = Some(events.len()),
+            Event::Start(Tag::Image { ref dest_url, .. }) => {
+                let path = Path::new(dest_url.as_ref());
+                let file = (path.is_absolute() && path.is_file()).then(|| dest_url.clone());
+                image = Some((events.len(), file));
+            }
             Event::End(TagEnd::Image) => {
-                let start = image_start.take().unwrap_or(events.len());
-                strip_image_width(&mut events, start);
+                let (start, file) = image.take().unwrap_or((events.len(), None));
+                let width = strip_image_width(&mut events, start);
+                if let Some(file) = file {
+                    let id = width.map(|w| w.to_string()).unwrap_or_default();
+                    events.insert(
+                        start,
+                        Event::Start(Tag::Image {
+                            link_type: pulldown_cmark::LinkType::Inline,
+                            dest_url: file,
+                            title: CowStr::from(""),
+                            id: CowStr::from(id),
+                        }),
+                    );
+                    events.push(Event::End(TagEnd::Image));
+                }
             }
             Event::Html(ref raw) | Event::InlineHtml(ref raw) => {
                 if raw.trim_start().starts_with("<p class=\"separator\">") {
@@ -785,12 +812,144 @@ fn clean_events(markdown: &str) -> Vec<Event<'_>> {
             other => events.push(other),
         }
     }
+    mark_figures(&mut events);
     events
+}
+
+/// Titles "figure" each picture alone in its paragraph, which is drawn as a
+/// block with its description under it, as the editor does.
+fn mark_figures(events: &mut [Event<'_>]) {
+    for i in 1..events.len() {
+        if !matches!(events[i], Event::Start(Tag::Image { .. }))
+            || !matches!(events[i - 1], Event::Start(Tag::Paragraph))
+        {
+            continue;
+        }
+        let Some(end) = events[i..]
+            .iter()
+            .position(|e| matches!(e, Event::End(TagEnd::Image)))
+            .map(|n| i + n)
+        else {
+            continue;
+        };
+        if matches!(events.get(end + 1), Some(Event::End(TagEnd::Paragraph))) {
+            if let Event::Start(Tag::Image { title, .. }) = &mut events[i] {
+                *title = CowStr::from("figure");
+            }
+        }
+    }
+}
+
+/// A picture an export includes, as `clean_events` marks it up.
+pub(crate) struct Picture {
+    pub path: PathBuf,
+    /// Alone in its paragraph: a block, with its description as a caption.
+    pub figure: bool,
+    /// Percent of the text column; `None` for its own size.
+    pub width: Option<u8>,
+}
+
+impl Picture {
+    pub(crate) fn from_tag(tag: &Tag<'_>) -> Option<Picture> {
+        let Tag::Image {
+            dest_url,
+            title,
+            id,
+            ..
+        } = tag
+        else {
+            return None;
+        };
+        let path = Path::new(dest_url.as_ref());
+        path.is_absolute().then(|| Picture {
+            path: path.to_path_buf(),
+            figure: title.as_ref() == "figure",
+            width: id.parse().ok(),
+        })
+    }
+
+    /// Its file, read: `None` when it can't be read or isn't a picture an
+    /// export can carry.
+    pub(crate) fn read(&self) -> Option<PictureFile> {
+        let bytes = std::fs::read(&self.path).ok()?;
+        let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+            .with_guessed_format()
+            .ok()?;
+        let format = reader.format().filter(|f| {
+            matches!(
+                f,
+                image::ImageFormat::Png
+                    | image::ImageFormat::Jpeg
+                    | image::ImageFormat::Gif
+                    | image::ImageFormat::WebP
+            )
+        })?;
+        let (width, height) = reader.into_dimensions().ok()?;
+        (width > 0 && height > 0).then_some(PictureFile {
+            bytes,
+            format,
+            width,
+            height,
+        })
+    }
+}
+
+pub(crate) struct PictureFile {
+    pub bytes: Vec<u8>,
+    pub format: image::ImageFormat,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl PictureFile {
+    pub(crate) fn extension(&self) -> &'static str {
+        self.format.extensions_str()[0]
+    }
+
+    fn mime(&self) -> &'static str {
+        self.format.to_mime_type()
+    }
+}
+
+/// Puts each picture in `events` through `draw`, which gets the picture, its
+/// file and its alt text and gives what stands in its place; one that can't
+/// be read keeps only its alt text.
+fn draw_pictures<'a>(
+    events: Vec<Event<'a>>,
+    mut draw: impl FnMut(&Picture, &PictureFile, &str) -> Event<'a>,
+) -> Vec<Event<'a>> {
+    let mut out = Vec::with_capacity(events.len());
+    let mut open: Option<(Picture, String)> = None;
+    for event in events {
+        if let Some((_, alt)) = &mut open {
+            match event {
+                Event::End(TagEnd::Image) => {
+                    let (picture, alt) = open.take().expect("open");
+                    out.push(match picture.read() {
+                        Some(file) => draw(&picture, &file, &alt),
+                        None => Event::Text(CowStr::from(alt)),
+                    });
+                }
+                Event::Text(text) | Event::Code(text) => alt.push_str(&text),
+                Event::SoftBreak | Event::HardBreak => alt.push(' '),
+                _ => {}
+            }
+            continue;
+        }
+        match &event {
+            Event::Start(tag) => match Picture::from_tag(tag) {
+                Some(picture) => open = Some((picture, String::new())),
+                None => out.push(event),
+            },
+            _ => out.push(event),
+        }
+    }
+    out
 }
 
 /// Takes `|50%` off the end of an image's alt text, the events from `start`:
 /// the trailing run of text is joined, so a split one is still seen.
-fn strip_image_width(events: &mut Vec<Event<'_>>, start: usize) {
+fn strip_image_width(events: &mut Vec<Event<'_>>, start: usize) -> Option<u8> {
     let run = events[start..]
         .iter()
         .rposition(|event| !matches!(event, Event::Text(_)))
@@ -802,19 +961,52 @@ fn strip_image_width(events: &mut Vec<Event<'_>>, start: usize) {
             _ => None,
         })
         .collect();
-    if let (alt, Some(_)) = editor_core::split_width(&text) {
+    let (alt, width) = editor_core::split_width(&text);
+    if width.is_some() {
         let alt = alt.to_string();
         events.truncate(run);
         if !alt.is_empty() {
             events.push(Event::Text(CowStr::from(alt)));
         }
     }
+    width
 }
 
-fn markdown_to_html(markdown: &str) -> String {
+/// Where an HTML page finds a picture: the `src` for it.
+type PictureSource<'s> = &'s mut dyn FnMut(&Picture, &PictureFile) -> String;
+
+fn markdown_to_html(markdown: &str, source: PictureSource) -> String {
+    let events = draw_pictures(clean_events(markdown), |picture, file, alt| {
+        let alt = html_escape(alt);
+        let style = picture
+            .width
+            .map(|w| format!(" style=\"width: {w}%\""))
+            .unwrap_or_default();
+        let img = format!(
+            "<img src=\"{}\" alt=\"{alt}\"{style}/>",
+            source(picture, file)
+        );
+        Event::InlineHtml(CowStr::from(if !picture.figure {
+            img
+        } else if alt.is_empty() {
+            format!("<span class=\"figure\">{img}</span>")
+        } else {
+            format!("<span class=\"figure\">{img}<span class=\"caption\">{alt}</span></span>")
+        }))
+    });
     let mut out = String::new();
-    html::push_html(&mut out, clean_events(markdown).into_iter());
+    html::push_html(&mut out, events.into_iter());
     out
+}
+
+/// A picture in the page itself, so the one file carries it.
+fn embedded(_: &Picture, file: &PictureFile) -> String {
+    use base64::Engine;
+    format!(
+        "data:{};base64,{}",
+        file.mime(),
+        base64::engine::general_purpose::STANDARD.encode(&file.bytes)
+    )
 }
 
 const BOOK_CSS: &str = r#"
@@ -828,6 +1020,10 @@ blockquote { margin: 1em 2em; font-style: italic; }
 pre, code { font-family: Menlo, Consolas, monospace; font-size: 0.85em; }
 table { border-collapse: collapse; }
 td, th { border: 1px solid #999; padding: 0.25em 0.5em; }
+img { max-width: 100%; height: auto; }
+.figure { display: block; margin: 1.5em 0; text-align: center; text-indent: 0; }
+.figure img { display: block; margin: 0 auto; }
+.caption { display: block; margin-top: 0.5em; font-size: 0.9em; font-style: italic; }
 section.matter { margin: 3em 0; }
 .matter-small { font-size: 0.85em; }
 .matter-centered { text-align: center; font-style: italic; margin-top: 25vh; }
@@ -850,7 +1046,7 @@ fn render_html(request: &ExportRequest, book: &Book) -> String {
         author: String::new(),
         ..request.clone()
     };
-    let mut body = markdown_to_html(&compile_markdown(&body_request, &book.parts));
+    let mut body = markdown_to_html(&compile_markdown(&body_request, &book.parts), &mut embedded);
 
     if request.chapter_page_breaks {
         body = body.replace("<h1>", "<h1 class=\"page-break\">");
@@ -869,10 +1065,10 @@ fn render_html(request: &ExportRequest, book: &Book) -> String {
         front.push_str("<div class=\"page-break\"></div>\n");
     }
     for m in &book.front {
-        front.push_str(&matter_html(m));
+        front.push_str(&matter_html(m, &mut embedded));
     }
     for m in &book.back {
-        body.push_str(&matter_html(m));
+        body.push_str(&matter_html(m, &mut embedded));
     }
 
     format!(
@@ -881,7 +1077,7 @@ fn render_html(request: &ExportRequest, book: &Book) -> String {
 }
 
 /// A matter page as its own section, starting a new page in print.
-fn matter_html(m: &Matter) -> String {
+fn matter_html(m: &Matter, source: PictureSource) -> String {
     let (class, heading) = match m.kind.style() {
         MatterStyle::Small => (" matter-small", String::new()),
         MatterStyle::Centered => (" matter-centered", String::new()),
@@ -893,7 +1089,7 @@ fn matter_html(m: &Matter) -> String {
     format!(
         "<section class=\"matter matter-{}{class} page-break\">\n{heading}{}</section>\n",
         m.kind.id(),
-        markdown_to_html(&m.body())
+        markdown_to_html(&m.body(), source)
     )
 }
 
@@ -996,7 +1192,23 @@ fn render_epub(request: &ExportRequest, book: &Book) -> Result<Vec<u8>, String> 
                 .reftype(epub_builder::ReferenceType::TitlePage),
         )
         .map_err(err)?;
-    let add_matter = |builder: &mut EpubBuilder<ZipLibrary>, place: &str, pages: &[Matter]| {
+    // Each picture once, under `images/`, however many times it's shown.
+    let mut pictures: Vec<(PathBuf, String, &'static str, Vec<u8>)> = Vec::new();
+    let mut source = |picture: &Picture, file: &PictureFile| -> String {
+        let at = match pictures.iter().position(|(path, ..)| *path == picture.path) {
+            Some(at) => at,
+            None => {
+                let name = format!("images/picture-{}.{}", pictures.len() + 1, file.extension());
+                pictures.push((picture.path.clone(), name, file.mime(), file.bytes.clone()));
+                pictures.len() - 1
+            }
+        };
+        pictures[at].1.clone()
+    };
+    let add_matter = |builder: &mut EpubBuilder<ZipLibrary>,
+                      source: PictureSource,
+                      place: &str,
+                      pages: &[Matter]| {
         for (i, m) in pages.iter().enumerate() {
             // Only headed pages get a title, and so an entry in the contents.
             let title = match m.kind.style() {
@@ -1005,7 +1217,7 @@ fn render_epub(request: &ExportRequest, book: &Book) -> Result<Vec<u8>, String> 
             };
             let page = xhtml_page(
                 if title.is_empty() { m.kind.id() } else { title },
-                &matter_html(m),
+                &matter_html(m, source),
             );
             builder
                 .add_content(
@@ -1020,14 +1232,14 @@ fn render_epub(request: &ExportRequest, book: &Book) -> Result<Vec<u8>, String> 
         }
         Ok::<_, String>(())
     };
-    add_matter(&mut builder, "front", &book.front)?;
+    add_matter(&mut builder, &mut source, "front", &book.front)?;
     // Goes where it's called: after the title page and front matter.
     if request.table_of_contents {
         builder.inline_toc();
     }
 
     for (i, chapter) in epub_chapters(request, &book.parts).iter().enumerate() {
-        let body = markdown_to_html(&chapter.markdown);
+        let body = markdown_to_html(&chapter.markdown, &mut source);
         let page = xhtml_page(&chapter.title, &body);
         builder
             .add_content(
@@ -1037,7 +1249,12 @@ fn render_epub(request: &ExportRequest, book: &Book) -> Result<Vec<u8>, String> 
             )
             .map_err(err)?;
     }
-    add_matter(&mut builder, "back", &book.back)?;
+    add_matter(&mut builder, &mut source, "back", &book.back)?;
+    for (_, name, mime, bytes) in pictures {
+        builder
+            .add_resource(name, std::io::Cursor::new(bytes), mime)
+            .map_err(err)?;
+    }
 
     let mut out = Vec::new();
     builder.generate(&mut out).map_err(err)?;
@@ -1073,7 +1290,15 @@ struct DocxWriter {
     seen_top_heading: bool,
     /// Set while writing a page of front or back matter.
     matter: Option<MatterStyle>,
+    /// The picture being read, and its alt text so far.
+    picture: Option<(Picture, String)>,
 }
+
+/// The text column: an A4 page (docx-rs's) less its one-inch margins.
+const COLUMN_TWIPS: u32 = 11906 - 2 * TWIPS_PER_INCH as u32;
+/// DOCX sizes pictures in EMUs: 635 to a twip, 9525 to a pixel at 96 dpi.
+const EMU_PER_TWIP: u32 = 635;
+const EMU_PER_PIXEL: u32 = 9525;
 
 /// Twentieths of a point, the unit DOCX uses for spacing and indents.
 const TWIPS_PER_INCH: i32 = 1440;
@@ -1130,6 +1355,7 @@ impl DocxWriter {
             code_block: String::new(),
             seen_top_heading: false,
             matter: None,
+            picture: None,
         }
     }
 
@@ -1262,7 +1488,88 @@ impl DocxWriter {
         self.flush_paragraph();
     }
 
+    /// A picture, as Word wants it: PNG, sized in EMUs. A figure is its own
+    /// centred paragraph with its description under it; one amid text sits
+    /// in the line, a line high.
+    fn write_picture(&mut self, picture: &Picture, alt: &str) {
+        let png = picture.read().and_then(|file| {
+            let bytes = if file.format == image::ImageFormat::Png {
+                file.bytes
+            } else {
+                let decoded = image::load_from_memory(&file.bytes).ok()?;
+                let mut png = std::io::Cursor::new(Vec::new());
+                decoded.write_to(&mut png, image::ImageFormat::Png).ok()?;
+                png.into_inner()
+            };
+            Some((bytes, file.width, file.height))
+        });
+        let Some((bytes, width, height)) = png else {
+            let run = self.text_run(alt);
+            self.runs.push(run);
+            return;
+        };
+        let column = COLUMN_TWIPS * EMU_PER_TWIP;
+        let (w, h) = if picture.figure {
+            let w = match picture.width {
+                Some(percent) => column / 100 * u32::from(percent),
+                None => width.saturating_mul(EMU_PER_PIXEL).min(column),
+            };
+            (
+                w,
+                (u64::from(w) * u64::from(height) / u64::from(width)) as u32,
+            )
+        } else {
+            // 12pt high.
+            let h = 12 * 20 * EMU_PER_TWIP;
+            (
+                (u64::from(h) * u64::from(width) / u64::from(height)) as u32,
+                h,
+            )
+        };
+        let pic = docx_rs::Pic::new_with_dimensions(bytes, width, height).size(w, h);
+        if !picture.figure {
+            self.runs.push(Run::new().add_image(pic));
+            return;
+        }
+        self.flush_paragraph();
+        let p = Paragraph::new()
+            .align(AlignmentType::Center)
+            .keep_next(!alt.is_empty())
+            .line_spacing(LineSpacing::new().before(240).after(if alt.is_empty() {
+                240
+            } else {
+                80
+            }))
+            .add_run(Run::new().add_image(pic));
+        self.docx = std::mem::take(&mut self.docx).add_paragraph(p);
+        if !alt.is_empty() {
+            let p = Paragraph::new()
+                .align(AlignmentType::Center)
+                .line_spacing(LineSpacing::new().after(240))
+                .add_run(Run::new().add_text(alt).italic().size(20));
+            self.docx = std::mem::take(&mut self.docx).add_paragraph(p);
+        }
+    }
+
     fn event(&mut self, event: Event<'_>) {
+        if let Some((_, alt)) = &mut self.picture {
+            match event {
+                Event::End(TagEnd::Image) => {
+                    let (picture, alt) = self.picture.take().expect("open");
+                    self.write_picture(&picture, &alt);
+                }
+                Event::Text(text) | Event::Code(text) => alt.push_str(&text),
+                Event::SoftBreak | Event::HardBreak => alt.push(' '),
+                _ => {}
+            }
+            return;
+        }
+        if let Event::Start(tag) = &event {
+            if let Some(picture) = Picture::from_tag(tag) {
+                self.picture = Some((picture, String::new()));
+                return;
+            }
+        }
         match event {
             Event::Start(tag) => match tag {
                 Tag::Paragraph => self.flush_paragraph(),
@@ -1506,11 +1813,16 @@ fn render_pdf(request: &ExportRequest, book: &Book) -> Result<Vec<u8>, String> {
         ..request.clone()
     };
     let markdown = compile_markdown(&body_request, parts);
-    let mut body = crate::pdf::events_to_typst(clean_events(&markdown));
+    let mut pictures = Vec::new();
+    let mut body = crate::pdf::events_to_typst(clean_events(&markdown), &mut pictures);
     for m in &book.back {
-        body.push_str(&matter_typst(m));
+        body.push_str(&matter_typst(m, &mut pictures));
     }
-    let front: String = book.front.iter().map(matter_typst).collect();
+    let front: String = book
+        .front
+        .iter()
+        .map(|m| matter_typst(m, &mut pictures))
+        .collect();
     let layout = crate::pdf::PdfLayout {
         title: request.title.trim(),
         author: request.author.trim(),
@@ -1525,13 +1837,13 @@ fn render_pdf(request: &ExportRequest, book: &Book) -> Result<Vec<u8>, String> {
         running_head: request.running_head_text(),
         front: &front,
     };
-    crate::pdf::typeset(&layout, &body)
+    crate::pdf::typeset(&layout, &body, pictures)
 }
 
 /// A matter page in Typst. Small and centered pages go without running head
 /// or page number, as in print.
-fn matter_typst(m: &Matter) -> String {
-    let body = crate::pdf::events_to_typst(clean_events(&m.body()));
+fn matter_typst(m: &Matter, pictures: &mut crate::pdf::Pictures) -> String {
+    let body = crate::pdf::events_to_typst(clean_events(&m.body()), pictures);
     match m.kind.style() {
         MatterStyle::Small => format!(
             "#page(header: none, footer: none)[#v(1fr)\n#set text(size: 0.85em)\n#set par(first-line-indent: 0em, justify: false)\n{body}]\n\n"
@@ -1659,6 +1971,7 @@ mod tests {
     fn exported_pictures_keep_their_description_without_its_width() {
         let html = markdown_to_html(
             "![The *quay* at dawn|50%](Images/q.png)\n\n![|33%](x.png)\n\n![a|b](y.png)\n",
+            &mut embedded,
         );
         assert!(html.contains("<em>quay</em> at dawn</p>"), "got {html}");
         assert!(!html.contains('%'), "got {html}");
@@ -1993,6 +2306,118 @@ mod tests {
             Some("It's done")
         );
         assert_eq!(front_matter_value("No block", "status"), None);
+    }
+
+    /// A writing in a chapter folder with a figure (its description, at
+    /// half the column), a picture amid text, a missing one and one on the
+    /// web, the picture in the binder's `Images`.
+    fn pictured(dir: &Path) -> Vec<ExportItem> {
+        let images = dir.join("Novel/Images");
+        std::fs::create_dir_all(&images).unwrap();
+        std::fs::create_dir_all(dir.join("Novel/Part One")).unwrap();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(8, 4)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        std::fs::write(images.join("quay.png"), png.into_inner()).unwrap();
+        std::fs::write(
+            dir.join("Novel/Part One/Harbour.md"),
+            "The boats came in.\n\n![The *quay* at dawn|50%](../Images/quay.png)\n\nA gull ![](../Images/quay.png) cried.\n\n![Lost](../Images/gone.png)\n\n![Far](https://example.com/x.png)\n",
+        )
+        .unwrap();
+        vec![ExportItem::Document {
+            name: "Novel/Part One/Harbour.md".into(),
+            title: None,
+        }]
+    }
+
+    #[test]
+    fn pictures_go_into_every_format() {
+        let dir = tempdir().unwrap();
+        let out = tempdir().unwrap();
+        let items = pictured(dir.path());
+
+        let html = render_html(
+            &request(ExportFormat::Html, items.clone()),
+            &load_book(&request(ExportFormat::Html, items.clone()), dir.path()).unwrap(),
+        );
+        assert_eq!(
+            html.matches("src=\"data:image/png;base64,").count(),
+            2,
+            "{html}"
+        );
+        assert!(html.contains("style=\"width: 50%\""));
+        assert!(
+            html.contains("<span class=\"caption\">The quay at dawn</span>"),
+            "{html}"
+        );
+        // A missing picture and one on the web keep their description.
+        assert!(
+            html.contains("<p>Lost</p>") && html.contains("<p>Far</p>"),
+            "{html}"
+        );
+
+        let epub = std::fs::read(
+            export(
+                &request(ExportFormat::Epub, items.clone()),
+                dir.path(),
+                out.path(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let chapter = unzip(&epub, "OEBPS/chapter_001.xhtml");
+        assert!(
+            chapter.contains("src=\"images/picture-1.png\""),
+            "{chapter}"
+        );
+        assert!(!chapter.contains("picture-2"), "one file for one picture");
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&epub)).unwrap();
+        assert!(archive.by_name("OEBPS/images/picture-1.png").is_ok());
+
+        let docx = std::fs::read(
+            export(
+                &request(ExportFormat::Docx, items.clone()),
+                dir.path(),
+                out.path(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let document = unzip(&docx, "word/document.xml");
+        assert_eq!(document.matches("<pic:pic").count(), 2, "{document}");
+        assert!(document.contains("The quay at dawn"));
+
+        let pdf = std::fs::read(
+            export(
+                &request(ExportFormat::Pdf, items.clone()),
+                dir.path(),
+                out.path(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(pdf
+            .windows(13)
+            .any(|w| w == b"/Subtype /Ima" || w == b"/Subtype/Imag"));
+
+        let markdown = std::fs::read_to_string(
+            export(
+                &request(ExportFormat::Markdown, items),
+                dir.path(),
+                out.path(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let file = dir.path().join("Novel/Images/quay.png");
+        assert!(
+            markdown.contains(&format!(
+                "|50%]({})",
+                file.to_string_lossy().replace('\\', "/")
+            )),
+            "{markdown}"
+        );
     }
 
     fn unzip(bytes: &[u8], name: &str) -> String {

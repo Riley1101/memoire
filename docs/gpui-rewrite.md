@@ -139,7 +139,14 @@ copying pictures into the binder it lands in. Nothing deletes a picture no
 writing uses any more.
 
 An image amid text is drawn as a picture glyph, as GPUI's shaped text can't
-hold one. Not yet: loading pictures from the web, and pictures in exports (they keep the alt text).
+hold one. Not yet: loading pictures from the web.
+
+Exports carry pictures (`memoire_core::export`): each writing's links are
+made absolute as it is loaded, then HTML embeds them, EPUB packs each file
+once under `images/`, Word converts them to PNG and PDF hands them to Typst.
+A figure is centred at its width with its description as the caption; a
+picture amid text is a line high. A missing or web picture keeps its alt
+text, as before.
 
 ## Foundations (Phase 2)
 
