@@ -319,7 +319,8 @@ impl Shell {
             .map(|w| (w.name.clone(), w.path.clone()))
             .collect();
         let name = name.clone();
-        let panel = cx.new(|cx| ScenePanel::new(editor, name, files, window, cx));
+        let content_dir = self.content_dir.clone();
+        let panel = cx.new(|cx| ScenePanel::new(editor, content_dir, name, files, window, cx));
         let subscription =
             cx.subscribe_in(&panel, window, |shell, _, OpenWriting(name), window, cx| {
                 if let Some(writing) = shell.library.find(name) {
@@ -1273,9 +1274,16 @@ impl Render for Shell {
             .as_ref()
             .filter(|_| !self.focus_mode)
             .map(|(panel, _)| panel.clone());
-        // Settings has its own sidebar of panes in the library's place.
-        let docked =
-            docked && self.history.is_none() && !self.focus_mode && self.settings.is_none();
+        // Settings and the codex have their own sidebars in the library's place.
+        let codex_showing = self.writing.is_none()
+            && self.settings.is_none()
+            && self.trash.is_none()
+            && self.codex.is_some();
+        let docked = docked
+            && self.history.is_none()
+            && !self.focus_mode
+            && self.settings.is_none()
+            && !codex_showing;
         let sync = crate::sync::sync(cx).map(|sync| sync.read(cx).target());
         let sidebar = docked.then(|| {
             library::sidebar(

@@ -38,7 +38,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 
 /// Runs `work` on the sync runtime; the result comes back as a string error
 /// either way, as the Tauri commands give it.
-async fn on_runtime<T: Send + 'static>(
+pub(crate) async fn on_runtime<T: Send + 'static>(
     work: impl Future<Output = Result<T, String>> + Send + 'static,
 ) -> Result<T, String> {
     runtime()
@@ -63,7 +63,7 @@ fn config_path() -> Option<PathBuf> {
         .map(|dir| dir.join("config.yaml"))
 }
 
-fn load_config() -> Option<AppConfig> {
+pub(crate) fn load_config() -> Option<AppConfig> {
     AppConfig::load(config_path()?.to_str()?).ok()
 }
 

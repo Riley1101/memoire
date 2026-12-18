@@ -274,6 +274,8 @@ pub struct EditorView {
     /// block's mentions of them.
     codex: Option<Rc<mentions::Codex>>,
     mentioned: RefCell<HashMap<BlockId, mentions::Mentioned>>,
+    /// The codex name the pointer rests on, and its card.
+    hover: Option<mentions::Hover>,
     /// The spelling menu a right-click on a misspelled word opened.
     spelling: Option<Spelling>,
     /// Its name in the library, which its version history is kept under.
@@ -439,6 +441,7 @@ impl EditorView {
             spelled: RefCell::default(),
             codex: None,
             mentioned: RefCell::default(),
+            hover: None,
             spelling: None,
             library_name: None,
             front,
@@ -1889,6 +1892,7 @@ impl EditorView {
     // ----- mouse ----------------------------------------------------------
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.hover = None;
         self.link = None;
         self.spelling = None;
         window.focus(&self.focus, cx);
@@ -2979,6 +2983,20 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::edit_link_action))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::right_click))
+            // Resting on a codex name shows its card; typing or scrolling
+            // puts it away.
+            .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
+                if event.pressed_button.is_none() {
+                    view.hover_mentions(event.position, cx);
+                }
+            }))
+            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                if !*hovered && view.hover.as_ref().is_some_and(|h| !h.on_card()) {
+                    view.clear_hover(cx);
+                }
+            }))
+            .on_key_down(cx.listener(|view, _: &gpui::KeyDownEvent, _, cx| view.clear_hover(cx)))
+            .on_scroll(cx.listener(|view, _: &gpui::ScrollEvent, _, cx| view.clear_hover(cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .cursor(if self.resize.is_some() {
@@ -3011,6 +3029,7 @@ impl Render for EditorView {
                     .size_0(),
                 )
             })
+            .children(self.render_hover_card(&theme, cx))
             .children(self.render_popover(popover, &theme, cx))
     }
 }
