@@ -17,6 +17,8 @@ pub enum Action {
     Run(fn() -> EditorCommand),
     /// Asks for the link's text and address first.
     Link,
+    /// Asks which picture first.
+    Image,
 }
 
 impl Item {
@@ -27,7 +29,7 @@ impl Item {
                 self.description,
                 crate::writing::shortcut("K")
             ),
-            Action::Run(_) => self.description.to_string(),
+            Action::Run(_) | Action::Image => self.description.to_string(),
         }
     }
 }
@@ -105,6 +107,12 @@ pub const ITEMS: &[Item] = &[
         description: "Insert a link",
         keywords: &["link", "url", "href", "web"],
         action: Action::Link,
+    },
+    Item {
+        label: "Image",
+        description: "A picture from your computer",
+        keywords: &["image", "picture", "photo", "img", "figure"],
+        action: Action::Image,
     },
     Item {
         label: "Divider",

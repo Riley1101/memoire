@@ -10,8 +10,8 @@ icons_dir = root / 'node_modules/@lucide/svelte/dist/icons'
 names = sorted({m for f in (root / 'src').rglob('*') if f.suffix in ('.svelte', '.js')
                 for m in re.findall(r"@lucide/svelte/icons/([a-z0-9-]+)", f.read_text())})
 # Ones the Svelte app gets from a library rather than importing: sonner's
-# toast icons.
-names = sorted(set(names) | {'circle-check', 'circle-alert', 'info'})
+# toast icons. And ones only this app draws: a picture's card.
+names = sorted(set(names) | {'circle-check', 'circle-alert', 'info', 'image', 'image-off'})
 
 def node(name):
     svelte = icons_dir / f'{name}.svelte'

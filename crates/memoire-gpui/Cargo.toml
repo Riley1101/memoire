@@ -24,6 +24,7 @@ unicode-segmentation = "1.13"
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 scraper = { version = "0.29", default-features = false }
 spellbook = "0.4"
+image = { version = "0.25", default-features = false }
 
 [dev-dependencies]
 gpui = { version = "0.3", features = ["test-support"] }

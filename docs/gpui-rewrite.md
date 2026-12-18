@@ -112,8 +112,29 @@ ordinary stack of editable blocks, so the caret, typing and saving work as
 in a list item. Up and Down take the nearest block in the direction of travel,
 then the nearest across, so they move by row; a click breaks ties across.
 
-Not yet: images as views; an inline image is still its placeholder, as
-GPUI's shaped text can't hold one.
+Pictures (`editor/figure.rs`). A paragraph holding only an image is a
+figure (`Block::figure` in `editor-core`): drawn as the picture, its own
+size shrunk to the column and to 70% of the window's height, its description
+(alt text) as a caption under it. Its two caret positions sit either side,
+drawn as a tall bar. A click selects it, with a menu (Description, Replace…,
+Show file, Remove); a double-click edits the description. Typing beside a
+figure starts a paragraph of its own, and a delete at its edge selects it
+rather than join it to text, so it stays a figure. A missing file or a
+picture on the web shows a card saying so.
+
+Pictures come in by paste (GPUI's clipboard does carry images), by dropping
+files on the writing, from the palette's "Insert image…" or `/image` (the
+system file picker). `memoire_core::images` copies each into the binder's
+`Images` folder (`Images` at the top for loose writings), named by a slug
+and the bytes' hash so the same picture is kept once, and the writing links
+to it relatively. `Images` folders are hidden from binders and reserved,
+Dropbox sync carries them, and moving a writing rewrites its image links,
+copying pictures into the binder it lands in. Nothing deletes a picture no
+writing uses any more.
+
+An image amid text is drawn as a picture glyph, as GPUI's shaped text can't
+hold one. Not yet: resizing (Markdown has nowhere to keep a size), loading
+pictures from the web, and pictures in exports (they keep the alt text).
 
 ## Foundations (Phase 2)
 

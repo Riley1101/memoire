@@ -31,6 +31,8 @@ impl EditorView {
             Popover::Selection => (self.selection_pill(theme, cx), 8.),
             Popover::Link(link) => (self.link_bar(link, theme, cx), 6.),
             Popover::LinkForm => (self.link_form(theme)?, 6.),
+            Popover::Image(block) => (self.image_bar(block, theme, cx), 8.),
+            Popover::AltForm => (self.alt_form(theme)?, 8.),
         };
         Some(
             deferred(
@@ -348,6 +350,106 @@ impl EditorView {
                 ),
             )
             .into_any_element()
+    }
+
+    /// A selected figure's toolbar: describe it, put another picture in its
+    /// place, find its file, take it out.
+    fn image_bar(
+        &self,
+        block: editor_core::BlockId,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = theme.colors();
+        let button = |id: &'static str, glyph: IconName, label: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .h(px(28.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .text_size(px(12.))
+                .text_color(c.muted_foreground)
+                .hover(|b| b.bg(c.fill).text_color(c.foreground))
+                .child(icon(glyph, 14., 2.).text_color(c.muted_foreground))
+                .child(label)
+        };
+        div()
+            .id("image-bar")
+            .occlude()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .p(px(4.))
+            .rounded(px(GROUP_RADIUS))
+            .glass(theme)
+            .bg(c.glass_solid)
+            .font_family(theme::system_ui())
+            .child(
+                button("describe", IconName::Pencil, "Description").on_click(
+                    cx.listener(move |view, _, window, cx| {
+                        view.edit_description(block, window, cx)
+                    }),
+                ),
+            )
+            .child(
+                button("replace", IconName::Replace, "Replace…")
+                    .on_click(cx.listener(move |view, _, _, cx| view.ask_replace_image(block, cx))),
+            )
+            .child(
+                button("reveal", IconName::Folder, "Show file")
+                    .on_click(cx.listener(move |view, _, _, cx| view.reveal_image(block, cx))),
+            )
+            .child(
+                button("remove", IconName::Trash2, "Remove")
+                    .on_click(cx.listener(move |view, _, _, cx| view.remove_image(block, cx))),
+            )
+            .into_any_element()
+    }
+
+    /// The description form: what the picture shows, said for anyone who
+    /// can't see it, and shown under it as its caption.
+    fn alt_form(&self, theme: &Theme) -> Option<AnyElement> {
+        let form = self.alt.as_ref()?;
+        let c = theme.colors();
+        Some(
+            div()
+                .id("alt-form")
+                .occlude()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .w(px(320.))
+                .p(px(6.))
+                .rounded(px(GROUP_RADIUS))
+                .glass(theme)
+                .bg(c.glass_solid)
+                .font_family(theme::system_ui())
+                .text_size(px(14.))
+                .line_height(px(20.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .h(px(32.))
+                        .px(px(8.))
+                        .rounded(px(6.))
+                        .bg(c.fill)
+                        .text_color(c.foreground)
+                        .child(form.field.clone()),
+                )
+                .child(
+                    div()
+                        .px(px(8.))
+                        .pb(px(2.))
+                        .meta(theme)
+                        .child("Shown as its caption · Enter to apply · Esc to cancel"),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The link form: the new link's text, if it needs one, and its address.

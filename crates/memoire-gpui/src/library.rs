@@ -84,7 +84,7 @@ impl Library {
                     status: matter("status"),
                     order: matter("order"),
                     opening: crate::editor::first_words(body, OPENING),
-                    words: crate::editor::text::word_count(body),
+                    words: crate::editor::text::markdown_word_count(body),
                     name: file.name,
                     path: file.path,
                     edited,

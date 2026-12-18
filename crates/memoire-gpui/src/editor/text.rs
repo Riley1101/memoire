@@ -60,7 +60,7 @@ impl BlockDisplay {
         composition: Option<(usize, &Composition)>,
         decoration: Decoration,
     ) -> Option<Self> {
-        let pieces = pieces(block)?;
+        let pieces = pieces(block, true)?;
         let mut display = BlockDisplay {
             text: String::new(),
             spans: Vec::new(),
@@ -138,7 +138,12 @@ impl BlockDisplay {
 
 /// A text block's text as the engine counts it: one char per offset.
 pub fn engine_text(block: &Block) -> Option<String> {
-    Some(pieces(block)?.into_iter().map(|(text, _)| text).collect())
+    Some(
+        pieces(block, false)?
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect(),
+    )
 }
 
 /// What spellcheck passes over in a text block, as char ranges: code,
@@ -146,7 +151,7 @@ pub fn engine_text(block: &Block) -> Option<String> {
 pub fn unchecked(block: &Block) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut at = 0;
-    for (text, span) in pieces(block).unwrap_or_default() {
+    for (text, span) in pieces(block, false).unwrap_or_default() {
         let len = text.chars().count();
         if span.link
             || span.marks.contains(MarkSet::CODE)
@@ -159,7 +164,10 @@ pub fn unchecked(block: &Block) -> Vec<Range<usize>> {
     out
 }
 
-fn pieces(block: &Block) -> Option<Vec<(String, Span)>> {
+/// A block's runs. Atoms are one char each, so offsets line up with the
+/// engine: U+FFFC in the engine's text, and drawn, an image as a picture
+/// glyph (an image amid text can't be drawn in GPUI's shaped text).
+fn pieces(block: &Block, drawn: bool) -> Option<Vec<(String, Span)>> {
     let mut pieces = Vec::new();
     match &block.kind {
         BlockKind::Paragraph { content } | BlockKind::Heading { content, .. } => {
@@ -173,8 +181,8 @@ fn pieces(block: &Block) -> Option<Vec<(String, Span)>> {
                             composing: false,
                         },
                     ),
-                    // One char per atom, so offsets line up with the engine.
                     Inline::HardBreak => ("\n".into(), Span::default()),
+                    Inline::Image(_) if drawn => ("\u{1F5BC}".into(), Span::default()),
                     Inline::Image(_) | Inline::Html(_) => ("\u{FFFC}".into(), Span::default()),
                 });
             }
@@ -257,6 +265,17 @@ pub fn word_count(text: &str) -> usize {
     text.unicode_words().count()
 }
 
+/// Words in a writing's Markdown, as near as the editor's count comes
+/// without parsing it: pictures and where links go aren't prose.
+pub fn markdown_word_count(markdown: &str) -> usize {
+    static IMAGE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"!\[[^\]]*\]\([^)]*\)").unwrap());
+    static TARGET: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\]\([^)]*\)").unwrap());
+    let text = IMAGE.replace_all(markdown, "");
+    word_count(&TARGET.replace_all(&text, "]"))
+}
+
 /// The word around `chars`, for a double click.
 pub fn word_at(text: &str, chars: usize) -> Range<usize> {
     let byte = char_to_byte(text, chars);
@@ -266,6 +285,15 @@ pub fn word_at(text: &str, chars: usize) -> Range<usize> {
         }
     }
     chars..chars
+}
+
+#[cfg(test)]
+mod markdown_words {
+    #[test]
+    fn pictures_and_link_targets_are_not_words() {
+        let text = "Boats ![The quay](Images/a-1f.png) and [gulls](https://example.org/x).";
+        assert_eq!(super::markdown_word_count(text), 3);
+    }
 }
 
 #[cfg(test)]

@@ -47,6 +47,8 @@ pub enum Choice {
     ToggleScene,
     ToggleFocusMode,
     ToggleSpellcheck,
+    /// Pictures into the open writing, from the file picker.
+    InsertImage,
     /// Find in the open writing; `true` with replace.
     Find(bool),
     /// Move the open writing to the trash.
@@ -402,6 +404,13 @@ impl Palette {
                         "Ctrl+H".to_string()
                     }),
                     Choice::Find(true),
+                ),
+                (
+                    IconName::Image,
+                    "Insert image…",
+                    "image picture photo figure insert add",
+                    None,
+                    Choice::InsertImage,
                 ),
                 (
                     IconName::Focus,

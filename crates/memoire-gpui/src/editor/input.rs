@@ -185,7 +185,10 @@ impl EntityInputHandler for EditorView {
     ) -> Option<Bounds<Pixels>> {
         let head = self.editor.selection().head;
         let layouts = self.layouts.borrow();
-        let layout = layouts.get(&head.block)?;
+        let layout = match layouts.get(&head.block)? {
+            super::figure::Laid::Text(layout) => layout,
+            super::figure::Laid::Figure(bounds) => return Some(*bounds),
+        };
         let text = self.input_text();
         let chars = self.chars_of(&range_utf16);
         let line_height = layout.line_height();
@@ -206,7 +209,10 @@ impl EntityInputHandler for EditorView {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         let head = self.editor.selection().head;
-        let byte = super::closest_index(self.layouts.borrow().get(&head.block)?, at);
+        let byte = match self.layouts.borrow().get(&head.block)? {
+            super::figure::Laid::Text(layout) => super::closest_index(layout, at),
+            super::figure::Laid::Figure(_) => return Some(0),
+        };
         let text = self.input_text();
         Some(text::char_to_utf16(&text, text::byte_to_char(&text, byte)))
     }

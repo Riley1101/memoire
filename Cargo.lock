@@ -6447,6 +6447,7 @@ dependencies = [
  "editor-core",
  "gpui",
  "gpui_platform",
+ "image",
  "memoire-core",
  "regex",
  "rusqlite",

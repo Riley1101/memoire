@@ -597,6 +597,12 @@ impl Shell {
                 );
                 cx.refresh_windows();
             }
+            Choice::InsertImage => {
+                if let Some(screen) = &self.writing {
+                    let editor = screen.read(cx).editor().clone();
+                    editor.update(cx, |editor, cx| editor.pick_images(cx));
+                }
+            }
             Choice::Find(replace) => {
                 if let Some(screen) = &self.writing {
                     screen.update(cx, |screen, cx| screen.open_find(replace, window, cx));

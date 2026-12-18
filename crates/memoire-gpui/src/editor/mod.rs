@@ -5,6 +5,7 @@
 //! and the input method's candidate window) and the input method's
 //! uncommitted text. Every edit is an engine command, applied directly.
 
+mod figure;
 mod find;
 mod html_paste;
 mod input;
@@ -27,8 +28,8 @@ use gpui::{
     ElementInputHandler, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Hsla,
     KeyBinding, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, Render, ScrollHandle, StrikethroughStyle, StyledText,
-    Subscription, TextLayout, TextRun, TextStyle, UnderlineStyle, Window, actions, canvas, div,
-    fill, font, list, point, prelude::*, px, size,
+    Subscription, TextRun, TextStyle, UnderlineStyle, Window, actions, canvas, div, fill, font,
+    list, point, prelude::*, px, size,
 };
 use prose::Prose;
 use regex::Regex;
@@ -214,7 +215,11 @@ pub struct EditorView {
     composition: Option<Composition>,
     /// Each text block's layout from the last frame, for hit-testing. Filled
     /// as blocks paint, so a layout in here has always been measured.
-    layouts: Rc<RefCell<HashMap<BlockId, TextLayout>>>,
+    layouts: Rc<RefCell<HashMap<BlockId, figure::Laid>>>,
+    /// Pictures' sizes, read from their files.
+    image_sizes: figure::Sizes,
+    /// The form editing a figure's description, while it is open.
+    alt: Option<figure::AltForm>,
     /// The column Up and Down aim for, kept across short lines.
     goal_x: Option<Pixels>,
     selecting: bool,
@@ -364,6 +369,9 @@ enum Popover {
     /// The caret touches a link: where it goes, with open, edit and remove.
     Link(links::LinkRange),
     LinkForm,
+    /// A figure selected whole: describe, replace, show or remove it.
+    Image(BlockId),
+    AltForm,
 }
 
 impl EditorView {
@@ -390,6 +398,8 @@ impl EditorView {
             focus: cx.focus_handle(),
             composition: None,
             layouts: Rc::default(),
+            image_sizes: Default::default(),
+            alt: None,
             goal_x: None,
             selecting: false,
             drag_point: None,
@@ -905,12 +915,13 @@ impl EditorView {
 
     /// Words in the selection; 0 with none.
     pub fn selection_word_count(&self) -> usize {
-        if self.editor.selection().is_collapsed() {
+        // A picture's description isn't counted in the writing's words.
+        if self.editor.selection().is_collapsed() || self.selected_figure().is_some() {
             return 0;
         }
         self.editor
             .copy()
-            .map_or(0, |fragment| text::word_count(&fragment.to_markdown()))
+            .map_or(0, |fragment| text::word_count(&fragment.to_plain_text()))
     }
 
     fn select(&mut self, anchor: Position, head: Position, cx: &mut Context<Self>) {
@@ -988,8 +999,12 @@ impl EditorView {
         let blocks = self.editor.document().blocks();
         walk(blocks, quotes, &mut map);
         if indented {
+            // Not after a heading or a picture, which start a run of prose
+            // the way a page's first paragraph does.
             for pair in blocks.windows(2) {
                 if matches!(pair[1].kind, BlockKind::Paragraph { .. })
+                    && pair[1].figure().is_none()
+                    && pair[0].figure().is_none()
                     && !matches!(pair[0].kind, BlockKind::Heading { .. })
                 {
                     map.entry(pair[1].id).or_default().before = prose::INDENT;
@@ -1058,7 +1073,18 @@ impl EditorView {
     /// The caret's top-left in window coordinates, and its line height.
     fn caret_point(&self, at: Position) -> Option<(Point<Pixels>, Pixels)> {
         let layouts = self.layouts.borrow();
-        let layout = layouts.get(&at.block)?;
+        let layout = match layouts.get(&at.block)? {
+            figure::Laid::Text(layout) => layout,
+            // Either side of the picture, as tall as it.
+            figure::Laid::Figure(bounds) => {
+                let x = if at.offset == 0 {
+                    bounds.left()
+                } else {
+                    bounds.right()
+                };
+                return Some((point(x, bounds.top()), bounds.size.height));
+            }
+        };
         let display = self.display_of(at.block)?;
         let byte = text::char_to_byte(&display.text, display.display_offset(at.offset));
         let origin = caret_origin(layout, byte).unwrap_or(layout.bounds().origin);
@@ -1099,11 +1125,11 @@ impl EditorView {
                 // The nearest block reaching past the target height in the
                 // direction of travel, then the nearest across: table cells
                 // in a row sit side by side, with padding between rows.
-                let across = |l: &TextLayout| {
+                let across = |l: &figure::Laid| {
                     let b = l.bounds();
                     f32::from((b.left() - at.x).max(at.x - b.right()).max(px(0.)))
                 };
-                let away = |l: &TextLayout| {
+                let away = |l: &figure::Laid| {
                     let b = l.bounds();
                     f32::from((b.top() - at.y).max(at.y - b.bottom()).max(px(0.)))
                 };
@@ -1125,7 +1151,7 @@ impl EditorView {
                 *nearest.or(ahead.first())?
             }
             None => candidates.min_by(|(_, a), (_, b)| {
-                let distance = |l: &TextLayout| {
+                let distance = |l: &figure::Laid| {
                     let b = l.bounds();
                     if at.y < b.top() {
                         b.top() - at.y
@@ -1136,7 +1162,7 @@ impl EditorView {
                     }
                 };
                 // Then across, for table cells side by side in a row.
-                let across = |l: &TextLayout| {
+                let across = |l: &figure::Laid| {
                     let b = l.bounds();
                     (b.left() - at.x).max(at.x - b.right()).max(px(0.))
                 };
@@ -1144,6 +1170,13 @@ impl EditorView {
                     .total_cmp(&f32::from(distance(b)))
                     .then(f32::from(across(a)).total_cmp(&f32::from(across(b))))
             })?,
+        };
+        let layout = match layout {
+            figure::Laid::Text(layout) => layout,
+            // Before the picture or after it, by which half.
+            figure::Laid::Figure(bounds) => {
+                return Some(Position::new(id, usize::from(at.x > bounds.center().x)));
+            }
         };
         let display = self.display_of(id)?;
         let byte = closest_index(layout, at);
@@ -1164,19 +1197,26 @@ impl EditorView {
             return;
         };
         let x = *self.goal_x.get_or_insert(caret.x);
+        // A figure is one tall line: the next block is just past its edge.
+        let figure = match self.layouts.borrow().get(&head.block) {
+            Some(figure::Laid::Figure(bounds)) => Some(*bounds),
+            _ => None,
+        };
         let target = point(
             x,
-            if down {
-                caret.y + line_height * 1.5
-            } else {
-                caret.y - line_height * 0.5
+            match (figure, down) {
+                (Some(b), true) => b.bottom() + px(1.),
+                (Some(b), false) => b.top() - px(1.),
+                (None, true) => caret.y + line_height * 1.5,
+                (None, false) => caret.y - line_height * 0.5,
             },
         );
         // Still inside the caret's own block: another of its wrapped lines.
-        let in_block = self.layouts.borrow().get(&head.block).is_some_and(|l| {
-            let b = l.bounds();
-            target.y >= b.top() && target.y < b.bottom()
-        });
+        let in_block = figure.is_none()
+            && self.layouts.borrow().get(&head.block).is_some_and(|l| {
+                let b = l.bounds();
+                target.y >= b.top() && target.y < b.bottom()
+            });
         let next = if in_block {
             self.position_at(target, None)
         } else {
@@ -1453,6 +1493,12 @@ impl EditorView {
         if self.link.is_some() {
             return Some(Popover::LinkForm);
         }
+        if self.alt.is_some() {
+            return Some(Popover::AltForm);
+        }
+        if let Some(block) = self.selected_figure() {
+            return (!self.selecting).then_some(Popover::Image(block));
+        }
         let selection = self.editor.selection();
         if let Some(spelling) = &self.spelling
             && selection.anchor == Position::new(spelling.block, spelling.range.start)
@@ -1541,6 +1587,11 @@ impl EditorView {
             slash::Action::Link => {
                 self.apply_all(commands, cx);
                 self.edit_link(true, window, cx);
+            }
+            // `/image` goes, and the pictures chosen go in where it was.
+            slash::Action::Image => {
+                self.apply_all(commands, cx);
+                self.pick_images(cx);
             }
         }
     }
@@ -1739,10 +1790,18 @@ impl EditorView {
     /// clipboard only gives plain text, so the HTML is asked for apart, off
     /// the main thread: when this app owns the clipboard, it has to answer.
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
-        let plain = cx
-            .read_from_clipboard()
-            .and_then(|item| item.text())
-            .unwrap_or_default();
+        let item = cx.read_from_clipboard();
+        // A picture with no text alongside: a screenshot, a copied image.
+        let picture = item.as_ref().and_then(|item| {
+            item.entries().iter().find_map(|entry| match entry {
+                gpui::ClipboardEntry::Image(image) => Some(image.bytes.clone()),
+                _ => None,
+            })
+        });
+        if let Some(bytes) = picture {
+            return self.paste_image(&bytes, cx);
+        }
+        let plain = item.and_then(|item| item.text()).unwrap_or_default();
         cx.spawn(async move |editor, cx| {
             let html = cx
                 .background_executor()
@@ -1820,9 +1879,26 @@ impl EditorView {
         window.focus(&self.focus, cx);
         self.commit_composition(cx);
         self.goal_x = None;
+        self.alt = None;
         let Some(at) = self.position_at(event.position, None) else {
             return;
         };
+        // A click on a picture selects it; a double-click describes it.
+        let on_picture = matches!(
+            self.layouts.borrow().get(&at.block),
+            Some(figure::Laid::Figure(bounds)) if bounds.contains(&event.position)
+        );
+        if on_picture && !event.modifiers.shift {
+            self.select(Position::new(at.block, 0), Position::new(at.block, 1), cx);
+            // Once the click is done with: the editor takes focus for it.
+            if event.click_count == 2 {
+                let block = at.block;
+                cx.defer_in(window, move |view, window, cx| {
+                    view.edit_description(block, window, cx)
+                });
+            }
+            return;
+        }
         // ⌘-click (Ctrl elsewhere) follows a link rather than editing it.
         if event.modifiers.secondary(cx)
             && let Some(link) = self
@@ -2138,9 +2214,12 @@ impl EditorView {
         let prose = &frame.prose;
         let em = around.size;
         match &block.kind {
-            BlockKind::Paragraph { .. } => self
-                .editable(block, frame, around.text(em * prose.leading))
-                .into_any_element(),
+            BlockKind::Paragraph { .. } => match block.figure() {
+                Some(image) => self.render_figure(block, image, frame, em),
+                None => self
+                    .editable(block, frame, around.text(em * prose.leading))
+                    .into_any_element(),
+            },
             BlockKind::Heading { level, .. } => {
                 let heading = prose.heading(*level);
                 let size = em * heading.scale;
@@ -2450,7 +2529,9 @@ impl EditorView {
                 canvas(
                     |_, _, _| {},
                     move |bounds, _, window, cx| {
-                        layouts.borrow_mut().insert(id, layout.clone());
+                        layouts
+                            .borrow_mut()
+                            .insert(id, figure::Laid::Text(layout.clone()));
                         let line_height = layout.line_height();
                         for (range, current) in &found {
                             let color = if *current { found_current } else { found_color };
@@ -2562,6 +2643,10 @@ struct Frame {
     spell: Option<crate::spell::Checker>,
     /// Focus mode: the top-level block holding the caret, the one not dimmed.
     lit: Option<BlockId>,
+    /// The text column's width and the window's height, which a figure is
+    /// fitted to.
+    measure: f32,
+    viewport: f32,
 }
 
 impl Frame {
@@ -2635,9 +2720,9 @@ impl Render for EditorView {
         self.layouts.borrow_mut().clear();
         let focused = self.focus.is_focused(window);
         self.keep_blinking(focused, head, cx);
-        let popover = self
-            .popover()
-            .filter(|p| matches!(p, Popover::LinkForm) || (focused && caret_drawn));
+        let popover = self.popover().filter(|p| {
+            matches!(p, Popover::LinkForm | Popover::AltForm) || (focused && caret_drawn)
+        });
         match &popover {
             Some(Popover::Slash(trigger, _)) => {
                 let key = self.menu_key(trigger);
@@ -2663,6 +2748,28 @@ impl Render for EditorView {
         let (start, end) = selection.ordered(document);
         let index = |p: Position| order.get(&p.block).copied().unwrap_or(0);
         let theme = theme::theme(cx);
+        let colors = theme.colors();
+        let layout = theme.layout();
+        // `.writing-surface`: min(54rem, 100ch + 2 × padding) wide, centred.
+        // `ch` is a "0" at 13px of `--font-ui`'s first available face, the
+        // system's, not the Public Sans web font behind it.
+        let ch = window
+            .text_system()
+            .ch_width(
+                window.text_system().resolve_font(&font(theme::system_ui())),
+                px(13.),
+            )
+            .unwrap_or(px(7.));
+        let column = (px(54. * theme.rem())).min(ch * 100. + px(2. * layout.writer_padding_x));
+        let viewport = window.viewport_size().height;
+        // The text inside the column, as wide as the page allows.
+        let shown = self.list.viewport_bounds().size.width;
+        let page = if shown > px(0.) {
+            column.min(shown)
+        } else {
+            column
+        };
+        let measure = f32::from(page) - 2. * layout.writer_padding_x;
         let frame = Rc::new(Frame {
             entity: cx.entity(),
             focused: self.focus.is_focused(window),
@@ -2680,26 +2787,14 @@ impl Render for EditorView {
                 .focus_mode
                 .then(|| self.top_level_of(selection.head.block))
                 .flatten(),
+            measure: measure.max(80.),
+            viewport: f32::from(viewport),
         });
         self.decorate
             .set((theme.flavour != Flavour::Paper, theme.indented));
         let body = frame.prose.body;
         let entity = cx.entity();
         let drawn = self.drawn.clone();
-        let colors = theme.colors();
-        let layout = theme.layout();
-        // `.writing-surface`: min(54rem, 100ch + 2 × padding) wide, centred.
-        // `ch` is a "0" at 13px of `--font-ui`'s first available face, the
-        // system's, not the Public Sans web font behind it.
-        let ch = window
-            .text_system()
-            .ch_width(
-                window.text_system().resolve_font(&font(theme::system_ui())),
-                px(13.),
-            )
-            .unwrap_or(px(7.));
-        let column = (px(54. * theme.rem())).min(ch * 100. + px(2. * layout.writer_padding_x));
-        let viewport = window.viewport_size().height;
         self.wide = window.viewport_size().width >= px(768.);
         // `--writer-surface-shadow`'s 1px rim. Its drop shadow falls below the
         // page's end, half a screen under the writing, so isn't drawn.
@@ -2784,6 +2879,12 @@ impl Render for EditorView {
             .id("editor")
             .key_context("Editor")
             .track_focus(&self.focus)
+            // Picture files dropped on the writing go in where they land.
+            .on_drop(
+                cx.listener(|view, paths: &gpui::ExternalPaths, window, cx| {
+                    view.drop_files(paths, window, cx)
+                }),
+            )
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete_forward))
             .on_action(cx.listener(Self::delete_word_backward))
@@ -2939,6 +3040,11 @@ struct Look {
 fn margins(block: &Block, prose: &Prose, em: f32, nest: Nest) -> (f32, f32) {
     let both = |m: f32| (m, m);
     match &block.kind {
+        // A figure stands apart from the text around it, as `.markdown img`.
+        BlockKind::Paragraph { .. } if block.figure().is_some() => match nest {
+            Nest::Item => both(em * 0.75),
+            _ => both(em * 1.5),
+        },
         BlockKind::Paragraph { .. } => match nest {
             Nest::Item => (0., 0.),
             Nest::Top if prose.indented => (0., 0.),

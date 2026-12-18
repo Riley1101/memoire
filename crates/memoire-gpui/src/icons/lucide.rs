@@ -43,6 +43,8 @@ pub enum IconName {
     HelpCircle,
     History,
     House,
+    Image,
+    ImageOff,
     Info,
     Italic,
     Keyboard,
@@ -131,6 +133,8 @@ impl IconName {
             Self::HelpCircle => "help-circle",
             Self::History => "history",
             Self::House => "house",
+            Self::Image => "image",
+            Self::ImageOff => "image-off",
             Self::Info => "info",
             Self::Italic => "italic",
             Self::Keyboard => "keyboard",
@@ -218,6 +222,8 @@ impl IconName {
             "help-circle" => Self::HelpCircle,
             "history" => Self::History,
             "house" => Self::House,
+            "image" => Self::Image,
+            "image-off" => Self::ImageOff,
             "info" => Self::Info,
             "italic" => Self::Italic,
             "keyboard" => Self::Keyboard,
@@ -366,6 +372,12 @@ impl IconName {
             }
             Self::House => {
                 r#"<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>"#
+            }
+            Self::Image => {
+                r#"<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>"#
+            }
+            Self::ImageOff => {
+                r#"<line x1="2" x2="22" y1="2" y2="22"/><path d="M10.41 10.41a2 2 0 1 1-2.83-2.83"/><line x1="13.5" x2="6" y1="13.5" y2="21"/><line x1="18" x2="21" y1="12" y2="15"/><path d="M3.59 3.59A2 2 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.052-.22 1.41-.59"/><path d="M21 15V5a2 2 0 0 0-2-2H9"/>"#
             }
             Self::Info => {
                 r#"<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>"#
