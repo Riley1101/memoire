@@ -13,6 +13,7 @@ pub mod error;
 pub mod export;
 pub mod fs;
 pub mod git;
+pub mod images;
 pub mod import;
 pub mod indexer;
 pub mod memory;

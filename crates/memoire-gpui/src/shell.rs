@@ -943,6 +943,7 @@ impl Shell {
                 }
             })
         });
+        relink_images(&root, from, to, folder, cx);
         // The writing to come back to follows it.
         let last = cx.global::<Store>().get("lastWriting").map(str::to_string);
         if let Some(last) = last {
@@ -1451,6 +1452,37 @@ fn moved_into(name: &str, dir: &str) -> String {
         base.to_string()
     } else {
         format!("{dir}/{base}")
+    }
+}
+
+/// After `from` moved to `to`, points each moved writing's image links at
+/// their files again, as a new version, copying pictures from another
+/// binder into the one it is in now.
+fn relink_images(root: &Path, from: &str, to: &str, folder: bool, cx: &mut App) {
+    let moved: Vec<(String, String)> = if folder {
+        memoire_core::fs::discover_files(&root.join(to))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|file| {
+                let rest = file.name.clone();
+                (format!("{from}/{rest}"), format!("{to}/{rest}"))
+            })
+            .collect()
+    } else {
+        vec![(from.to_string(), to.to_string())]
+    };
+    for (old, new) in moved {
+        let path = root.join(&new);
+        let Ok(text) = read_writing(&new, &path, cx) else {
+            continue;
+        };
+        let Some(fresh) = memoire_core::images::relink(root, &old, &new, (from, to), &text) else {
+            continue;
+        };
+        match std::fs::write(&path, &fresh) {
+            Ok(()) => cx.update_global::<Versions, _>(|versions, _| versions.record(&new, &fresh)),
+            Err(error) => eprintln!("memoire-gpui: can't relink pictures in {new}: {error}"),
+        }
     }
 }
 

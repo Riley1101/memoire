@@ -822,3 +822,168 @@ fn a_document_survives_serialization() {
     let fresh = back.new_block(BlockKind::paragraph("new"));
     assert!(editor.document().block(fresh.id).is_none());
 }
+
+// --- figures ----------------------------------------------------------------
+
+fn figure_kind(source: &str) -> BlockKind {
+    BlockKind::Paragraph {
+        content: InlineContent::new(vec![Inline::Image(ImageNode::new(source))]),
+    }
+}
+
+fn is_figure(editor: &Editor, index: usize) -> bool {
+    editor.document().blocks()[index].figure().is_some()
+}
+
+#[test]
+fn a_figure_goes_after_the_caret_block_or_into_an_empty_one() {
+    let mut editor = editor(vec![
+        BlockKind::paragraph("before"),
+        BlockKind::paragraph(""),
+    ]);
+    let first = block(&editor, 0);
+    select(&mut editor, first, 3, 3);
+    editor
+        .apply(EditorCommand::InsertFigure(ImageNode::new("a.png")))
+        .unwrap();
+    assert_eq!(text(&editor, 0), "before", "the text isn't split");
+    assert!(is_figure(&editor, 1));
+    assert_eq!(editor.selection().head, Position::new(block(&editor, 1), 1));
+
+    let empty = block(&editor, 2);
+    select(&mut editor, empty, 0, 0);
+    editor
+        .apply(EditorCommand::InsertFigure(ImageNode::new("b.png")))
+        .unwrap();
+    assert_eq!(
+        editor.document().blocks().len(),
+        3,
+        "the empty paragraph is used"
+    );
+    assert_eq!(block(&editor, 2), empty);
+    assert!(is_figure(&editor, 2));
+}
+
+#[test]
+fn typing_beside_a_figure_starts_a_paragraph() {
+    let mut editor = editor(vec![figure_kind("a.png")]);
+    let figure = block(&editor, 0);
+    select(&mut editor, figure, 1, 1);
+    editor.apply(EditorCommand::insert_text("after")).unwrap();
+    assert!(is_figure(&editor, 0));
+    assert_eq!(text(&editor, 1), "after");
+    assert_eq!(editor.selection().head, Position::new(block(&editor, 1), 5));
+
+    select(&mut editor, figure, 0, 0);
+    editor.apply(EditorCommand::insert_text("above")).unwrap();
+    assert_eq!(text(&editor, 0), "above");
+    assert!(is_figure(&editor, 1));
+
+    // A selected figure is replaced like any selection.
+    select(&mut editor, figure, 0, 1);
+    editor.apply(EditorCommand::insert_text("x")).unwrap();
+    assert_eq!(text(&editor, 1), "x");
+}
+
+#[test]
+fn deleting_at_a_figure_never_joins_it_to_text() {
+    let mut editor = editor(vec![
+        BlockKind::paragraph("one"),
+        figure_kind("a.png"),
+        BlockKind::paragraph("two"),
+    ]);
+    let (one, figure, two) = (block(&editor, 0), block(&editor, 1), block(&editor, 2));
+
+    // Backspace after a figure selects it; the next press removes it.
+    select(&mut editor, two, 0, 0);
+    editor
+        .apply(EditorCommand::Delete(Direction::Backward))
+        .unwrap();
+    assert_eq!(editor.selection(), SelectionRange::in_block(figure, 0, 1));
+    assert!(is_figure(&editor, 1));
+
+    // Backspace before a figure steps over the seam without joining.
+    select(&mut editor, figure, 0, 0);
+    editor
+        .apply(EditorCommand::Delete(Direction::Backward))
+        .unwrap();
+    assert_eq!(editor.selection().head, Position::new(one, 3));
+    assert_eq!(text(&editor, 0), "one");
+
+    // Delete before a figure selects it too.
+    editor
+        .apply(EditorCommand::Delete(Direction::Forward))
+        .unwrap();
+    assert_eq!(editor.selection(), SelectionRange::in_block(figure, 0, 1));
+    editor
+        .apply(EditorCommand::Delete(Direction::Forward))
+        .unwrap();
+    assert_eq!(
+        text(&editor, 1),
+        "",
+        "the image is gone, its line left empty"
+    );
+}
+
+#[test]
+fn an_empty_line_beside_a_figure_is_simply_removed() {
+    let mut editor = editor(vec![figure_kind("a.png"), BlockKind::paragraph("")]);
+    let empty = block(&editor, 1);
+    select(&mut editor, empty, 0, 0);
+    editor
+        .apply(EditorCommand::Delete(Direction::Backward))
+        .unwrap();
+    assert_eq!(editor.document().blocks().len(), 1);
+    assert!(is_figure(&editor, 0));
+}
+
+#[test]
+fn pasting_a_lone_image_makes_a_figure() {
+    let mut editor = editor(vec![BlockKind::paragraph("words")]);
+    let paragraph = block(&editor, 0);
+    select(&mut editor, paragraph, 2, 2);
+    editor
+        .apply(EditorCommand::InsertMarkdown("![a map](map.png)".into()))
+        .unwrap();
+    assert_eq!(text(&editor, 0), "words");
+    assert_eq!(
+        editor.document().blocks()[1]
+            .figure()
+            .map(|i| i.alt.as_str()),
+        Some("a map")
+    );
+    assert_eq!(
+        editor_core::to_markdown(editor.document()),
+        "words\n\n![a map](map.png)\n"
+    );
+}
+
+#[test]
+fn an_image_is_swapped_in_place() {
+    let mut editor = editor(vec![figure_kind("a.png")]);
+    let figure = block(&editor, 0);
+    select(&mut editor, figure, 1, 1);
+    let mut image = ImageNode::new("a.png");
+    image.alt = "The harbour".into();
+    editor
+        .apply(EditorCommand::SetImage {
+            block: figure,
+            offset: 0,
+            image,
+        })
+        .unwrap();
+    assert_eq!(
+        editor.document().blocks()[0]
+            .figure()
+            .map(|i| i.alt.as_str()),
+        Some("The harbour")
+    );
+    assert_eq!(editor.selection(), SelectionRange::in_block(figure, 1, 1));
+    editor.apply(EditorCommand::Undo).unwrap();
+    assert_eq!(
+        editor.document().blocks()[0]
+            .figure()
+            .map(|i| i.alt.as_str()),
+        Some("")
+    );
+}

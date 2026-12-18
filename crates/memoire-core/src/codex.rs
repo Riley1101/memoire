@@ -66,6 +66,17 @@ pub fn ensure_not_reserved(path: &str, is_file: bool) -> Result<(), String> {
             "\"{CODEX_DIR}\" is reserved for the codex. Choose another name for this folder."
         ));
     }
+    let dir = if is_file {
+        path.rsplit_once('/').map_or("", |(dir, _)| dir)
+    } else {
+        path
+    };
+    if crate::images::is_images_folder(dir) {
+        return Err(format!(
+            "\"{}\" is reserved for pictures. Choose another name for this folder.",
+            crate::images::IMAGES_DIR
+        ));
+    }
     Ok(())
 }
 
@@ -1411,6 +1422,9 @@ mod tests {
         assert!(ensure_not_reserved("Codex", false).is_err());
         assert!(ensure_not_reserved("Novel/Codex/Scene.md", true).is_err());
         assert!(ensure_not_reserved("Novel/Chapter 1/Codex notes.md", true).is_ok());
+        assert!(ensure_not_reserved("Novel/Images", false).is_err());
+        assert!(ensure_not_reserved("Images/Note.md", true).is_err());
+        assert!(ensure_not_reserved("Novel/Chapter/Images", false).is_ok());
     }
 
     #[test]

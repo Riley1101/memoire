@@ -1,0 +1,449 @@
+//! Pictures in writings.
+//!
+//! An image a writer adds is copied into an `Images` folder in the writing's
+//! binder (`Images` at the top level for a writing outside any binder), and
+//! the writing links to it by a relative path, `![…](Images/harbour-3f2a1c.png)`
+//! or `![…](../Images/…)` from a chapter folder. So the writing stays plain
+//! Markdown any viewer shows, and a binder carries its pictures with it.
+//!
+//! Files are named by what they hold: the name they came with, made safe,
+//! and the start of the bytes' SHA-256, so adding the same picture twice
+//! keeps one file, and two different pictures never share a name.
+
+use pulldown_cmark::{Event, Parser, Tag};
+use sha2::{Digest, Sha256};
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// Name of the folder that holds a binder's pictures.
+pub const IMAGES_DIR: &str = "Images";
+
+/// The kinds of picture the editor shows.
+pub const EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+
+/// True for a content-relative folder path that is, or is inside, an images
+/// folder: the shared one (`Images`) or a binder's (`Novel/Images`).
+pub fn is_images_folder(path: &str) -> bool {
+    let dirs: Vec<&str> = path.split('/').collect();
+    dirs.first() == Some(&IMAGES_DIR) || dirs.get(1) == Some(&IMAGES_DIR)
+}
+
+/// True for a content-relative file name that is a picture in an images
+/// folder: what Dropbox sync carries besides writings.
+pub fn is_image_name(name: &str) -> bool {
+    let Some((dir, file)) = name.rsplit_once('/') else {
+        return false;
+    };
+    let extension = file.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    is_images_folder(dir) && extension.is_some_and(|e| EXTENSIONS.contains(&e.as_str()))
+}
+
+/// Every picture in an images folder under `root`: content-relative name
+/// and path. What Dropbox sync carries besides writings.
+pub fn list(root: &Path) -> io::Result<Vec<(String, PathBuf)>> {
+    let mut folders = vec![IMAGES_DIR.to_string()];
+    for entry in std::fs::read_dir(root)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.file_type()?.is_dir() && !name.starts_with('.') && name != IMAGES_DIR {
+            folders.push(format!("{name}/{IMAGES_DIR}"));
+        }
+    }
+    let mut found = Vec::new();
+    for folder in folders {
+        let Ok(entries) = std::fs::read_dir(root.join(&folder)) else {
+            continue;
+        };
+        for entry in entries {
+            let entry = entry?;
+            let name = format!("{folder}/{}", entry.file_name().to_string_lossy());
+            if entry.file_type()?.is_file() && is_image_name(&name) {
+                found.push((name, entry.path()));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The images folder a writing's pictures go in, content-relative.
+pub fn images_dir_for(writing: &str) -> String {
+    match binder_of(writing) {
+        "" => IMAGES_DIR.to_string(),
+        binder => format!("{binder}/{IMAGES_DIR}"),
+    }
+}
+
+/// Copies `bytes` into the images folder of `writing` (content-relative)
+/// under `root`, and returns the link the writing uses for it. `hint` is the
+/// name it came with, if any. Fails for bytes that aren't a picture the
+/// editor can show.
+pub fn save(root: &Path, writing: &str, bytes: &[u8], hint: &str) -> io::Result<String> {
+    let extension = sniff(bytes).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "That isn't a PNG, JPEG, GIF or WebP picture.",
+        )
+    })?;
+    let digest = hex::encode(Sha256::digest(bytes));
+    let name = format!("{}-{}.{extension}", slug(hint), &digest[..6]);
+    let dir = images_dir_for(writing);
+    let folder = root.join(&dir);
+    std::fs::create_dir_all(&folder)?;
+    let path = folder.join(&name);
+    if !path.exists() {
+        // Written aside and renamed, so a picture is never half there.
+        let partial = folder.join(format!(".{name}.partial"));
+        std::fs::write(&partial, bytes)?;
+        std::fs::rename(&partial, &path)?;
+    }
+    Ok(link(dir_of(writing), &format!("{dir}/{name}")))
+}
+
+/// The file a writing's image source points at, for a writing in
+/// `writing_dir`. `None` for a picture on the web or embedded in the text.
+pub fn resolve(writing_dir: &Path, source: &str) -> Option<PathBuf> {
+    let source = source.trim();
+    if source.is_empty() || source.starts_with('#') || has_scheme(source) {
+        let path = source.strip_prefix("file://")?;
+        return Some(PathBuf::from(percent_decode(path)));
+    }
+    let path = PathBuf::from(percent_decode(source));
+    Some(if path.is_absolute() {
+        path
+    } else {
+        writing_dir.join(path)
+    })
+}
+
+/// Rewrites a moved writing's image links so they still find their files.
+///
+/// `old_name` and `new_name` are the writing's content-relative names before
+/// and after; `moved` is what was moved (the writing itself, or a folder it
+/// is in) and where to. A picture from another binder's images folder is
+/// copied into the new binder's, so the binder carries it. `None` when no
+/// link needed changing.
+pub fn relink(
+    root: &Path,
+    old_name: &str,
+    new_name: &str,
+    moved: (&str, &str),
+    markdown: &str,
+) -> Option<String> {
+    let follow = |path: String| -> String {
+        let (from, to) = moved;
+        match path.strip_prefix(from) {
+            Some("") => to.to_string(),
+            Some(rest) if rest.starts_with('/') => format!("{to}{rest}"),
+            _ => path,
+        }
+    };
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for (event, range) in Parser::new(markdown).into_offset_iter() {
+        let Event::Start(Tag::Image { dest_url, .. }) = event else {
+            continue;
+        };
+        let dest = dest_url.to_string();
+        if dest.is_empty() || dest.starts_with('#') || has_scheme(&dest) || dest.starts_with('/') {
+            continue;
+        }
+        let Some(target) = normalize(dir_of(old_name), &percent_decode(&dest)) else {
+            continue;
+        };
+        let mut target = follow(target);
+        let elsewhere = target
+            .rsplit_once('/')
+            .filter(|(dir, _)| is_images_folder(dir) && binder_of(&target) != binder_of(new_name))
+            .map(|(_, file)| file.to_string());
+        if let Some(file) = elsewhere {
+            let home = format!("{}/{file}", images_dir_for(new_name));
+            let copied = root.join(&home).exists()
+                || std::fs::create_dir_all(root.join(images_dir_for(new_name)))
+                    .and_then(|()| std::fs::copy(root.join(&target), root.join(&home)))
+                    .is_ok();
+            if copied {
+                target = home;
+            }
+        }
+        let fresh = link(dir_of(new_name), &target);
+        if fresh == dest {
+            continue;
+        }
+        // The destination as written, inside the image's `(…)`.
+        let source = &markdown[range.clone()];
+        let Some(open) = source.rfind("](") else {
+            continue;
+        };
+        let start = range.start + open + 2;
+        let rest = &markdown[start..range.end];
+        let skip = rest.len() - rest.trim_start().len();
+        let (start, rest) = (start + skip, rest.trim_start());
+        let (start, rest) = match rest.strip_prefix('<') {
+            Some(inner) => (start + 1, inner),
+            None => (start, rest),
+        };
+        if rest.starts_with(&dest) {
+            let end = start + dest.len();
+            let bracketed = markdown[..start].ends_with('<');
+            let written = if bracketed {
+                fresh
+                    .trim_start_matches('<')
+                    .trim_end_matches('>')
+                    .to_string()
+            } else {
+                fresh
+            };
+            edits.push((start..end, written));
+        }
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    let mut out = markdown.to_string();
+    for (range, text) in edits.into_iter().rev() {
+        out.replace_range(range, &text);
+    }
+    Some(out)
+}
+
+/// The link from a writing in `from_dir` to `target`, both content-relative.
+fn link(from_dir: &str, target: &str) -> String {
+    let from: Vec<&str> = from_dir.split('/').filter(|s| !s.is_empty()).collect();
+    let to: Vec<&str> = target.split('/').filter(|s| !s.is_empty()).collect();
+    let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let mut parts = vec![".."; from.len() - shared];
+    parts.extend(&to[shared..]);
+    let path = parts.join("/");
+    // A space or a bracket would end a bare destination early.
+    if path.contains([' ', '(', ')']) {
+        format!("<{path}>")
+    } else {
+        path
+    }
+}
+
+/// `dir` joined with the relative `path`, `.` and `..` worked out; `None`
+/// when it climbs out of the content folder.
+fn normalize(dir: &str, path: &str) -> Option<String> {
+    let mut parts: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// The folder a content-relative name is in, `""` at the top.
+fn dir_of(name: &str) -> &str {
+    name.rsplit_once('/').map_or("", |(dir, _)| dir)
+}
+
+/// The binder a content-relative name is in, `""` at the top.
+fn binder_of(name: &str) -> &str {
+    name.split_once('/').map_or("", |(binder, _)| binder)
+}
+
+fn has_scheme(source: &str) -> bool {
+    source.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.len() > 1
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    })
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let escaped = (bytes[i] == b'%')
+            .then(|| value.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        if let Some(byte) = escaped {
+            out.push(byte);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The extension for a picture's bytes, by their signature.
+fn sniff(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        None
+    }
+}
+
+/// A file name made safe and short: lower case letters, digits and dashes.
+fn slug(hint: &str) -> String {
+    let stem = Path::new(hint)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let mut out = String::new();
+    for c in stem.chars().flat_map(char::to_lowercase) {
+        if c.is_alphanumeric() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+        if out.chars().count() >= 40 {
+            break;
+        }
+    }
+    let out = out.trim_end_matches('-');
+    if out.is_empty() {
+        "image".to_string()
+    } else {
+        out.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
+
+    #[test]
+    fn a_picture_goes_in_its_binders_images_folder() {
+        let dir = tempfile_dir();
+        let root = dir.path();
+        let link = save(root, "Novel/Part 1/Scene.md", PNG, "My Harbour (dawn).png").unwrap();
+        assert!(link.starts_with("../Images/my-harbour-dawn-"), "{link}");
+        assert!(link.ends_with(".png"));
+        let file = root.join("Novel").join(link.trim_start_matches("../"));
+        assert_eq!(std::fs::read(&file).unwrap(), PNG);
+
+        // The same bytes again: the same file, nothing new.
+        let again = save(root, "Novel/Other.md", PNG, "My Harbour (dawn).png").unwrap();
+        assert_eq!(again, link.trim_start_matches("../"));
+        assert_eq!(
+            std::fs::read_dir(root.join("Novel/Images"))
+                .unwrap()
+                .count(),
+            1
+        );
+
+        let loose = save(root, "Note.md", PNG, "").unwrap();
+        assert!(loose.starts_with("Images/image-"), "{loose}");
+        assert!(save(root, "Note.md", b"not a picture", "x").is_err());
+    }
+
+    #[test]
+    fn sources_resolve_against_the_writing() {
+        let dir = Path::new("/c/Novel/Part 1");
+        assert_eq!(
+            resolve(dir, "../Images/a%20b.png"),
+            Some(PathBuf::from("/c/Novel/Part 1/../Images/a b.png"))
+        );
+        assert_eq!(
+            resolve(dir, "/abs/x.png"),
+            Some(PathBuf::from("/abs/x.png"))
+        );
+        assert_eq!(
+            resolve(dir, "file:///abs/x.png"),
+            Some(PathBuf::from("/abs/x.png"))
+        );
+        assert_eq!(resolve(dir, "https://example.com/x.png"), None);
+        assert_eq!(resolve(dir, "data:image/png;base64,AAAA"), None);
+    }
+
+    #[test]
+    fn a_moved_writing_still_finds_its_pictures() {
+        let dir = tempfile_dir();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("Novel/Images")).unwrap();
+        std::fs::write(root.join("Novel/Images/a.png"), PNG).unwrap();
+        let text = "Hi ![a](../Images/a.png \"t\") and ![w](https://x.org/w.png)\n";
+
+        // Deeper in the same binder: only the path changes.
+        let moved = relink(
+            root,
+            "Novel/Part 1/Scene.md",
+            "Novel/Part 1/Ch/Scene.md",
+            ("Novel/Part 1/Scene.md", "Novel/Part 1/Ch/Scene.md"),
+            text,
+        )
+        .unwrap();
+        assert_eq!(
+            moved,
+            "Hi ![a](../../Images/a.png \"t\") and ![w](https://x.org/w.png)\n"
+        );
+
+        // Into another binder: the picture is copied there.
+        let moved = relink(
+            root,
+            "Novel/Part 1/Scene.md",
+            "Other Book/Scene.md",
+            ("Novel/Part 1/Scene.md", "Other Book/Scene.md"),
+            text,
+        )
+        .unwrap();
+        assert!(moved.starts_with("Hi ![a](Images/a.png \"t\")"), "{moved}");
+        assert!(root.join("Other Book/Images/a.png").exists());
+
+        // A folder renamed around it: nothing to change.
+        assert_eq!(
+            relink(
+                root,
+                "Novel/Part 1/Scene.md",
+                "Novel/One/Scene.md",
+                ("Novel/Part 1", "Novel/One"),
+                text
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn links_with_spaces_are_bracketed() {
+        assert_eq!(link("A/B", "A/My pics/x.png"), "<../My pics/x.png>");
+        assert_eq!(link("", "Images/x.png"), "Images/x.png");
+    }
+
+    #[test]
+    fn only_pictures_in_images_folders_are_image_names() {
+        assert!(is_image_name("Novel/Images/a.PNG"));
+        assert!(is_image_name("Images/a.webp"));
+        assert!(!is_image_name("Novel/Ch/Images/a.png"));
+        assert!(!is_image_name("Novel/Images/notes.md"));
+        assert!(!is_image_name("a.png"));
+    }
+
+    #[test]
+    fn listing_finds_pictures_in_every_images_folder() {
+        let dir = tempfile_dir();
+        let root = dir.path();
+        save(root, "Novel/Scene.md", PNG, "a").unwrap();
+        save(root, "Note.md", PNG, "b").unwrap();
+        std::fs::write(root.join("Novel/Images/.x.png.partial"), PNG).unwrap();
+        std::fs::write(root.join("Novel/Images/notes.txt"), "x").unwrap();
+        let mut names: Vec<String> = list(root).unwrap().into_iter().map(|(n, _)| n).collect();
+        names.sort();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(names[0].starts_with("Images/b-"));
+        assert!(names[1].starts_with("Novel/Images/a-"));
+    }
+
+    fn tempfile_dir() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+}

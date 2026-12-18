@@ -261,7 +261,7 @@ fn collect_folders(
 
             relative_dir.push(dir_name);
             let folder = relative_dir.join("/");
-            if crate::codex::is_codex_folder(&folder) {
+            if crate::codex::is_codex_folder(&folder) || crate::images::is_images_folder(&folder) {
                 relative_dir.pop();
                 continue;
             }
@@ -283,8 +283,13 @@ pub fn list_binders(directory: &Path) -> Result<Vec<String>, FileError> {
 
         if path.is_dir() {
             if let Some(name) = path.file_name().and_then(OsStr::to_str) {
-                // A top-level `Codex` folder is the shared codex, not a binder.
-                if !name.starts_with('.') && name != crate::codex::CODEX_DIR {
+                // A top-level `Codex` folder is the shared codex, and a
+                // top-level `Images` the loose writings' pictures: neither is
+                // a binder.
+                if !name.starts_with('.')
+                    && name != crate::codex::CODEX_DIR
+                    && name != crate::images::IMAGES_DIR
+                {
                     binders.push(name.to_string());
                 }
             }

@@ -11,7 +11,7 @@ use crate::error::{EditorError, Result};
 use crate::fragment::Fragment;
 use crate::history::History;
 use crate::ids::{BlockId, IdGenerator};
-use crate::inline::{Inline, InlineContent, Link, MarkSet};
+use crate::inline::{ImageNode, Inline, InlineContent, Link, MarkSet};
 use crate::markdown;
 use crate::node::{Block, BlockKind, ColumnAlignment, ListItem, TableCell, TableNode, TableRow};
 use crate::selection::{Position, SelectionRange};
@@ -299,6 +299,12 @@ impl Editor {
             EditorCommand::InsertTableRow { before } => self.insert_table_row(before),
             EditorCommand::InsertTableColumn { before } => self.insert_table_column(before),
             EditorCommand::SetLink { url } => self.set_link(url),
+            EditorCommand::InsertFigure(image) => self.insert_figure(image),
+            EditorCommand::SetImage {
+                block,
+                offset,
+                image,
+            } => self.set_image(block, offset, image),
             EditorCommand::InsertParagraph => {
                 self.insert_block_after_caret(BlockKind::paragraph(""), true)
             }
@@ -376,6 +382,11 @@ impl Editor {
         // sentence into the middle of a heading leaves one heading, and the
         // marks the Markdown carried come with it.
         if let [block] = blocks.as_slice() {
+            // A picture on its own line arrives as one, after the caret's block.
+            if let Some(image) = block.figure().filter(|_| self.selection.is_collapsed()) {
+                let transaction = self.insert_figure(image.clone())?;
+                return self.commit(transaction, PASTE, created_at);
+            }
             if let BlockKind::Paragraph { content } = &block.kind {
                 let content = restore_edge_spaces(content.clone(), &source);
                 let transaction = self.insert_content(content, String::new())?;
@@ -446,7 +457,8 @@ impl Editor {
         if matches!(
             blocks.first().map(|b| &b.kind),
             Some(BlockKind::Paragraph { .. })
-        ) {
+        ) && blocks.first().and_then(Block::figure).is_none()
+        {
             let first = blocks.remove(0);
             if let BlockKind::Paragraph { content } = first.kind {
                 lead = join_content(&lead, &content);
@@ -483,9 +495,10 @@ impl Editor {
             .unwrap_or(self.selection.head);
 
         if !tail.is_empty() {
+            let figure = blocks.last().and_then(Block::figure).is_some();
             match blocks.last_mut().map(|block| &mut block.kind) {
                 // The text after the caret joins the last pasted paragraph.
-                Some(BlockKind::Paragraph { content }) => {
+                Some(BlockKind::Paragraph { content }) if !figure => {
                     *content = join_content(content, &tail);
                 }
                 // Nothing to join it to — the paste ended in a list, a table,
@@ -792,7 +805,19 @@ impl Editor {
 
     /// Replaces the selection with `content`, or with `text` carrying the marks
     /// and link in force at the insertion point when `content` is empty.
-    fn insert_content(&self, content: InlineContent, text: String) -> Result<Transaction> {
+    fn insert_content(&mut self, content: InlineContent, text: String) -> Result<Transaction> {
+        // Beside a figure, what is typed starts a paragraph of its own above
+        // or below it, so the picture stays on a line of its own.
+        let at = self.selection.head;
+        if self.selection.is_collapsed()
+            && self
+                .document
+                .block(at.block)
+                .and_then(Block::figure)
+                .is_some()
+        {
+            return self.beside_figure(at, content, text);
+        }
         if self.caret_holds_code()
             && content.is_empty()
             && self.selection.single_block_range().is_some()
@@ -1175,6 +1200,26 @@ impl Editor {
         self.content_of(block)?;
 
         let joint = self.document.block_len(previous);
+        // A figure joined to text would put the picture in a line of words.
+        // Unless one side is empty, the delete goes no further than the seam:
+        // onto the figure past it, selected so the next press removes it, or
+        // into the text past a figure the caret was beside.
+        let figure = |id: BlockId| self.document.block(id).and_then(Block::figure).is_some();
+        if (figure(previous) || figure(block)) && joint > 0 && self.document.block_len(block) > 0 {
+            let other = if self.selection.head.block == block {
+                previous
+            } else {
+                block
+            };
+            let selection = if figure(other) {
+                SelectionRange::new(Position::new(other, 0), Position::new(other, 1))
+            } else if other == previous {
+                SelectionRange::collapsed(Position::new(previous, joint))
+            } else {
+                SelectionRange::collapsed(Position::new(block, 0))
+            };
+            return Ok(Transaction::new(self.selection, selection));
+        }
         let (operations, caret) = self.join_ops(
             Position::new(previous, joint),
             Position::new(block, 0),
@@ -1485,6 +1530,87 @@ impl Editor {
             });
         }
         Ok(list[site.index..=last].to_vec())
+    }
+
+    /// A new paragraph holding `content` (or `text`) just above the figure
+    /// the caret is at the start of, or just below the one it is at the end
+    /// of. Nothing to insert still makes the paragraph, for the view to start
+    /// an input method's composition in.
+    fn beside_figure(
+        &mut self,
+        at: Position,
+        content: InlineContent,
+        text: String,
+    ) -> Result<Transaction> {
+        let content = if content.is_empty() {
+            let marks = self.pending_marks.unwrap_or(MarkSet::NONE);
+            if text.is_empty() {
+                InlineContent::empty()
+            } else {
+                InlineContent::new(vec![Inline::marked(text, marks)])
+            }
+        } else {
+            content
+        };
+        let length = content.len();
+        let site = self.site(at.block)?;
+        let index = if at.offset == 0 {
+            site.index
+        } else {
+            site.index + 1
+        };
+        let paragraph = self.document.new_block(BlockKind::Paragraph { content });
+        let caret = Position::new(paragraph.id, length);
+        let insert = self.splice(site, index, index, vec![paragraph])?;
+        Ok(Transaction::new(self.selection, SelectionRange::collapsed(caret)).with(insert))
+    }
+
+    /// See [`EditorCommand::SetImage`].
+    fn set_image(&self, block: BlockId, offset: usize, image: ImageNode) -> Result<Transaction> {
+        let content = self.content_of(block)?;
+        if !matches!(
+            content.slice(offset, offset + 1).pieces(),
+            [Inline::Image(_)]
+        ) {
+            return Err(EditorError::Unsupported("no image there"));
+        }
+        Ok(
+            Transaction::new(self.selection, self.selection).with(Operation::ReplaceInline {
+                block,
+                start: offset,
+                end: offset + 1,
+                content: InlineContent::new(vec![Inline::Image(image)]),
+            }),
+        )
+    }
+
+    /// See [`EditorCommand::InsertFigure`].
+    fn insert_figure(&mut self, image: ImageNode) -> Result<Transaction> {
+        let at = self.selection.head.block;
+        let block = self
+            .document
+            .block(at)
+            .ok_or(EditorError::NoSuchBlock(at))?;
+        let kind = BlockKind::Paragraph {
+            content: InlineContent::new(vec![Inline::Image(image)]),
+        };
+        // An empty paragraph is where the writer meant the picture to go.
+        if matches!(&block.kind, BlockKind::Paragraph { content } if content.is_empty()) {
+            let caret = Position::new(at, 1);
+            return Ok(
+                Transaction::new(self.selection, SelectionRange::collapsed(caret)).with(
+                    Operation::ReplaceBlock {
+                        block: at,
+                        with: Box::new(Block::new(at, kind)),
+                    },
+                ),
+            );
+        }
+        let site = self.site(at)?;
+        let figure = self.document.new_block(kind);
+        let caret = Position::new(figure.id, 1);
+        let insert = self.splice(site, site.index + 1, site.index + 1, vec![figure])?;
+        Ok(Transaction::new(self.selection, SelectionRange::collapsed(caret)).with(insert))
     }
 
     fn insert_block_after_caret(

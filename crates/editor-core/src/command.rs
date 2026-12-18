@@ -4,6 +4,7 @@
 //! the set of ways a document can change small enough to test, and means a
 //! second consumer of this engine gets the same editing behaviour for free.
 
+use crate::ids::BlockId;
 use crate::inline::{ImageNode, MarkSet};
 
 use crate::selection::SelectionRange;
@@ -128,6 +129,17 @@ pub enum EditorCommand {
     },
     /// Inserts an inline image at the caret.
     InsertImage(ImageNode),
+    /// Puts an image on a line of its own (a figure) after the block at the
+    /// caret, or in place of the caret's block when that is an empty
+    /// paragraph. The caret lands after the image.
+    InsertFigure(ImageNode),
+    /// Swaps the image at `offset` in `block` for `image`: a new
+    /// description, a new picture. The selection stays where it is.
+    SetImage {
+        block: BlockId,
+        offset: usize,
+        image: ImageNode,
+    },
     /// Inserts an empty paragraph after the block at the caret.
     InsertParagraph,
     /// Inserts a horizontal rule after the block at the caret.
@@ -177,7 +189,8 @@ impl EditorCommand {
             EditorCommand::InsertTableRow { .. } => "Table row",
             EditorCommand::InsertTableColumn { .. } => "Table column",
             EditorCommand::SetLink { .. } => "Link",
-            EditorCommand::InsertImage(_) => "Image",
+            EditorCommand::InsertImage(_) | EditorCommand::InsertFigure(_) => "Image",
+            EditorCommand::SetImage { .. } => "Image",
             EditorCommand::InsertParagraph => "Paragraph",
             EditorCommand::InsertThematicBreak => "Divider",
             EditorCommand::Undo => "Undo",

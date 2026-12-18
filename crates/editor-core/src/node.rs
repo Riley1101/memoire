@@ -30,6 +30,20 @@ impl Block {
         }
     }
 
+    /// The image, when this is a paragraph holding nothing else: a figure,
+    /// the way Markdown writes a picture on its own line. Its two caret
+    /// positions sit either side of the image, and text typed at either
+    /// goes into a paragraph of its own (see `Editor`), so it stays a figure.
+    pub fn figure(&self) -> Option<&ImageNode> {
+        match &self.kind {
+            BlockKind::Paragraph { content } => match content.pieces() {
+                [crate::inline::Inline::Image(image)] => Some(image),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub fn content_mut(&mut self) -> Option<&mut InlineContent> {
         match &mut self.kind {
             BlockKind::Paragraph { content } | BlockKind::Heading { content, .. } => Some(content),

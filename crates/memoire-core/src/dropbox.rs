@@ -7,7 +7,8 @@
 //!
 //! Files are compared by Dropbox's own `content_hash`, so a push or pull only
 //! moves the files that actually differ. Only `.md` files under the content
-//! directory participate, matching what the rest of the app treats as writing.
+//! directory participate, matching what the rest of the app treats as writing,
+//! and the pictures in binders' `Images` folders that writings show.
 
 use super::error::DropboxError;
 use super::fs::discover_files;
@@ -744,6 +745,10 @@ fn local_index(content_dir: &Path) -> Result<HashMap<String, (PathBuf, String)>,
         let bytes = std::fs::read(&file.path)?;
         index.insert(file.name.clone(), (file.path, content_hash(&bytes)));
     }
+    for (name, path) in crate::images::list(content_dir)? {
+        let bytes = std::fs::read(&path)?;
+        index.insert(name, (path, content_hash(&bytes)));
+    }
 
     Ok(index)
 }
@@ -787,7 +792,7 @@ async fn remote_index(folder: &str) -> Result<HashMap<String, (String, String)>,
                 continue;
             };
 
-            if !relative.ends_with(".md") {
+            if !relative.ends_with(".md") && !crate::images::is_image_name(relative) {
                 continue;
             }
 
@@ -983,14 +988,19 @@ async fn download_file(remote: &str, destination: &Path) -> Result<String, Dropb
     Ok(content_hash(&bytes))
 }
 
-/// `Novel/Chapter 1.md` -> `<content>/Novel/Chapter 1 (Dropbox conflict).md`.
+/// `Novel/Chapter 1.md` -> `<content>/Novel/Chapter 1 (Dropbox conflict).md`,
+/// and a picture likewise, keeping its own extension.
 fn conflict_copy_path(content_dir: &Path, relative: &str) -> PathBuf {
     let original = content_dir.join(relative);
     let stem = original
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("Untitled");
-    original.with_file_name(format!("{stem} (Dropbox conflict).md"))
+    let extension = original
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("md");
+    original.with_file_name(format!("{stem} (Dropbox conflict).{extension}"))
 }
 
 /// Uploads local files that are new or changed only locally, and deletes from
@@ -1248,6 +1258,10 @@ mod dropbox_tests {
         assert_eq!(
             conflict_copy_path(Path::new("/c"), "Novel/Chapter 1.md"),
             PathBuf::from("/c/Novel/Chapter 1 (Dropbox conflict).md")
+        );
+        assert_eq!(
+            conflict_copy_path(Path::new("/c"), "Novel/Images/a-1f2e3d.png"),
+            PathBuf::from("/c/Novel/Images/a-1f2e3d (Dropbox conflict).png")
         );
     }
 
