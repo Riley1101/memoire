@@ -341,6 +341,18 @@ impl SettingsScreen {
                         ))
                         .child(toggle("spellcheck", true, cx))
                         .into_any_element(),
+                    inset_row(theme)
+                        .child(row_label(
+                            theme,
+                            "Highlight codex names",
+                            Some(if cfg!(target_os = "macos") {
+                                "Underlines characters, places and things from the binder's codex. ⌘-click one to open its entry."
+                            } else {
+                                "Underlines characters, places and things from the binder's codex. Ctrl-click one to open its entry."
+                            }),
+                        ))
+                        .child(toggle("codexHighlight", false, cx))
+                        .into_any_element(),
                 ],
             )
             .into_any_element(),

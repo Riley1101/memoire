@@ -10,6 +10,7 @@ mod find;
 mod html_paste;
 mod input;
 mod links;
+mod mentions;
 pub use links::DOC_REF_PREFIX;
 
 mod popover;
@@ -269,6 +270,10 @@ pub struct EditorView {
     /// Each block's misspelled words (char ranges), with the text and the
     /// checker version they were found for.
     spelled: RefCell<HashMap<BlockId, Spelled>>,
+    /// The codex entries this writing's names are found in, and each text
+    /// block's mentions of them.
+    codex: Option<Rc<mentions::Codex>>,
+    mentioned: RefCell<HashMap<BlockId, mentions::Mentioned>>,
     /// The spelling menu a right-click on a misspelled word opened.
     spelling: Option<Spelling>,
     /// Its name in the library, which its version history is kept under.
@@ -332,6 +337,11 @@ struct LinkForm {
 pub struct OpenWriting(pub String);
 
 impl EventEmitter<OpenWriting> for EditorView {}
+
+/// Asks the shell to open a codex entry, by its path in the library.
+pub struct OpenCodexEntry(pub String);
+
+impl EventEmitter<OpenCodexEntry> for EditorView {}
 
 /// The writing was saved, and its version recorded.
 pub struct Saved;
@@ -427,6 +437,8 @@ impl EditorView {
             anchor: Rc::default(),
             link: None,
             spelled: RefCell::default(),
+            codex: None,
+            mentioned: RefCell::default(),
             spelling: None,
             library_name: None,
             front,
@@ -1911,6 +1923,19 @@ impl EditorView {
             self.open_link(&link.href, cx);
             return;
         }
+        // …and opens a codex entry a name it's on belongs to.
+        if event.modifiers.secondary(cx)
+            && cx
+                .global::<crate::store::Store>()
+                .writing_flag("codexHighlight", false)
+            && let Some(path) = self
+                .block(at.block)
+                .and_then(|b| self.mention_at(b, at.offset))
+                .map(|entity| entity.path.clone())
+        {
+            cx.emit(OpenCodexEntry(path));
+            return;
+        }
         if event.click_count == 2 {
             let word = text::word_at(&self.engine_text(at.block), at.offset);
             self.select(
@@ -2496,6 +2521,15 @@ impl EditorView {
                 .map(to_bytes)
                 .collect()
         });
+        let mentioned: Vec<Range<usize>> = if frame.mentions {
+            self.mentions_in(block)
+                .into_iter()
+                .map(|(range, _)| to_bytes(range))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mention_color = look.color;
         let squiggle = frame.prose.misspelled;
         let runs = runs(&display, &look, &frame.prose, selected_bytes.clone());
         let styled = StyledText::new(display.text.clone()).with_runs(runs);
@@ -2540,6 +2574,16 @@ impl EditorView {
                             .borrow_mut()
                             .insert(id, figure::Laid::Text(layout.clone()));
                         let line_height = layout.line_height();
+                        for range in &mentioned {
+                            mentions::paint(
+                                window,
+                                &layout,
+                                range.clone(),
+                                bounds,
+                                font_size,
+                                mention_color,
+                            );
+                        }
                         for (range, current) in &found {
                             let color = if *current { found_current } else { found_color };
                             for rect in range_rects(&layout, range.clone(), bounds, line_height) {
@@ -2648,6 +2692,8 @@ struct Frame {
     popover: bool,
     /// Spellcheck, when it's on and its dictionary has loaded.
     spell: Option<crate::spell::Checker>,
+    /// Codex names are highlighted (`writing.codexHighlight`).
+    mentions: bool,
     /// Focus mode: the top-level block holding the caret, the one not dimmed.
     lit: Option<BlockId>,
     /// The text column's width and the window's height, which a figure is
@@ -2790,6 +2836,10 @@ impl Render for EditorView {
             caret: theme.colors().primary.into(),
             popover: popover.is_some(),
             spell: crate::spell::checker(cx),
+            mentions: self.codex.is_some()
+                && cx
+                    .global::<crate::store::Store>()
+                    .writing_flag("codexHighlight", false),
             lit: self
                 .focus_mode
                 .then(|| self.top_level_of(selection.head.block))

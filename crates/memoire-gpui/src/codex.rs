@@ -25,6 +25,7 @@ use crate::icons::{IconName, icon};
 use crate::library::Library;
 use crate::theme::{self, Colors, Theme};
 use crate::toast::{self, Toast};
+use crate::trash::plural;
 use crate::ui::field::{FieldEvent, TextField};
 use crate::ui::{ButtonKind, Chrome, Tooltip};
 
@@ -251,9 +252,22 @@ pub struct CodexScreen {
     /// closed one from outside was, so it doesn't reopen it.
     menu: Option<Menu>,
     menu_closed_at: Option<Point<Pixels>>,
+    /// An entry just renamed whose old name the writings still use.
+    renamed: Option<Renamed>,
+    finding_renamed: Option<Task<()>>,
     focus: FocusHandle,
     scroll: ScrollHandle,
     _search: Subscription,
+}
+
+/// An entry renamed from `from` to `to`, and the writings that still say
+/// `from`, with how often.
+struct Renamed {
+    path: String,
+    from: String,
+    to: String,
+    mode: MatchMode,
+    writings: Vec<(String, PathBuf, usize)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -296,6 +310,8 @@ impl CodexScreen {
             counting: None,
             menu: None,
             menu_closed_at: None,
+            renamed: None,
+            finding_renamed: None,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             _search: subscription,
@@ -480,6 +496,13 @@ impl CodexScreen {
         cx.notify();
     }
 
+    /// Opens the entry at `path` (content-relative), as a click on it would.
+    pub fn show_entry(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(entry) = self.entries.iter().find(|e| e.path == path).cloned() {
+            self.open_entry(&entry, window, cx);
+        }
+    }
+
     /// A blank sheet of `kind`, its name field ready.
     fn start_new(&mut self, kind: EntityKind, window: &mut Window, cx: &mut Context<Self>) {
         if !self.save(cx) {
@@ -523,8 +546,12 @@ impl CodexScreen {
             return false;
         }
         let path = sheet.path.clone();
+        let old_name = sheet.saved.name.trim().to_string();
         match codex::save_entity(&self.content_dir, &draft.input(), path.as_deref()) {
             Ok(saved) => {
+                if path.is_some() && !old_name.is_empty() && old_name != saved.name.trim() {
+                    self.find_renamed(&saved, old_name, cx);
+                }
                 if let Some(sheet) = &mut self.sheet {
                     sheet.path = Some(saved.path.clone());
                     sheet.saved = Draft::of(&saved);
@@ -544,6 +571,106 @@ impl CodexScreen {
                 false
             }
         }
+    }
+
+    /// Looks, off the main thread, for writings that still use an entry's
+    /// old name: its binder's, or every writing for a shared entry.
+    fn find_renamed(&mut self, saved: &Entry, from: String, cx: &mut Context<Self>) {
+        self.renamed = None;
+        let writings: Vec<(String, PathBuf)> = match &saved.scope {
+            Some(binder) => self
+                .library
+                .inside(binder)
+                .map(|w| (w.name.clone(), w.path.clone()))
+                .collect(),
+            None => self
+                .library
+                .writings
+                .iter()
+                .map(|w| (w.name.clone(), w.path.clone()))
+                .collect(),
+        };
+        let (path, to, mode) = (
+            saved.path.clone(),
+            saved.name.trim().to_string(),
+            saved.match_mode,
+        );
+        self.finding_renamed = Some(cx.spawn(async move |screen, cx| {
+            let search = from.clone();
+            let found = cx
+                .background_executor()
+                .spawn(async move {
+                    writings
+                        .into_iter()
+                        .filter_map(|(name, path)| {
+                            let text = std::fs::read_to_string(&path).ok()?;
+                            let n = codex::rename_mentions(&text, &search, "", mode).1;
+                            (n > 0).then_some((name, path, n))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = screen.update(cx, |screen, cx| {
+                screen.finding_renamed = None;
+                if !found.is_empty() {
+                    screen.renamed = Some(Renamed {
+                        path,
+                        from,
+                        to,
+                        mode,
+                        writings: found,
+                    });
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Changes the old name to the new one in every writing that still uses
+    /// it. Each one changed is saved as a new version, so its history can
+    /// take it back.
+    fn replace_renamed(&mut self, cx: &mut Context<Self>) {
+        let Some(renamed) = self.renamed.take() else {
+            return;
+        };
+        let (mut changed, mut failed) = (0, Vec::new());
+        for (name, path, _) in &renamed.writings {
+            let Ok(text) = crate::shell::read_writing(name, path, cx) else {
+                failed.push(name.clone());
+                continue;
+            };
+            let (fresh, n) =
+                codex::rename_mentions(&text, &renamed.from, &renamed.to, renamed.mode);
+            if n == 0 {
+                continue;
+            }
+            match std::fs::write(path, &fresh) {
+                Ok(()) => {
+                    cx.update_global::<crate::versions::Versions, _>(|versions, _| {
+                        versions.record(name, &fresh)
+                    });
+                    changed += 1;
+                }
+                Err(_) => failed.push(name.clone()),
+            }
+        }
+        let said = if failed.is_empty() {
+            Toast::success(format!(
+                "“{}” is now “{}” in {}",
+                renamed.from,
+                renamed.to,
+                plural(changed, "writing")
+            ))
+        } else {
+            Toast::error(format!(
+                "Couldn't change {}",
+                plural(failed.len(), "writing")
+            ))
+            .description(failed.join(", "))
+        };
+        toast::show(said, cx);
+        self.count_mentions(cx);
+        cx.notify();
     }
 
     fn delete(&mut self, cx: &mut Context<Self>) {
@@ -1359,6 +1486,56 @@ impl CodexScreen {
                 )
         });
 
+        let renamed = self
+            .renamed
+            .as_ref()
+            .filter(|r| sheet.path.as_deref() == Some(r.path.as_str()))
+            .map(|r| {
+                let mentions: usize = r.writings.iter().map(|(.., n)| n).sum();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded(px(10.))
+                    .bg(c.fill)
+                    .child(icon(IconName::Replace, 14., 1.6).text_color(c.muted_foreground))
+                    .child(div().flex_1().min_w_0().child(format!(
+                        "Renamed from “{}”. {} still {} “{}” {}.",
+                        r.from,
+                        plural(r.writings.len(), "writing"),
+                        if r.writings.len() == 1 { "says" } else { "say" },
+                        r.from,
+                        if mentions == 1 {
+                            "once".to_string()
+                        } else {
+                            format!("{mentions} times")
+                        },
+                    )))
+                    .child(
+                        crate::ui::button(
+                            "replace-renamed",
+                            None,
+                            format!("Change to “{}”", r.to),
+                            ButtonKind::Secondary,
+                            true,
+                            theme,
+                        )
+                        .on_click(cx.listener(|screen, _, _, cx| screen.replace_renamed(cx))),
+                    )
+                    .child(
+                        div()
+                            .id("dismiss-renamed")
+                            .cursor_pointer()
+                            .child(icon(IconName::X, 14., 1.5).text_color(c.muted_foreground))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.renamed = None;
+                                cx.notify();
+                            })),
+                    )
+            });
+
         let mut kinds = div().flex().flex_wrap().gap(px(4.));
         for (kind, label, ..) in KINDS {
             kinds = kinds.child(
@@ -1533,6 +1710,7 @@ impl CodexScreen {
             .max_w(px(680.))
             .child(name)
             .children(confirm)
+            .children(renamed)
             .child(
                 div()
                     .flex()

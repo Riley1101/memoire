@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::codex::{CodexEvent, CodexScreen};
-use crate::editor::{EditorView, OpenWriting, Saved};
+use crate::editor::{EditorView, OpenCodexEntry, OpenWriting, Saved};
 use crate::export_dialog::{ExportDialog, ExportEvent};
 use crate::history::{HistoryEvent, HistoryPanel};
 use crate::home::HomeScreen;
@@ -185,10 +185,18 @@ impl Shell {
     ) {
         let byline = writing::byline(&path, self.content_dir.as_deref());
         let document = editor_core::parse(name.as_str(), &text);
+        // The codex its names are looked up in: its binder's and the shared one.
+        let codex = self.content_dir.as_deref().and_then(|root| {
+            let binder = name.split_once('/').map(|(binder, _)| binder);
+            memoire_core::codex::list_entities(root, binder).ok()
+        });
         let editor = cx.new(|cx| {
             let mut editor = EditorView::new(document, Some(path), cx);
             editor.set_byline(byline);
             editor.set_library_name(name.clone());
+            if let Some(codex) = codex {
+                editor.set_codex(codex, cx);
+            }
             editor
         });
         // Each save is a new version in the history panel.
@@ -209,6 +217,18 @@ impl Shell {
                         .description(format!("There's no writing called “{name}”.")),
                     cx,
                 ),
+            },
+        )
+        .detach();
+        // ⌘-click on a codex name opens its entry.
+        cx.subscribe_in(
+            &editor,
+            window,
+            |shell, _, OpenCodexEntry(path), window, cx| {
+                shell.open_codex(window, cx);
+                if let Some((codex, _)) = &shell.codex {
+                    codex.update(cx, |codex, cx| codex.show_entry(path, window, cx));
+                }
             },
         )
         .detach();
@@ -1494,7 +1514,7 @@ fn relink_images(root: &Path, from: &str, to: &str, folder: bool, cx: &mut App) 
 
 /// A writing's text as the Tauri app reads it: its current version, else
 /// the file.
-fn read_writing(name: &str, path: &Path, cx: &mut App) -> std::io::Result<String> {
+pub(crate) fn read_writing(name: &str, path: &Path, cx: &mut App) -> std::io::Result<String> {
     let version = cx.update_global::<Versions, _>(|versions, _| versions.current(name));
     version.map_or_else(|| std::fs::read_to_string(path), Ok)
 }

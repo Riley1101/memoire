@@ -583,7 +583,14 @@ when the name, kind or scope changed; leaving the sheet or the page saves
 it too (`Shell::leave_pages`), and one with no name keeps the writer on it.
 Delete asks first, in a bar under the name. New entry offers the four kinds.
 
-Not yet: the Mentions matrix tab, AI suggestions for empty fields, the
-find-and-replace offer after a rename, and codex names highlighted in the
-editor. Type to
+Renaming an entry looks for writings that still use the old name (its
+binder's, or every writing for a shared entry) and offers to change them,
+whole words in the entry's case mode (`codex::rename_mentions`); each
+writing changed is saved as a version. With "Highlight codex names" on
+(`writing.codexHighlight`, off by default), the editor washes and
+underlines the binder's codex names (`editor/mentions.rs`, the same
+`codex::Matcher`), and ⌘-click (Ctrl elsewhere) on one opens its entry.
+
+Not yet: the Mentions matrix tab, AI suggestions for empty fields, and a
+codex name's summary on hover. Type to
 find moved to ⌘K.

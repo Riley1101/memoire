@@ -743,6 +743,42 @@ pub struct Mention {
     pub first: usize,
 }
 
+/// `text` with each mention of `from` changed to `to`, and how many there
+/// were: what renaming an entry offers to do to the writings. Found as an
+/// entry named `from` finds it (whole words, its case mode); an entry not
+/// found automatically still has its own name matched exactly.
+pub fn rename_mentions(text: &str, from: &str, to: &str, mode: MatchMode) -> (String, usize) {
+    let entry = Entity {
+        path: String::new(),
+        scope: None,
+        name: from.to_string(),
+        kind: EntityKind::Character,
+        aliases: Vec::new(),
+        summary: String::new(),
+        fields: Vec::new(),
+        relationships: Vec::new(),
+        match_mode: match mode {
+            MatchMode::Off => MatchMode::CaseSensitive,
+            mode => mode,
+        },
+        pinned: false,
+        notes: String::new(),
+    };
+    let hits = Matcher::new(&[entry]).find(text);
+    if hits.is_empty() {
+        return (text.to_string(), 0);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for hit in &hits {
+        out.push_str(&text[at..hit.start]);
+        out.push_str(to);
+        at = hit.end;
+    }
+    out.push_str(&text[at..]);
+    (out, hits.len())
+}
+
 pub fn detect(entities: &[Entity], text: &str) -> Vec<Mention> {
     let matcher = Matcher::new(entities);
     let mut by_entity: HashMap<usize, Mention> = HashMap::new();
@@ -1321,6 +1357,22 @@ pub fn build_context(entities: &[Entity], sources: &ContextSources, budget: usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rename_changes_whole_word_mentions_only() {
+        let text = "Kael met Kaelin. kael waved. Kael's sword.";
+        let (renamed, n) = rename_mentions(text, "Kael", "Kaelan", MatchMode::CaseSensitive);
+        assert_eq!(n, 2);
+        assert_eq!(renamed, "Kaelan met Kaelin. kael waved. Kaelan's sword.");
+        let (renamed, n) = rename_mentions(text, "Kael", "Kaelan", MatchMode::Insensitive);
+        assert_eq!(n, 3);
+        assert_eq!(renamed, "Kaelan met Kaelin. Kaelan waved. Kaelan's sword.");
+        assert_eq!(rename_mentions(text, "Kael", "X", MatchMode::Off).1, 2);
+        assert_eq!(
+            rename_mentions("Nobody", "Kael", "X", MatchMode::Off),
+            ("Nobody".into(), 0)
+        );
+    }
     use tempfile::tempdir;
 
     #[test]
