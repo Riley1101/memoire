@@ -220,6 +220,8 @@ pub struct EditorView {
     image_sizes: figure::Sizes,
     /// The form editing a figure's description, while it is open.
     alt: Option<figure::AltForm>,
+    /// A figure being resized by its handle, while the drag lasts.
+    resize: Option<figure::Resize>,
     /// The column Up and Down aim for, kept across short lines.
     goal_x: Option<Pixels>,
     selecting: bool,
@@ -400,6 +402,7 @@ impl EditorView {
             layouts: Rc::default(),
             image_sizes: Default::default(),
             alt: None,
+            resize: None,
             goal_x: None,
             selecting: false,
             drag_point: None,
@@ -1497,7 +1500,7 @@ impl EditorView {
             return Some(Popover::AltForm);
         }
         if let Some(block) = self.selected_figure() {
-            return (!self.selecting).then_some(Popover::Image(block));
+            return (!self.selecting && self.resize.is_none()).then_some(Popover::Image(block));
         }
         let selection = self.editor.selection();
         if let Some(spelling) = &self.spelling
@@ -1935,6 +1938,9 @@ impl EditorView {
     /// Seen anywhere in the window, so a drag that leaves the page keeps
     /// selecting.
     fn mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.resize.is_some() {
+            return self.resize_move(event, cx);
+        }
         if !self.selecting || event.pressed_button != Some(MouseButton::Left) {
             return;
         }
@@ -2006,6 +2012,7 @@ impl EditorView {
     }
 
     fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.finish_resize(cx);
         if self.selecting {
             self.selecting = false;
             self.drag_point = None;
@@ -2924,16 +2931,20 @@ impl Render for EditorView {
             .on_mouse_down(MouseButton::Right, cx.listener(Self::right_click))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
-            .cursor(CursorStyle::IBeam)
+            .cursor(if self.resize.is_some() {
+                CursorStyle::ResizeLeftRight
+            } else {
+                CursorStyle::IBeam
+            })
             .size_full()
             // `.font-writer` compiles to the serif in every flavour (the
             // `@theme inline` value, not the flavour's `--font-writer`).
             .text_color(body)
             .font_family(theme::SERIF)
             .child(blocks)
-            .when(self.selecting, |root| {
-                // A drag-select hears the pointer wherever it goes, as the
-                // root's own listener only does over the editor.
+            .when(self.selecting || self.resize.is_some(), |root| {
+                // A drag-select (or resize) hears the pointer wherever it
+                // goes, as the root's own listener only does over the editor.
                 let entity = cx.entity();
                 root.child(
                     canvas(

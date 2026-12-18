@@ -116,8 +116,14 @@ Pictures (`editor/figure.rs`). A paragraph holding only an image is a
 figure (`Block::figure` in `editor-core`): drawn as the picture, its own
 size shrunk to the column and to 70% of the window's height, its description
 (alt text) as a caption under it. Its two caret positions sit either side,
-drawn as a tall bar. A click selects it, with a menu (Description, Replace…,
-Show file, Remove); a double-click edits the description. Typing beside a
+drawn as a tall bar. A click selects it, with a menu (Description, sizes,
+Replace…, Show file, Remove); a double-click edits the description.
+
+A figure can be resized by dragging a handle on either side (it stays
+centred) or with the menu's Auto, Small, Medium and Full. The width is a
+percentage of the column, written after the alt text as Obsidian does:
+`![The quay|50%](…)` (`editor_core::split_width`). Exports drop it from the
+alt text; other Markdown apps show it as part of the description. Typing beside a
 figure starts a paragraph of its own, and a delete at its edge selects it
 rather than join it to text, so it stays a figure. A missing file or a
 picture on the web shows a card saying so.
@@ -133,8 +139,7 @@ copying pictures into the binder it lands in. Nothing deletes a picture no
 writing uses any more.
 
 An image amid text is drawn as a picture glyph, as GPUI's shaped text can't
-hold one. Not yet: resizing (Markdown has nowhere to keep a size), loading
-pictures from the web, and pictures in exports (they keep the alt text).
+hold one. Not yet: loading pictures from the web, and pictures in exports (they keep the alt text).
 
 ## Foundations (Phase 2)
 

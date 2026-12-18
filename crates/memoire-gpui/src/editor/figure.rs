@@ -53,8 +53,31 @@ pub(super) struct AltForm {
     _subscriptions: Vec<Subscription>,
 }
 
-/// The tallest a figure is drawn, as a share of the window's height.
+/// A figure being resized: dragging either handle sets its width, kept
+/// centred, so the width is twice the pointer's distance from the middle.
+pub(super) struct Resize {
+    block: BlockId,
+    centre: Pixels,
+    /// The column it's a share of.
+    measure: f32,
+    /// What it's drawn at now, in pixels.
+    width: f32,
+}
+
+/// The tallest a figure is drawn at its own size, as a share of the window's
+/// height. A width the writer chose is kept whatever the height.
 const MAX_HEIGHT: f32 = 0.7;
+
+/// The narrowest a figure can be made, as a share of the column.
+const MIN_WIDTH: u8 = 10;
+
+/// The size buttons in a figure's menu: a label and the width it sets.
+pub(super) const SIZES: [(&str, Option<u8>); 4] = [
+    ("Auto", None),
+    ("Small", Some(33)),
+    ("Medium", Some(50)),
+    ("Full", Some(100)),
+];
 
 /// Gap between a picture and the caret bar beside it.
 const CARET_GAP: f32 = 4.;
@@ -109,11 +132,23 @@ impl EditorView {
         let prose = &frame.prose;
         let file = self.image_file(&image.source);
         let natural = file.as_deref().and_then(|path| self.natural_size(path));
-        let (width, height) = match natural {
-            Some((w, h)) if w > 0. && h > 0. => {
+        // A width being dragged to, or the one chosen.
+        let chosen = self
+            .resize
+            .as_ref()
+            .filter(|resize| resize.block == block.id)
+            .map(|resize| resize.width)
+            .or_else(|| {
+                image
+                    .width
+                    .map(|percent| frame.measure * f32::from(percent) / 100.)
+            });
+        let (width, height) = match (natural, chosen) {
+            (Some((w, h)), Some(chosen)) if w > 0. && h > 0. => (chosen, chosen * h / w),
+            (Some((w, h)), None) if w > 0. && h > 0. => {
                 fit(w, h, frame.measure, frame.viewport * MAX_HEIGHT)
             }
-            _ => (frame.measure, em * 7.),
+            _ => (chosen.unwrap_or(frame.measure), em * 7.),
         };
         let alt: SharedString = image.alt.clone().into();
         let card_colors = (prose.code_bg, prose.counter, prose.rule);
@@ -148,6 +183,30 @@ impl EditorView {
         // The picture shows through: a wash of the selection, and a ring.
         let (tint, ring, caret_color) = (prose.selection.opacity(0.3), frame.caret, frame.caret);
         let anchor = (has_caret && frame.popover).then(|| self.anchor.clone());
+        let resizing = self.resize.as_ref().is_some_and(|r| r.block == id);
+        let handles = (whole && !crossed) || resizing;
+        let measure = frame.measure;
+        let handle = |side: &'static str| {
+            let entity = frame.entity.clone();
+            div()
+                .id(side)
+                .absolute()
+                .top(gpui::relative(0.5))
+                .mt(px(-18.))
+                .when(side == "resize-left", |h| h.left(px(-5.)))
+                .when(side == "resize-right", |h| h.right(px(-5.)))
+                .w(px(10.))
+                .h(px(36.))
+                .rounded(px(5.))
+                .border_2()
+                .border_color(gpui::white())
+                .bg(frame.caret)
+                .cursor(gpui::CursorStyle::ResizeLeftRight)
+                .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    entity.update(cx, |view, cx| view.start_resize(id, measure, cx));
+                })
+        };
         // A popover hangs below the caption, not over it.
         let caption = if image.alt.is_empty() { 0. } else { em * 1.9 };
         let overlay = canvas(
@@ -222,7 +281,12 @@ impl EditorView {
                     .h(px(height))
                     .max_w_full()
                     .child(picture)
-                    .child(overlay),
+                    .child(overlay)
+                    .when(handles, |frame| {
+                        frame
+                            .child(handle("resize-left"))
+                            .child(handle("resize-right"))
+                    }),
             )
             .when(!image.alt.is_empty(), |figure| {
                 figure.child(
@@ -367,8 +431,75 @@ impl EditorView {
 
     // ----- a selected figure's menu -----------------------------------------
 
+    // ----- resizing -----------------------------------------------------------
+
+    fn start_resize(&mut self, block: BlockId, measure: f32, cx: &mut Context<Self>) {
+        let Some(Laid::Figure(bounds)) = self.layouts.borrow().get(&block).cloned() else {
+            return;
+        };
+        self.alt = None;
+        self.resize = Some(Resize {
+            block,
+            centre: bounds.center().x,
+            measure,
+            width: f32::from(bounds.size.width),
+        });
+        cx.notify();
+    }
+
+    /// The pointer moved while resizing; a move with the button already up
+    /// (it was let go outside the window) ends it.
+    pub(super) fn resize_move(&mut self, event: &gpui::MouseMoveEvent, cx: &mut Context<Self>) {
+        if event.pressed_button != Some(gpui::MouseButton::Left) {
+            return self.finish_resize(cx);
+        }
+        let Some(resize) = &mut self.resize else {
+            return;
+        };
+        let narrowest = resize.measure * f32::from(MIN_WIDTH) / 100.;
+        resize.width = (f32::from((event.position.x - resize.centre).abs()) * 2.)
+            .clamp(narrowest, resize.measure);
+        cx.notify();
+    }
+
+    /// Lets go of a resize: its width, as a share of the column, kept.
+    pub(super) fn finish_resize(&mut self, cx: &mut Context<Self>) {
+        let Some(resize) = self.resize.take() else {
+            return;
+        };
+        let percent = (resize.width / resize.measure * 100.)
+            .round()
+            .clamp(f32::from(MIN_WIDTH), 100.) as u8;
+        self.set_image_width(resize.block, Some(percent), cx);
+        cx.notify();
+    }
+
+    /// Draws the figure at `width` percent of the column, or its own size.
+    pub(super) fn set_image_width(
+        &mut self,
+        block: BlockId,
+        width: Option<u8>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut image) = self.figure_in(block) else {
+            return;
+        };
+        if image.width == width {
+            return;
+        }
+        image.width = width;
+        self.apply(
+            EditorCommand::SetImage {
+                block,
+                offset: 0,
+                image,
+            },
+            cx,
+        );
+    }
+
     /// The figure in `block` and what it shows.
-    fn figure_in(&self, block: BlockId) -> Option<ImageNode> {
+    pub(super) fn figure_in(&self, block: BlockId) -> Option<ImageNode> {
         self.block(block)?.figure().cloned()
     }
 

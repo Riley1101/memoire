@@ -395,6 +395,9 @@ impl EditorView {
                     }),
                 ),
             )
+            .child(div().w(px(1.)).h(px(18.)).mx(px(4.)).bg(c.border))
+            .child(self.size_buttons(block, theme, cx))
+            .child(div().w(px(1.)).h(px(18.)).mx(px(4.)).bg(c.border))
             .child(
                 button("replace", IconName::Replace, "Replace…")
                     .on_click(cx.listener(move |view, _, _, cx| view.ask_replace_image(block, cx))),
@@ -407,6 +410,42 @@ impl EditorView {
                 button("remove", IconName::Trash2, "Remove")
                     .on_click(cx.listener(move |view, _, _, cx| view.remove_image(block, cx))),
             )
+            .into_any_element()
+    }
+
+    /// Preset widths for a figure, the one it's at lit. "Auto" is its own
+    /// size; a width dragged to that isn't a preset lights none.
+    fn size_buttons(
+        &self,
+        block: editor_core::BlockId,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = theme.colors();
+        let current = self.figure_in(block).and_then(|image| image.width);
+        div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .children(super::figure::SIZES.iter().map(|&(label, width)| {
+                let on = current == width;
+                div()
+                    .id(label)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(px(28.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .text_size(px(12.))
+                    .when(on, |b| b.bg(c.fill).text_color(c.foreground))
+                    .when(!on, |b| b.text_color(c.muted_foreground))
+                    .hover(|b| b.bg(c.fill).text_color(c.foreground))
+                    .child(label)
+                    .on_click(
+                        cx.listener(move |view, _, _, cx| view.set_image_width(block, width, cx)),
+                    )
+            }))
             .into_any_element()
     }
 
