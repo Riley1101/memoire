@@ -451,10 +451,12 @@ impl Builder<'_> {
                 }) => {
                     // The alt text is the events up to the image's close.
                     let alt = self.inline(events, TagEnd::Image).plain_text();
+                    let (alt, width) = crate::inline::split_width(&alt);
                     pieces.push(Inline::Image(ImageNode {
                         source: dest_url.to_string(),
-                        alt,
+                        alt: alt.to_string(),
                         title: (!title.is_empty()).then(|| title.to_string()),
+                        width,
                     }));
                 }
                 Event::Text(text) => pieces.push(Inline::Text {
@@ -680,8 +682,12 @@ fn image_to_markdown(image: &ImageNode) -> String {
         .as_ref()
         .map(|title| format!(" \"{}\"", title.replace('"', "\\\"")))
         .unwrap_or_default();
+    let width = image
+        .width
+        .map(|percent| format!("|{percent}%"))
+        .unwrap_or_default();
     format!(
-        "![{}]({}{title})",
+        "![{}{width}]({}{title})",
         escape_text(&image.alt, false),
         url(&image.source)
     )

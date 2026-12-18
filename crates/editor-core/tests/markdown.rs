@@ -124,6 +124,22 @@ fn parses_links_and_images() {
 }
 
 #[test]
+fn an_image_keeps_its_width_after_its_description() {
+    let document = parse("![The quay | 50%](quay.png)\n");
+    let image = document.blocks()[0].figure().expect("a figure");
+    assert_eq!(image.alt, "The quay");
+    assert_eq!(image.width, Some(50));
+    assert_canonical("![The quay|50%](quay.png)\n");
+    assert_canonical("![|33%](quay.png)\n");
+    // Not a width: part of the description.
+    for alt in ["a|b", "half|0%", "huge|120%", "plain|50"] {
+        let document = parse(&format!("![{alt}](quay.png)\n"));
+        let image = document.blocks()[0].figure().expect("a figure");
+        assert_eq!((image.alt.as_str(), image.width), (alt, None));
+    }
+}
+
+#[test]
 fn urls_with_spaces_are_bracketed() {
     let printed = assert_idempotent("[x](<a file.md>)\n");
     assert!(printed.contains("<a file.md>"), "got {printed:?}");

@@ -752,6 +752,8 @@ fn markdown_options() -> Options {
 fn clean_events(markdown: &str) -> Vec<Event<'_>> {
     let mut skip_link_end = Vec::new();
     let mut events = Vec::new();
+    // Where the open image's alt text starts in `events`.
+    let mut image_start = None;
     for event in Parser::new_ext(markdown, markdown_options()) {
         match event {
             Event::Start(Tag::Link { ref dest_url, .. }) => {
@@ -766,8 +768,13 @@ fn clean_events(markdown: &str) -> Vec<Event<'_>> {
                     events.push(event);
                 }
             }
-            // Images point at files we don't bundle; keep the alt text only.
-            Event::Start(Tag::Image { .. }) | Event::End(TagEnd::Image) => {}
+            // Images point at files we don't bundle; keep the alt text only,
+            // without the width written after it.
+            Event::Start(Tag::Image { .. }) => image_start = Some(events.len()),
+            Event::End(TagEnd::Image) => {
+                let start = image_start.take().unwrap_or(events.len());
+                strip_image_width(&mut events, start);
+            }
             Event::Html(ref raw) | Event::InlineHtml(ref raw) => {
                 if raw.trim_start().starts_with("<p class=\"separator\">") {
                     events.push(event);
@@ -779,6 +786,29 @@ fn clean_events(markdown: &str) -> Vec<Event<'_>> {
         }
     }
     events
+}
+
+/// Takes `|50%` off the end of an image's alt text, the events from `start`:
+/// the trailing run of text is joined, so a split one is still seen.
+fn strip_image_width(events: &mut Vec<Event<'_>>, start: usize) {
+    let run = events[start..]
+        .iter()
+        .rposition(|event| !matches!(event, Event::Text(_)))
+        .map_or(start, |last| start + last + 1);
+    let text: String = events[run..]
+        .iter()
+        .filter_map(|event| match event {
+            Event::Text(text) => Some(text.as_ref()),
+            _ => None,
+        })
+        .collect();
+    if let (alt, Some(_)) = editor_core::split_width(&text) {
+        let alt = alt.to_string();
+        events.truncate(run);
+        if !alt.is_empty() {
+            events.push(Event::Text(CowStr::from(alt)));
+        }
+    }
 }
 
 fn markdown_to_html(markdown: &str) -> String {
@@ -1624,6 +1654,16 @@ pub fn export(
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn exported_pictures_keep_their_description_without_its_width() {
+        let html = markdown_to_html(
+            "![The *quay* at dawn|50%](Images/q.png)\n\n![|33%](x.png)\n\n![a|b](y.png)\n",
+        );
+        assert!(html.contains("<em>quay</em> at dawn</p>"), "got {html}");
+        assert!(!html.contains('%'), "got {html}");
+        assert!(html.contains("<p>a|b</p>"), "got {html}");
+    }
 
     fn request(format: ExportFormat, items: Vec<ExportItem>) -> ExportRequest {
         ExportRequest {

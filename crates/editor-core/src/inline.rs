@@ -84,6 +84,10 @@ pub struct ImageNode {
     pub alt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// How wide it's drawn, as a percentage of the column; `None` for its
+    /// own size. Kept in Markdown after the alt text: `![The quay|50%](…)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u8>,
 }
 
 impl ImageNode {
@@ -92,7 +96,24 @@ impl ImageNode {
             source: source.into(),
             alt: String::new(),
             title: None,
+            width: None,
         }
+    }
+}
+
+/// Splits an image's Markdown alt text into its description and the width
+/// written after it: `"The quay|50%"` is `("The quay", Some(50))`. Anything
+/// else after a `|` is part of the description.
+pub fn split_width(alt: &str) -> (&str, Option<u8>) {
+    let width = alt.rsplit_once('|').and_then(|(text, size)| {
+        let percent: u8 = size.trim().strip_suffix('%')?.trim_end().parse().ok()?;
+        (1..=100)
+            .contains(&percent)
+            .then_some((text.trim_end(), percent))
+    });
+    match width {
+        Some((text, percent)) => (text, Some(percent)),
+        None => (alt, None),
     }
 }
 

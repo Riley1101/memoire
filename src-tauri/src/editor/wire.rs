@@ -687,6 +687,7 @@ impl WireCommand {
                 source,
                 alt,
                 title: None,
+                width: None,
             }),
             WireCommand::InsertParagraph => EditorCommand::InsertParagraph,
             WireCommand::InsertThematicBreak => EditorCommand::InsertThematicBreak,

@@ -70,7 +70,7 @@ pub use error::{EditorError, Result};
 pub use fragment::Fragment;
 pub use history::{History, NodeIndex};
 pub use ids::{BlockId, DocumentId};
-pub use inline::{ImageNode, Inline, InlineContent, Link, MarkSet};
+pub use inline::{split_width, ImageNode, Inline, InlineContent, Link, MarkSet};
 pub use markdown::{parse, to_markdown, DocumentSource};
 pub use node::{Block, BlockKind, ColumnAlignment, ListItem, TableCell, TableNode, TableRow};
 pub use selection::{Position, SelectionRange};

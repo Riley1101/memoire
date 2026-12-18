@@ -28,6 +28,7 @@ git2 = { version = "0.21", features = ["https", "vendored-libgit2", "vendored-op
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 reqwest = { version = "0.12", features = ["json", "stream"] }
 pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
+editor-core = { path = "../editor-core" }
 docx-rs = "0.4"
 epub-builder = { version = "0.8", default-features = false, features = ["zip-library"] }
 regex = "1"
