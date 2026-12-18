@@ -29,6 +29,11 @@ use serde_yaml::{Mapping, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+mod insights;
+pub use insights::{
+    near_misses, presence_notes, unknown_names, NameCandidate, NearMiss, PresenceNote,
+};
+
 /// Name of the folder that holds codex entries, in a binder or at the top level.
 pub const CODEX_DIR: &str = "Codex";
 
@@ -1158,6 +1163,54 @@ pub fn draft_message(entity: &Entity, keys: &[String], passages: &[Passage]) -> 
 }
 
 // -------------------------------------------------------
+//  CONTINUITY
+// -------------------------------------------------------
+
+/// Where a scene says something an entry's sheet contradicts.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Clash {
+    #[serde(default)]
+    pub entry: String,
+    /// What the sheet says.
+    #[serde(default)]
+    pub sheet: String,
+    /// What the scene says.
+    #[serde(default)]
+    pub writing: String,
+    /// 1-based, among the scene's paragraphs as `continuity_message` numbers them.
+    #[serde(default)]
+    pub paragraph: usize,
+}
+
+/// The model's answer to a continuity check.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Continuity {
+    #[serde(default)]
+    pub clashes: Vec<Clash>,
+}
+
+/// The user turn asking the model to check `scene` against the sheets of
+/// `entities` (the ones it names). The scene's non-empty paragraphs are
+/// numbered from 1, as `MentionSnippet::paragraph` counts them.
+pub fn continuity_message(entities: &[Entity], scene: &str) -> String {
+    let sheets = entities
+        .iter()
+        .map(|e| render_for_model(e, true))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let (_, body) = split_front_matter(scene);
+    let paragraphs = body
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .enumerate()
+        .map(|(i, p)| format!("[{}] {p}", i + 1))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    format!("<sheets>\n{sheets}\n</sheets>\n\n<scene>\n{paragraphs}\n</scene>")
+}
+
+// -------------------------------------------------------
 //  CHAT CONTEXT
 // -------------------------------------------------------
 
@@ -1357,6 +1410,27 @@ pub fn build_context(entities: &[Entity], sources: &ContextSources, budget: usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continuity_numbers_the_scene_and_gives_whole_sheets() {
+        let mut aria = entity("Aria", &[], MatchMode::CaseSensitive);
+        aria.fields.push(Field {
+            key: "scar".into(),
+            value: "left hand".into(),
+        });
+        let message = continuity_message(
+            &[aria],
+            "---\nstatus: draft\n---\nOne.\n\n\n\nTwo, with her right hand.",
+        );
+        assert!(message.contains("Scar: left hand"));
+        assert!(message.contains("[1] One.\n\n[2] Two, with her right hand."));
+        assert!(!message.contains("status"));
+        let parsed: Continuity = crate::providers::parse_json_reply(
+            r#"{"clashes":[{"entry":"Aria","sheet":"left hand","writing":"right hand","paragraph":2}]}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.clashes[0].paragraph, 2);
+    }
 
     #[test]
     fn a_rename_changes_whole_word_mentions_only() {

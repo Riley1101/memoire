@@ -136,6 +136,22 @@ Include every field you were asked for, using "" where the passages are silent.
 No explanation, no markdown, no extra text.
 "#;
 
+/// System prompt for checking a scene against the codex sheets of the entries
+/// it names. The user turn is built by `codex::continuity_message`.
+pub const CODEX_CONTINUITY_PROMPT: &str = r#"
+You help a novelist keep their story consistent with its reference sheets.
+You get the sheets for the characters, places, groups and things a scene names, and the scene, its paragraphs numbered.
+
+Rules:
+1. Report only where the scene plainly contradicts a sheet: a different eye colour, the scar on the other hand, a different name for someone's sister.
+2. Something the sheet doesn't mention is not a contradiction. Neither is a character changing, lying, or being described from another point of view.
+3. Quote both sides briefly, in a few words each.
+4. If nothing contradicts, return an empty list. That is the usual answer.
+
+Output ONLY JSON: {"clashes": [{"entry": "name as on the sheet", "sheet": "what the sheet says", "writing": "what the scene says", "paragraph": number}]}
+No explanation, no markdown, no extra text.
+"#;
+
 /// User turn for a note search. `{context}` is filled with `<excerpt note="...">` blocks
 /// (or a no-match notice) and `{question}` with the user's message.
 pub const RAG_CHAT_PROMPT: &str = r#"
