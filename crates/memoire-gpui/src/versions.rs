@@ -29,6 +29,11 @@ impl Versions {
         Self(tree)
     }
 
+    /// The folder the history is kept in; `None` for one kept in memory.
+    pub fn dir(&self) -> Option<std::path::PathBuf> {
+        self.0.dir().map(Path::to_path_buf)
+    }
+
     /// `read_writing`: the current version wins over the file, since a
     /// restored version is only written to the file at the next save.
     pub fn current(&mut self, name: &str) -> Option<String> {

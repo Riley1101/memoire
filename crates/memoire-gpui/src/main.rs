@@ -83,11 +83,16 @@ fn main() {
     // and its version history with it.
     if let Some(dir) = &content_dir {
         match memoire_core::trash::purge_expired(dir) {
-            Ok(gone) => versions.update(|history| {
-                for entry in &gone {
-                    memoire_core::trash::forget_history(&entry.id, history);
+            Ok(gone) => {
+                versions.update(|history| {
+                    for entry in &gone {
+                        memoire_core::trash::forget_history(&entry.id, history);
+                    }
+                });
+                if !gone.is_empty() {
+                    trash::tidy_pictures(dir, versions.dir());
                 }
-            }),
+            }
             Err(error) => eprintln!("memoire-gpui: can't tidy the trash: {error}"),
         }
     }

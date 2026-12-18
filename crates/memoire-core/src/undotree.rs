@@ -605,6 +605,16 @@ impl UndoTree {
         }
     }
 
+    /// The folder the histories are kept in, if any.
+    pub fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
+
+    /// Every writing that has a history, by name.
+    pub fn names(&self) -> Vec<String> {
+        self.index.keys().cloned().collect()
+    }
+
     pub fn get_history(&mut self, file_name: &str) -> Option<&History> {
         self.history_mut(file_name).map(|h| &*h)
     }

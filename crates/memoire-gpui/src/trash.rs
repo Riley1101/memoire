@@ -184,6 +184,7 @@ impl TrashScreen {
                         cx.update_global::<Versions, _>(|versions, _| {
                             versions.update(|history| trash::forget_history(&entry.id, history))
                         });
+                        tidy_pictures(&self.content_dir, cx.global::<Versions>().dir());
                         Toast::success(format!("Deleted “{}” forever", label(&entry.original_path)))
                     }
                     Err(error) => {
@@ -195,6 +196,7 @@ impl TrashScreen {
                         cx.update_global::<Versions, _>(|versions, _| {
                             versions.update(trash::forget_all_histories)
                         });
+                        tidy_pictures(&self.content_dir, cx.global::<Versions>().dir());
                         Toast::success(format!("Trash emptied: {} removed", plural(n, "item")))
                     }
                     Err(error) => {
@@ -618,6 +620,18 @@ impl Render for TrashScreen {
             .child(body)
             .children(self.footer(&theme, cx))
     }
+}
+
+/// Once something has left the trash for good: removes, off the main thread,
+/// the pictures no writing or version uses any more
+/// (`memoire_core::images::remove_unused` says which).
+pub fn tidy_pictures(content_dir: &std::path::Path, history: Option<std::path::PathBuf>) {
+    let content_dir = content_dir.to_path_buf();
+    std::thread::spawn(move || {
+        if let Err(error) = memoire_core::images::remove_unused(&content_dir, history.as_deref()) {
+            eprintln!("memoire-gpui: can't tidy unused pictures: {error}");
+        }
+    });
 }
 
 #[cfg(test)]

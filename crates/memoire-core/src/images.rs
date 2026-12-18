@@ -99,6 +99,98 @@ pub fn save(root: &Path, writing: &str, bytes: &[u8], hint: &str) -> io::Result<
     Ok(link(dir_of(writing), &format!("{dir}/{name}")))
 }
 
+/// Removes the pictures nothing uses any more, and returns them
+/// (content-relative name, path).
+///
+/// Only pictures the app saved (`save` names them `slug-123abc.ext`) are
+/// considered, so a file put in an images folder by hand is never touched,
+/// nor one saved in the last day (its writing may not be saved yet). One is
+/// in use while any writing links to it: in the library, in the trash
+/// (which can be restored), or in any version in the history at `history`.
+/// Matched by file name, which the hash makes unique.
+pub fn remove_unused(root: &Path, history: Option<&Path>) -> io::Result<Vec<(String, PathBuf)>> {
+    let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 60 * 60);
+    let mut unused: Vec<(String, PathBuf)> = list(root)?
+        .into_iter()
+        .filter(|(_, path)| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(is_saved_name)
+        })
+        .filter(|(_, path)| {
+            std::fs::metadata(path)
+                .and_then(|m| m.modified())
+                .is_ok_and(|modified| modified < day_ago)
+        })
+        .collect();
+    // Drops from `unused` each picture `text` links to.
+    fn keep_used(unused: &mut Vec<(String, PathBuf)>, text: &str) {
+        let decoded = text.contains('%').then(|| percent_decode(text));
+        unused.retain(|(_, path)| {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            !text.contains(name) && !decoded.as_deref().is_some_and(|d| d.contains(name))
+        });
+    }
+    let mut writings = Vec::new();
+    markdown_files(root, &mut writings);
+    for path in writings {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            keep_used(&mut unused, &text);
+        }
+    }
+    if let Some(history) = history.filter(|_| !unused.is_empty()) {
+        let mut tree = crate::undotree::UndoTree::load(history)?;
+        for name in tree.names() {
+            let Some(versions) = tree.get_history(&name) else {
+                continue;
+            };
+            for index in 0..versions.nodes.len() {
+                if let Some(text) = versions.content_of(crate::undotree::NodeIndex(index)) {
+                    keep_used(&mut unused, &text);
+                }
+            }
+        }
+    }
+    for (_, path) in &unused {
+        std::fs::remove_file(path)?;
+    }
+    Ok(unused)
+}
+
+/// A name `save` gives: a slug, a dash, six hex digits, a picture extension.
+fn is_saved_name(name: &str) -> bool {
+    let Some((stem, extension)) = name.rsplit_once('.') else {
+        return false;
+    };
+    let hash = stem.rsplit_once('-').map_or("", |(_, hash)| hash);
+    EXTENSIONS.contains(&extension)
+        && hash.len() == 6
+        && hash.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+}
+
+/// Every Markdown file under `dir`, the trash's included; other hidden
+/// folders (`.git`) are skipped.
+fn markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if path.is_dir() {
+            if !name.starts_with('.') || name == crate::trash::TRASH_DIR {
+                markdown_files(&path, out);
+            }
+        } else if name.ends_with(".md") {
+            out.push(path);
+        }
+    }
+}
+
 /// The file a writing's image source points at, for a writing in
 /// `writing_dir`. `None` for a picture on the web or embedded in the text.
 pub fn resolve(writing_dir: &Path, source: &str) -> Option<PathBuf> {
@@ -356,6 +448,65 @@ mod tests {
     use super::*;
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
+
+    #[test]
+    fn only_saved_pictures_nothing_uses_are_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let history = tempfile::tempdir().unwrap();
+        let at = |name: &str| root.path().join(name);
+        let picture = |name: &str, days_old: u64| {
+            let path = at(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, PNG).unwrap();
+            let when = std::time::SystemTime::now()
+                - std::time::Duration::from_secs(days_old * 24 * 60 * 60);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(when)
+                .unwrap();
+        };
+        picture("Novel/Images/used-aaaaaa.png", 3);
+        picture("Novel/Images/gone-bbbbbb.png", 3);
+        picture("Novel/Images/history-cccccc.png", 3);
+        picture("Novel/Images/trashed-dddddd.png", 3);
+        picture("Novel/Images/fresh-eeeeee.png", 0);
+        picture("Novel/Images/mine.png", 3);
+        picture("Images/top-ffffff.png", 3);
+        std::fs::write(at("Novel/A.md"), "![](Images/used-aaaaaa.png)").unwrap();
+        std::fs::create_dir_all(at(".trash/1/payload")).unwrap();
+        std::fs::write(
+            at(".trash/1/payload/B.md"),
+            "![](../Images/trashed-dddddd.png)",
+        )
+        .unwrap();
+        let mut tree = crate::undotree::UndoTree::load(history.path()).unwrap();
+        tree.add_change("Novel/A.md", "![](Images/history-cccccc.png)");
+        tree.add_change("Novel/A.md", "![](Images/used-aaaaaa.png)");
+        tree.save().unwrap();
+
+        let mut removed: Vec<String> = remove_unused(root.path(), Some(history.path()))
+            .unwrap()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        removed.sort();
+        assert_eq!(
+            removed,
+            ["Images/top-ffffff.png", "Novel/Images/gone-bbbbbb.png"]
+        );
+        assert!(!at("Novel/Images/gone-bbbbbb.png").exists());
+        for kept in [
+            "used-aaaaaa",
+            "history-cccccc",
+            "trashed-dddddd",
+            "fresh-eeeeee",
+        ] {
+            assert!(at(&format!("Novel/Images/{kept}.png")).exists(), "{kept}");
+        }
+        assert!(at("Novel/Images/mine.png").exists());
+    }
 
     #[test]
     fn a_picture_goes_in_its_binders_images_folder() {

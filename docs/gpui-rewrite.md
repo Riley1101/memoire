@@ -135,8 +135,11 @@ system file picker). `memoire_core::images` copies each into the binder's
 and the bytes' hash so the same picture is kept once, and the writing links
 to it relatively. `Images` folders are hidden from binders and reserved,
 Dropbox sync carries them, and moving a writing rewrites its image links,
-copying pictures into the binder it lands in. Nothing deletes a picture no
-writing uses any more.
+copying pictures into the binder it lands in. Once something leaves the
+trash for good (Delete forever, Empty Trash, the 30-day purge), pictures
+the app saved that no writing links to, in the library, the trash or any
+version, are removed (`images::remove_unused`); a file put in `Images` by
+hand, or saved in the last day, is never touched.
 
 An image amid text is drawn as a picture glyph, as GPUI's shaped text can't
 hold one. Not yet: loading pictures from the web.
