@@ -17,7 +17,8 @@ editor-core = { path = "../editor-core" }
 memoire-core = { path = "../memoire-core" }
 chrono = "0.4"
 gpui = "0.3"
-gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
+# `font-kit` is the macOS text system: without it the Mac build draws no text.
+gpui_platform = { version = "0.3", features = ["wayland", "x11", "font-kit"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 regex = "1"
 tokio = { version = "1", features = ["rt-multi-thread"] }
