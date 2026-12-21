@@ -204,6 +204,14 @@ pub struct EditorView {
     wide: bool,
     /// The word count and the revision it was taken at.
     words: Cell<Option<(u64, usize)>>,
+    /// Each text block's words, with the block as it was counted, so a
+    /// keystroke recounts only the block it changed.
+    block_words: RefCell<HashMap<BlockId, (Block, usize)>>,
+    /// The selection's word count, for the revision and selection it was
+    /// counted at: the toolbar asks on every frame, caret blinks included.
+    selection_words: Cell<Option<(u64, SelectionRange, usize)>>,
+    /// The character count and the revision it was taken at.
+    chars: Cell<Option<(u64, usize)>>,
     /// What the theme decorates: quote marks (not in Paper) and manuscript
     /// indents. Set each frame, so a theme change rebuilds `decorations`.
     decorate: Cell<Decorate>,
@@ -274,6 +282,8 @@ pub struct Heading {
     pub id: BlockId,
     pub level: u8,
     pub text: String,
+    /// Its list item.
+    item: usize,
 }
 
 /// Editing a link: the range it covers (or the caret a new one goes in), and
@@ -381,6 +391,9 @@ impl EditorView {
             blink_for: None,
             reveal_frames: 0,
             words: Cell::new(None),
+            block_words: RefCell::default(),
+            selection_words: Cell::new(None),
+            chars: Cell::new(None),
             decorate: Cell::new((true, false)),
             decorations: RefCell::new(None),
             byline: String::new(),
@@ -617,10 +630,9 @@ impl EditorView {
         if find.revision == Some(revision) {
             return;
         }
-        let order = text_blocks(self.editor.document());
-        let texts: Vec<_> = order
-            .iter()
-            .map(|id| (*id, self.engine_text(*id)))
+        let texts: Vec<_> = text_block_refs(self.editor.document())
+            .into_iter()
+            .map(|block| (block.id, text::engine_text(block).unwrap_or_default()))
             .collect();
         let matches = find::find_all(
             texts.iter().map(|(id, text)| (*id, text.as_str())),
@@ -770,11 +782,15 @@ impl EditorView {
             .document()
             .blocks()
             .iter()
-            .filter_map(|block| match &block.kind {
+            .enumerate()
+            .filter_map(|(ix, block)| match &block.kind {
                 BlockKind::Heading { level, .. } => Some(Heading {
                     id: block.id,
                     level: *level,
-                    text: self.engine_text(block.id).replace('\u{FFFC}', ""),
+                    text: text::engine_text(block)
+                        .unwrap_or_default()
+                        .replace('\u{FFFC}', ""),
+                    item: HEADER + ix,
                 }),
                 _ => None,
             })
@@ -790,9 +806,7 @@ impl EditorView {
         let first_drawn = self.drawn.get().map(|(first, _)| first);
         let mut active = None;
         for (i, heading) in headings.iter().enumerate() {
-            let Some(item) = self.item_of(heading.id) else {
-                continue;
-            };
+            let item = heading.item;
             let above = match self.list.bounds_for_item(item) {
                 Some(bounds) => bounds.top() <= threshold,
                 // Not laid out: above the page if before what was drawn.
@@ -862,36 +876,67 @@ impl EditorView {
         {
             return count;
         }
-        let count = text_blocks(self.editor.document())
-            .into_iter()
-            .map(|id| text::word_count(&self.engine_text(id)))
-            .sum();
+        let mut known = self.block_words.take();
+        let mut counted = HashMap::with_capacity(known.len());
+        let mut count = 0;
+        for block in text_block_refs(self.editor.document()) {
+            let entry = match known.remove(&block.id) {
+                Some((seen, words)) if seen == *block => (seen, words),
+                _ => {
+                    let words = text::engine_text(block).map_or(0, |t| text::word_count(&t));
+                    (block.clone(), words)
+                }
+            };
+            count += entry.1;
+            counted.insert(block.id, entry);
+        }
+        // Only the blocks still in the writing are kept.
+        *self.block_words.borrow_mut() = counted;
         self.words.set(Some((revision, count)));
         count
     }
 
     /// Characters other than whitespace, as the Svelte stats count them.
     pub fn char_count(&self) -> usize {
-        text_blocks(self.editor.document())
+        let revision = self.editor.revision();
+        if let Some((at, count)) = self.chars.get()
+            && at == revision
+        {
+            return count;
+        }
+        let count = text_block_refs(self.editor.document())
             .into_iter()
-            .map(|id| {
-                self.engine_text(id)
-                    .chars()
+            .filter_map(text::engine_text)
+            .map(|text| {
+                text.chars()
                     .filter(|c| !c.is_whitespace() && *c != '\u{FFFC}')
                     .count()
             })
-            .sum()
+            .sum();
+        self.chars.set(Some((revision, count)));
+        count
     }
 
     /// Words in the selection; 0 with none.
     pub fn selection_word_count(&self) -> usize {
         // A picture's description isn't counted in the writing's words.
-        if self.editor.selection().is_collapsed() || self.selected_figure().is_some() {
+        let selection = self.editor.selection();
+        if selection.is_collapsed() || self.selected_figure().is_some() {
             return 0;
         }
-        self.editor
+        let revision = self.editor.revision();
+        if let Some((at, of, count)) = self.selection_words.get()
+            && at == revision
+            && of == selection
+        {
+            return count;
+        }
+        let count = self
+            .editor
             .copy()
-            .map_or(0, |fragment| text::word_count(&fragment.to_plain_text()))
+            .map_or(0, |fragment| text::word_count(&fragment.to_plain_text()));
+        self.selection_words.set(Some((revision, selection, count)));
+        count
     }
 
     fn select(&mut self, anchor: Position, head: Position, cx: &mut Context<Self>) {
@@ -911,14 +956,24 @@ impl EditorView {
 
     /// The block as drawn, with the composition if the caret is in it.
     fn display_of(&self, id: BlockId) -> Option<BlockDisplay> {
+        self.display_for(self.block(id)?)
+    }
+
+    /// `display_of` for a block already in hand, which saves searching the
+    /// document for it: drawing does this for every block on screen.
+    fn display_for(&self, block: &Block) -> Option<BlockDisplay> {
         let head = self.editor.selection().head;
         let composition = self
             .composition
             .as_ref()
-            .filter(|_| head.block == id)
+            .filter(|_| head.block == block.id)
             .map(|c| (head.offset, c));
-        let decoration = self.decorations().get(&id).copied().unwrap_or_default();
-        BlockDisplay::of(self.block(id)?, composition, decoration)
+        let decoration = self
+            .decorations()
+            .get(&block.id)
+            .copied()
+            .unwrap_or_default();
+        BlockDisplay::of(block, composition, decoration)
     }
 
     /// The block's engine text: one char per offset.
@@ -2168,7 +2223,7 @@ impl EditorView {
     /// The block's misspelled words, as char ranges in its engine text;
     /// worked out again only when its text or the checker changes.
     fn misspelled_in(&self, block: &Block, checker: &crate::spell::Checker) -> Vec<Range<usize>> {
-        let text = self.engine_text(block.id);
+        let text = text::engine_text(block).unwrap_or_default();
         if let Some((version, seen, found)) = self.spelled.borrow().get(&block.id)
             && *version == checker.version
             && *seen == text
@@ -2569,8 +2624,9 @@ impl EditorView {
     /// layout back for hit-testing, and in the caret's block registers the
     /// platform input handler there, so the IME candidate window follows it.
     fn editable(&self, block: &Block, frame: &Frame, look: Look) -> impl IntoElement {
-        let display = self.display_of(block.id).expect("a text block");
-        let selected = frame.selected_in(block.id, self.engine_text(block.id).chars().count());
+        let display = self.display_for(block).expect("a text block");
+        let length = text::engine_text(block).unwrap_or_default().chars().count();
+        let selected = frame.selected_in(block.id, length);
         let selected_bytes = selected.map(|range| {
             text::char_to_byte(&display.text, display.display_offset(range.start))
                 ..text::char_to_byte(&display.text, display.display_offset(range.end))
@@ -3380,16 +3436,26 @@ impl Focusable for EditorView {
 /// The blocks a caret can go in, in document order. Tables are skipped until
 /// they are drawn as tables.
 fn text_blocks(document: &Document) -> Vec<BlockId> {
-    fn walk(blocks: &[&Block], out: &mut Vec<BlockId>) {
+    text_block_refs(document)
+        .into_iter()
+        .map(|b| b.id)
+        .collect()
+}
+
+/// The text blocks themselves, in order. Reading a whole writing goes
+/// through these rather than looking each id up: `Document::block` searches
+/// the tree, so a lookup per block is quadratic in the writing's length.
+fn text_block_refs(document: &Document) -> Vec<&Block> {
+    fn walk<'a>(blocks: Vec<&'a Block>, out: &mut Vec<&'a Block>) {
         for block in blocks {
             if block.kind.holds_text() {
-                out.push(block.id);
+                out.push(block);
             }
-            walk(&block.children(), out);
+            walk(block.children(), out);
         }
     }
     let mut out = Vec::new();
-    walk(&document.blocks().iter().collect::<Vec<_>>(), &mut out);
+    walk(document.blocks().iter().collect(), &mut out);
     out
 }
 
@@ -3436,5 +3502,69 @@ mod tests {
         );
         assert_eq!(first_words("Abcdef", 3), "Abc");
         assert_eq!(first_words("", 10), "");
+    }
+
+    #[gpui::test]
+    fn counts_reach_text_inside_quotes_lists_and_tables(cx: &mut gpui::TestAppContext) {
+        let markdown = "# Two words\n\nThree more words.\n\n> Quoted here.\n\n\
+                        - one\n  - nested two\n\n| a b | c |\n| --- | --- |\n| d | e f |\n";
+        let document = editor_core::parse("t.md", markdown);
+        let (view, cx) = cx.add_window_view(|_, cx| super::EditorView::new(document, None, cx));
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.word_count(), 2 + 3 + 2 + 3 + 6);
+            assert_eq!(
+                view.char_count(),
+                "Twowords".len()
+                    + "Threemorewords.".len()
+                    + "Quotedhere.".len()
+                    + "onenestedtwo".len()
+                    + "abcdef".len()
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn the_word_count_follows_edits_undo_and_redo(cx: &mut gpui::TestAppContext) {
+        use editor_core::{EditorCommand, Position, SelectionRange};
+        let document = editor_core::parse("t.md", "one two\n\nthree\n");
+        let (view, cx) = cx.add_window_view(|_, cx| super::EditorView::new(document, None, cx));
+        // The cached count against one made afresh.
+        let check = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |v, _| {
+                let fresh: usize = super::text_block_refs(v.editor.document())
+                    .into_iter()
+                    .filter_map(super::text::engine_text)
+                    .map(|t| super::text::word_count(&t))
+                    .sum();
+                assert_eq!(v.word_count(), fresh);
+                fresh
+            })
+        };
+        let apply = |command, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |v, cx| v.apply(command, cx));
+        };
+        assert_eq!(check(cx), 3);
+        let first = view.read_with(cx, |v, _| v.editor.document().blocks()[0].id);
+        let start = Position::new(first, 0);
+        apply(
+            EditorCommand::SetSelection(SelectionRange::new(start, start)),
+            cx,
+        );
+        apply(EditorCommand::InsertText("zero ".into()), cx);
+        assert_eq!(check(cx), 4);
+        // A new block, and words moved out of the old one.
+        apply(EditorCommand::SplitBlock, cx);
+        check(cx);
+        apply(EditorCommand::InsertText("and ".into()), cx);
+        assert_eq!(check(cx), 5);
+        apply(EditorCommand::Delete(editor_core::Direction::Backward), cx);
+        check(cx);
+        for _ in 0..4 {
+            apply(EditorCommand::Undo, cx);
+            check(cx);
+        }
+        assert_eq!(check(cx), 3);
+        apply(EditorCommand::Redo, cx);
+        check(cx);
     }
 }
