@@ -126,7 +126,7 @@ percentage of the column, written after the alt text as Obsidian does:
 alt text; other Markdown apps show it as part of the description. Typing beside a
 figure starts a paragraph of its own, and a delete at its edge selects it
 rather than join it to text, so it stays a figure. A missing file or a
-picture on the web shows a card saying so.
+picture that can't be had shows a card saying so.
 
 Pictures come in by paste (GPUI's clipboard does carry images), by dropping
 files on the writing, from the palette's "Insert image…" or `/image` (the
@@ -141,8 +141,15 @@ the app saved that no writing links to, in the library, the trash or any
 version, are removed (`images::remove_unused`); a file put in `Images` by
 hand, or saved in the last day, is never touched.
 
+A picture on the web (`http`, `https`) is fetched when its figure first
+comes into view (`images::download`, on the sync runtime: PNG, JPEG, GIF or
+WebP, up to 25 MB) and kept in memory for the rest of the run, shared by
+every writing; a card says so while it loads or if it can't be had. It
+isn't copied into the binder: the writing keeps the link, and the figure's
+menu opens it in the browser instead of showing a file.
+
 An image amid text is drawn as a picture glyph, as GPUI's shaped text can't
-hold one. Not yet: loading pictures from the web.
+hold one.
 
 Exports carry pictures (`memoire_core::export`): each writing's links are
 made absolute as it is loaded, then HTML embeds them, EPUB packs each file
@@ -569,28 +576,50 @@ one that changed. Dropped on a folder it still moves there.
 
 ## Codex
 
-`codex.rs`, a page in Home's place (the sidebar's Codex row, or ⌘K
-"Codex"), for the binder home is showing or the shared codex alone, picked
-from the chip beside the title. The shelf is cards in the library's page
-look, narrowed by kind chips and a search, each with how often the binder's
-writings name it (counted off the main thread with `codex::matrix`).
-Opening one gives the sheet the page: name, kind (switching swaps the empty
-template fields), where it belongs, aliases, summary, details,
-relationships, notes, the writings that mention it in book order (a click
-opens one), and the assistant's match mode and pin. Save, ↵ in a one-line
-field or ⌘S writes it through `codex::save_entity`, which moves the file
-when the name, kind or scope changed; leaving the sheet or the page saves
-it too (`Shell::leave_pages`), and one with no name keeps the writer on it.
-Delete asks first, in a bar under the name. New entry offers the four kinds.
+`codex/`, a page in Home's place (the sidebar's Codex row, or ⌘K "Codex"),
+with a sidebar of its own (`sidebar.rs`): the way home, the binder whose
+codex shows (or the shared codex alone), the overview, and every entry by
+kind with how often the writing names it (counted off the main thread with
+`codex::matrix`).
+
+The overview (`overview.rs`) is the binder's name, up to five things worth a
+look, and who is in which chapter: every entry against every chapter, a dot
+where it appears, darker the more it's named there. Worth a look draws on
+`codex::insights`: names the writing uses often with no entry (Add or
+Ignore), entries that are only a name so far, and who leaves the story or
+goes missing across chapters ("Not seen since chapter 7 of 12", "Missing
+only from chapter 4", "Away between chapters 3 and 6").
+
+One entry is read as a page in a single column (`entry.rs`): its name, a line
+on what it is and where it appears ("Character · in 9 of 12 chapters"), its
+summary as prose, then its sheet (fields, connections, notes) or, a tab
+away, its mentions in the writing in book order (a click opens one).
+Everything is edited where it stands; kind, scope, aliases, match mode and
+the assistant's pin are in the ⋯ menu. Save, ↵ in a one-line field or ⌘S
+writes it through `codex::save_entity`, which moves the file when the name,
+kind or scope changed; leaving the entry or the page saves it too
+(`Shell::leave_pages`), and one with no name keeps the writer on it. Delete
+asks first, in a bar under the name. New entry offers the four kinds.
+
+With the assistant set up, an entry the writing mentions that has empty
+fields offers "Draft what's empty from N mentions": the assistant fills
+those fields (and the summary, if there is none) from what the writing says,
+each suggestion kept or discarded one by one. A likely typo of the entry's
+name ("“Mirra” turns up twice, probably Mira") can be fixed wherever it's
+used, each changed writing saved as a version.
 
 Renaming an entry looks for writings that still use the old name (its
 binder's, or every writing for a shared entry) and offers to change them,
 whole words in the entry's case mode (`codex::rename_mentions`); each
-writing changed is saved as a version. With "Highlight codex names" on
-(`writing.codexHighlight`, off by default), the editor washes and
-underlines the binder's codex names (`editor/mentions.rs`, the same
-`codex::Matcher`), and ⌘-click (Ctrl elsewhere) on one opens its entry.
+writing changed is saved as a version.
 
-Not yet: the Mentions matrix tab, AI suggestions for empty fields, and a
-codex name's summary on hover. Type to
-find moved to ⌘K.
+In the editor, with "Highlight codex names" on (`writing.codexHighlight`,
+off by default), the binder's codex names are washed and underlined
+(`editor/mentions.rs`, the same `codex::Matcher`); resting the pointer on
+one shows a short card about it, and ⌘-click (Ctrl elsewhere) opens its
+entry. The scene panel lists the names the scene uses as chips that open
+their sheets, names the binder uses often with no entry as dashed chips that
+add one, and a continuity check: the assistant reads the scene against the
+sheets of the entries it names and lists each clash, which opens its sheet.
+
+Type to find is in ⌘K.
