@@ -191,6 +191,57 @@ fn markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The largest picture fetched from the web, in bytes.
+const MAX_DOWNLOAD: usize = 25 * 1024 * 1024;
+
+/// The address of a picture on the web (`http` or `https`), if `source` is one.
+pub fn web_address(source: &str) -> Option<&str> {
+    let source = source.trim();
+    let (scheme, rest) = source.split_once("://")?;
+    let web = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
+    (web && !rest.is_empty()).then_some(source)
+}
+
+/// Fetches a picture from the web: its bytes and their extension. Fails for
+/// anything that isn't a PNG, JPEG, GIF or WebP, or is over 25 MB. Needs a
+/// tokio runtime.
+pub async fn download(address: &str) -> Result<(Vec<u8>, &'static str), String> {
+    // Some hosts (Wikimedia among them) turn away a request that names no
+    // client.
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("Memoire/", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|error| error.to_string())?;
+    let mut response = client
+        .get(address)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|error| error.without_url().to_string())?;
+    let too_big = || format!("It's over {} MB.", MAX_DOWNLOAD / 1024 / 1024);
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_DOWNLOAD as u64)
+    {
+        return Err(too_big());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| error.without_url().to_string())?
+    {
+        if bytes.len() + chunk.len() > MAX_DOWNLOAD {
+            return Err(too_big());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let extension =
+        sniff(&bytes).ok_or_else(|| "It isn't a PNG, JPEG, GIF or WebP picture.".to_string())?;
+    Ok((bytes, extension))
+}
+
 /// The file a writing's image source points at, for a writing in
 /// `writing_dir`. `None` for a picture on the web or embedded in the text.
 pub fn resolve(writing_dir: &Path, source: &str) -> Option<PathBuf> {
@@ -448,6 +499,19 @@ mod tests {
     use super::*;
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
+
+    #[test]
+    fn only_http_and_https_are_web_addresses() {
+        assert_eq!(
+            web_address(" https://x.org/a.png "),
+            Some("https://x.org/a.png")
+        );
+        assert_eq!(web_address("HTTP://x.org/a.png"), Some("HTTP://x.org/a.png"));
+        assert_eq!(web_address("https://"), None);
+        assert_eq!(web_address("file:///tmp/a.png"), None);
+        assert_eq!(web_address("data:image/png;base64,AA"), None);
+        assert_eq!(web_address("Images/a.png"), None);
+    }
 
     #[test]
     fn only_saved_pictures_nothing_uses_are_removed() {

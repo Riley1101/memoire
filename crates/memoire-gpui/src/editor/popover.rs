@@ -402,10 +402,20 @@ impl EditorView {
                 button("replace", IconName::Replace, "Replace…")
                     .on_click(cx.listener(move |view, _, _, cx| view.ask_replace_image(block, cx))),
             )
-            .child(
-                button("reveal", IconName::Folder, "Show file")
-                    .on_click(cx.listener(move |view, _, _, cx| view.reveal_image(block, cx))),
-            )
+            .child({
+                // A picture on the web opens in the browser; one on disk shows
+                // in the file manager.
+                let web = self.figure_in(block).is_some_and(|image| {
+                    memoire_core::images::web_address(&image.source).is_some()
+                });
+                let (glyph, label) = if web {
+                    (IconName::ExternalLink, "Open in browser")
+                } else {
+                    (IconName::Folder, "Show file")
+                };
+                button("reveal", glyph, label)
+                    .on_click(cx.listener(move |view, _, _, cx| view.reveal_image(block, cx)))
+            })
             .child(
                 button("remove", IconName::Trash2, "Remove")
                     .on_click(cx.listener(move |view, _, _, cx| view.remove_image(block, cx))),

@@ -8,15 +8,20 @@
 //! folder (`memoire_core::images`) and linked relatively, so the writing
 //! stays plain Markdown.
 //!
+//! A picture on the web is fetched once a run, when its figure first shows,
+//! and kept in memory for every writing that shows it.
+//!
 //! An image amid text stays a placeholder: GPUI's shaped text can't hold one.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use editor_core::{Block, BlockId, EditorCommand, ImageNode, Position};
 use gpui::{
-    AnyElement, Bounds, Context, ElementInputHandler, Entity, Focusable, IntoElement, ObjectFit,
+    AnyElement, Bounds, Context, ElementInputHandler, Entity, Focusable, ImageSource, IntoElement,
+    ObjectFit,
     ParentElement, PathPromptOptions, Pixels, SharedString, Styled, StyledImage, Subscription,
     TextLayout, Window, canvas, div, fill, img, point, prelude::*, px, size,
 };
@@ -45,6 +50,48 @@ impl Laid {
 
 /// A picture's size in pixels, read from its file's header once.
 pub(super) type Sizes = RefCell<HashMap<PathBuf, (f32, f32)>>;
+
+/// A picture on the web, as far as it has got.
+#[derive(Clone)]
+enum Web {
+    Loading,
+    Ready {
+        image: Arc<gpui::Image>,
+        size: (f32, f32),
+    },
+    Failed,
+}
+
+thread_local! {
+    /// Pictures on the web by address, fetched or being fetched this run.
+    /// Only the UI thread touches it.
+    static WEB: RefCell<HashMap<String, Web>> = RefCell::default();
+}
+
+fn web_picture(address: &str) -> Option<Web> {
+    WEB.with_borrow(|web| web.get(address).cloned())
+}
+
+/// Bytes `download` vouched for as `extension`, ready to draw, with their
+/// size in pixels.
+fn ready(bytes: Vec<u8>, extension: &str) -> Option<Web> {
+    let format = match extension {
+        "png" => gpui::ImageFormat::Png,
+        "jpg" => gpui::ImageFormat::Jpeg,
+        "gif" => gpui::ImageFormat::Gif,
+        "webp" => gpui::ImageFormat::Webp,
+        _ => return None,
+    };
+    let (width, height) = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
+    Some(Web::Ready {
+        image: Arc::new(gpui::Image::from_bytes(format, bytes)),
+        size: (width as f32, height as f32),
+    })
+}
 
 /// Editing a figure's description: its block, and the field.
 pub(super) struct AltForm {
@@ -108,6 +155,35 @@ impl EditorView {
         Some(size)
     }
 
+    /// Fetches a picture on the web, unless it has been already, and redraws
+    /// whatever shows it once it's here.
+    fn fetch_picture(&mut self, address: String, cx: &mut Context<Self>) {
+        let started = WEB.with_borrow_mut(|web| {
+            if web.contains_key(&address) {
+                return false;
+            }
+            web.insert(address.clone(), Web::Loading);
+            true
+        });
+        if !started {
+            return;
+        }
+        cx.spawn(async move |_, cx| {
+            let fetched = crate::sync::on_runtime({
+                let address = address.clone();
+                async move { memoire_core::images::download(&address).await }
+            })
+            .await;
+            let picture = fetched
+                .ok()
+                .and_then(|(bytes, extension)| ready(bytes, extension))
+                .unwrap_or(Web::Failed);
+            WEB.with_borrow_mut(|web| web.insert(address, picture));
+            cx.update(|cx| cx.refresh_windows());
+        })
+        .detach();
+    }
+
     /// The figure selected whole, if the selection is just that.
     pub(super) fn selected_figure(&self) -> Option<BlockId> {
         let selection = self.editor.selection();
@@ -130,8 +206,28 @@ impl EditorView {
         em: f32,
     ) -> AnyElement {
         let prose = &frame.prose;
-        let file = self.image_file(&image.source);
-        let natural = file.as_deref().and_then(|path| self.natural_size(path));
+        // What to draw and its size in pixels, or why it can't be.
+        let mut fetch = None;
+        let shown: Result<(ImageSource, (f32, f32)), &str> =
+            match memoire_core::images::web_address(&image.source) {
+                Some(address) => match web_picture(address) {
+                    Some(Web::Ready { image, size }) => Ok((image.into(), size)),
+                    Some(Web::Failed) => Err("This picture couldn't be downloaded"),
+                    Some(Web::Loading) => Err("Loading the picture…"),
+                    None => {
+                        fetch = Some(address.to_string());
+                        Err("Loading the picture…")
+                    }
+                },
+                None => match self.image_file(&image.source) {
+                    Some(path) => match self.natural_size(&path) {
+                        Some(size) => Ok((path.into(), size)),
+                        None => Err("Picture not found"),
+                    },
+                    None => Err("This picture can't be shown"),
+                },
+            };
+        let natural = shown.as_ref().ok().map(|(_, size)| *size);
         // A width being dragged to, or the one chosen.
         let chosen = self
             .resize
@@ -152,15 +248,14 @@ impl EditorView {
         };
         let alt: SharedString = image.alt.clone().into();
         let card_colors = (prose.code_bg, prose.counter, prose.rule);
-        let picture = match (&file, natural) {
-            (Some(path), Some(_)) => img(path.clone())
+        let picture = match shown {
+            Ok((source, _)) => img(source)
                 .size_full()
                 .object_fit(ObjectFit::Contain)
                 .rounded(px(4.))
                 .with_fallback(move || card("This picture can't be shown", card_colors))
                 .into_any_element(),
-            (Some(_), None) => card("Picture not found", card_colors),
-            (None, _) => card("Pictures on the web aren't shown", card_colors),
+            Err(why) => card(why, card_colors),
         };
 
         let id = block.id;
@@ -213,6 +308,10 @@ impl EditorView {
             |_, _, _| {},
             move |bounds, _, window, cx| {
                 layouts.borrow_mut().insert(id, Laid::Figure(bounds));
+                // Fetched once it's on screen, not for a whole long writing.
+                if let Some(address) = fetch {
+                    entity.update(cx, |view, cx| view.fetch_picture(address, cx));
+                }
                 if whole || crossed {
                     window.paint_quad(fill(bounds, tint).corner_radii(px(4.)));
                 }
@@ -537,11 +636,17 @@ impl EditorView {
         );
     }
 
-    /// The picture's file, in the system's file manager.
+    /// The picture's file, in the system's file manager; a picture on the
+    /// web, in the browser.
     pub(super) fn reveal_image(&mut self, block: BlockId, cx: &mut Context<Self>) {
+        let Some(image) = self.figure_in(block) else {
+            return;
+        };
+        if let Some(address) = memoire_core::images::web_address(&image.source) {
+            return cx.open_url(address);
+        }
         let file = self
-            .figure_in(block)
-            .and_then(|image| self.image_file(&image.source))
+            .image_file(&image.source)
             .filter(|file| file.exists());
         match file {
             Some(file) => cx.reveal_path(&file),
