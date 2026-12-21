@@ -1,3 +1,13 @@
 [workspace]
 members = ["src-tauri", "crates/editor-core", "crates/memoire-core", "crates/memoire-gpui"]
 resolver = "2"
+exclude = ["vendor"]
+
+# GPUI with a backdrop blur (`Style::backdrop_blur`), for glass panels: the
+# scene gains a primitive for it and each renderer draws it. See
+# vendor/README.md.
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
+gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
