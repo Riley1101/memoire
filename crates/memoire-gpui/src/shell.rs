@@ -38,6 +38,8 @@ actions!(
         Escape,
         ToggleFocusMode,
         Export,
+        LargerText,
+        SmallerText,
     ]
 );
 
@@ -60,6 +62,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(os("cmd-\\", "ctrl-\\"), ToggleLibrary, context),
         KeyBinding::new("escape", Escape, context),
         KeyBinding::new(os("cmd-.", "ctrl-."), ToggleFocusMode, context),
+        // ⌘= is ⌘+ without Shift, as browsers take it.
+        KeyBinding::new(os("cmd-=", "ctrl-="), LargerText, context),
+        KeyBinding::new(os("cmd-+", "ctrl-+"), LargerText, context),
+        KeyBinding::new(os("cmd--", "ctrl--"), SmallerText, context),
     ]);
 }
 
@@ -1412,6 +1418,8 @@ impl Render for Shell {
                 shell.close_palette(window, cx);
                 shell.open_export(window, cx);
             }))
+            .on_action(|_: &LargerText, _, cx| theme::step_font_size(2., cx))
+            .on_action(|_: &SmallerText, _, cx| theme::step_font_size(-2., cx))
             .on_action(cx.listener(|shell, _: &ToggleFocusMode, window, cx| {
                 let on = !shell.focus_mode;
                 shell.set_focus_mode(on, window, cx);

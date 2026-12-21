@@ -240,6 +240,17 @@ pub fn refresh(cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// The writing's text size, as small and as large as ⌘− and ⌘+ take it.
+const FONT_SIZES: (f32, f32) = (12., 40.);
+
+/// Makes the writing's text `delta` px larger (or smaller), within
+/// [`FONT_SIZES`], and keeps it, as `increaseFontSize` does.
+pub fn step_font_size(delta: f32, cx: &mut App) {
+    let size = (theme(cx).font_size + delta).clamp(FONT_SIZES.0, FONT_SIZES.1);
+    cx.global_mut::<Store>().set("fontSize", size.to_string());
+    refresh(cx);
+}
+
 /// The theme in effect.
 pub fn theme(cx: &App) -> Theme {
     cx.try_global::<Theme>().copied().unwrap_or_default()
