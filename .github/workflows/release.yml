@@ -1,15 +1,26 @@
 name: 'publish'
 
+# A push to `release` makes a draft release to check and publish by hand. A
+# push to `prerelease` (or a manual run with "prerelease" ticked) publishes a
+# prerelease straight away, tagged app-v<version>-pre.<run number> so each
+# build gets its own. The updater reads releases/latest, which never points at
+# a prerelease, so prereleases don't reach people on the stable app.
 on:
   push:
     branches:
       - release
+      - prerelease
   workflow_dispatch:
     inputs:
       version:
         description: 'Version tag (e.g. v0.1.0). If empty, uses version from tauri.conf.json'
         required: false
         default: ''
+      prerelease:
+        description: 'Publish as a prerelease'
+        type: boolean
+        required: false
+        default: false
 
 jobs:
   create-release:
@@ -34,8 +45,9 @@ jobs:
         id: create-release
         uses: actions/github-script@v7
         env:
-          TAG_NAME: ${{ github.event.inputs.version || format('app-v{0}', steps.version.outputs.value) }}
-          RELEASE_NAME: ${{ github.event.inputs.version || format('App v{0}', steps.version.outputs.value) }}
+          PRERELEASE: ${{ github.ref_name == 'prerelease' || github.event.inputs.prerelease == 'true' }}
+          TAG_NAME: ${{ github.event.inputs.version || ((github.ref_name == 'prerelease' || github.event.inputs.prerelease == 'true') && format('app-v{0}-pre.{1}', steps.version.outputs.value, github.run_number) || format('app-v{0}', steps.version.outputs.value)) }}
+          RELEASE_NAME: ${{ github.event.inputs.version || ((github.ref_name == 'prerelease' || github.event.inputs.prerelease == 'true') && format('App v{0} (prerelease {1})', steps.version.outputs.value, github.run_number) || format('App v{0}', steps.version.outputs.value)) }}
         with:
           script: |
             const { data } = await github.rest.repos.createRelease({
@@ -43,9 +55,11 @@ jobs:
               repo: context.repo.repo,
               tag_name: process.env.TAG_NAME,
               name: process.env.RELEASE_NAME,
+              // The tag goes on the commit that was built, not the default branch.
+              target_commitish: context.sha,
               body: 'See the assets to download this version and install.',
-              draft: true,
-              prerelease: false
+              draft: process.env.PRERELEASE !== 'true',
+              prerelease: process.env.PRERELEASE === 'true'
             })
             return data.id
 
