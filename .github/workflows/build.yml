@@ -1,14 +1,9 @@
 name: 'build'
 
 # Builds the GPUI app on every platform it ships to, so a change that breaks
-# macOS or Windows shows up on the push rather than at release time. The tests
-# run on Linux.
+# macOS or Windows shows up before a release. Run by hand from the Actions
+# tab, on any branch. The tests run on Linux.
 on:
-  push:
-    branches:
-      - dev
-      - main
-  pull_request:
   workflow_dispatch:
 
 concurrency:
