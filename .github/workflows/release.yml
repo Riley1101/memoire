@@ -43,7 +43,12 @@ jobs:
 
       - name: get version
         id: version
-        run: echo "value=$(python3 -c "import tomllib;print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])")" >> $GITHUB_OUTPUT
+        # Ubuntu 22.04's Python is 3.10, which has no tomllib: read it with sed,
+        # and stop rather than tag a release "app-v".
+        run: |
+          version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)
+          if [ -z "$version" ]; then echo "no [workspace.package] version in Cargo.toml" >&2; exit 1; fi
+          echo "value=$version" >> $GITHUB_OUTPUT
 
       - name: tag
         id: tag
