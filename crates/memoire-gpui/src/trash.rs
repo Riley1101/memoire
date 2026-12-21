@@ -9,7 +9,7 @@
 
 use gpui::{
     AnyElement, App, BorrowAppContext, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
-    Hsla, InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, ScrollHandle,
+    Hsla, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle,
     StatefulInteractiveElement, Styled, Window, actions, div, prelude::*, px,
 };
 use memoire_core::trash::{self, RETENTION_DAYS, TrashEntry, TrashKind};
@@ -22,22 +22,6 @@ use crate::ui::{Chrome, Tooltip};
 use crate::versions::Versions;
 
 actions!(trash, [Up, Down, PutBack, DeleteForever, Toggle, Cancel]);
-
-pub fn bind_keys(cx: &mut App) {
-    let context = Some("Trash");
-    cx.bind_keys([
-        KeyBinding::new("up", Up, context),
-        KeyBinding::new("down", Down, context),
-        KeyBinding::new("enter", PutBack, context),
-        KeyBinding::new("backspace", DeleteForever, context),
-        KeyBinding::new("delete", DeleteForever, context),
-        KeyBinding::new("tab", Toggle, context),
-        KeyBinding::new("shift-tab", Toggle, context),
-        KeyBinding::new("left", Toggle, context),
-        KeyBinding::new("right", Toggle, context),
-        KeyBinding::new("escape", Cancel, context),
-    ]);
-}
 
 pub enum TrashEvent {
     /// Something came back: the library needs reading again.

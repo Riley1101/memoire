@@ -13,6 +13,7 @@ mod goals;
 mod history;
 mod home;
 mod icons;
+mod keymap;
 mod library;
 mod manuscript;
 mod palette;
@@ -20,6 +21,7 @@ mod scene;
 mod scene_panel;
 mod settings;
 mod shell;
+mod shortcuts;
 mod spell;
 mod stats;
 mod store;
@@ -106,11 +108,7 @@ fn main() {
             spell::init(cx);
             theme::refresh(cx);
             cx.set_global(versions);
-            editor::bind_keys(cx);
-            ui::field::bind_keys(cx);
-            shell::bind_keys(cx);
-            trash::bind_keys(cx);
-            find_bar::bind_keys(cx);
+            keymap::bind(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();

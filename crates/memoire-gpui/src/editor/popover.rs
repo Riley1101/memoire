@@ -144,7 +144,7 @@ impl EditorView {
                         .text_size(px(12.))
                         .line_height(px(16.))
                         .text_color(mix(c.muted_foreground.into(), 70.))
-                        .child(item.description()),
+                        .child(item.description(cx)),
                 )
                 .on_click(cx.listener(move |view, _, window, cx| view.run_item(ix, window, cx)))
         });
@@ -196,8 +196,6 @@ impl EditorView {
             shadow(0., 1., 2., 0., mix(black(), 8.), false),
             shadow(0., 12., 32., -12., mix(black(), 30.), false),
         ];
-        let b = crate::writing::shortcut("B");
-        let i = crate::writing::shortcut("I");
         div()
             .id("selection-pill")
             .occlude()
@@ -213,13 +211,13 @@ impl EditorView {
             .child(button(
                 "bold",
                 IconName::Bold,
-                format!("Bold ({b})"),
+                crate::keymap::with_hint("Bold", &super::Bold, cx),
                 MarkSet::BOLD,
             ))
             .child(button(
                 "italic",
                 IconName::Italic,
-                format!("Italic ({i})"),
+                crate::keymap::with_hint("Italic", &super::Italic, cx),
                 MarkSet::ITALIC,
             ))
             .child(
@@ -233,7 +231,7 @@ impl EditorView {
                     .hover(|b| b.bg(c.fill))
                     .child(icon(IconName::Link, 16., 1.75).text_color(c.muted_foreground))
                     .tooltip(move |_, cx| {
-                        let tip = format!("Link ({})", crate::writing::shortcut("K"));
+                        let tip = crate::keymap::with_hint("Link", &super::EditLink, cx);
                         cx.new(|_| Tooltip(tip.into())).into()
                     })
                     .on_click(cx.listener(|view, _, window, cx| {

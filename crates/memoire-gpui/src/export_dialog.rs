@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString,
+    Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, point,
     prelude::*, px, rgb,
 };
@@ -1593,14 +1593,11 @@ impl Render for ExportDialog {
             .key_context("ExportDialog")
             .track_focus(&self.focus)
             .occlude()
-            .on_key_down(cx.listener(|d, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    if d.menu.take().is_none() {
-                        d.close(cx);
-                    }
-                    cx.stop_propagation();
-                    cx.notify();
+            .on_action(cx.listener(|d, _: &crate::shell::Escape, _, cx| {
+                if d.menu.take().is_none() {
+                    d.close(cx);
                 }
+                cx.notify();
             }))
             // A press on the scrim around closes; one inside doesn't.
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())

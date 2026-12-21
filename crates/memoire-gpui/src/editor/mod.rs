@@ -27,7 +27,7 @@ use editor_core::{
 use gpui::{
     AnyElement, App, BorrowAppContext, Bounds, ClipboardItem, Context, CursorStyle,
     ElementInputHandler, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Hsla,
-    KeyBinding, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, Render, ScrollHandle, StrikethroughStyle, StyledText,
     Subscription, TextRun, TextStyle, UnderlineStyle, Window, actions, canvas, div, fill, font,
     list, point, prelude::*, px, size,
@@ -120,6 +120,8 @@ actions!(
         LineEnd,
         DocumentStart,
         DocumentEnd,
+        ParagraphUp,
+        ParagraphDown,
         SelectLeft,
         SelectRight,
         SelectUp,
@@ -128,85 +130,35 @@ actions!(
         SelectWordRight,
         SelectLineStart,
         SelectLineEnd,
+        SelectParagraphUp,
+        SelectParagraphDown,
+        SelectDocumentStart,
+        SelectDocumentEnd,
         SelectAll,
         Undo,
         Redo,
         Bold,
         Italic,
+        InlineCode,
+        Heading1,
+        Heading2,
+        Heading3,
+        /// Back to a plain paragraph from a heading.
+        BodyText,
+        BulletedList,
+        NumberedList,
         Indent,
         Outdent,
         Copy,
         Cut,
         Paste,
+        /// Paste the clipboard's text without its formatting.
+        PastePlain,
         Save,
         Dismiss,
         EditLink,
     ]
 );
-
-/// Key bindings for the editor: ⌘ and ⌥ on macOS, Ctrl elsewhere, picked
-/// here because `KeyBinding::new` doesn't resolve `secondary-` by itself.
-pub fn bind_keys(cx: &mut App) {
-    let os = |mac: &'static str, other: &'static str| {
-        if cfg!(target_os = "macos") {
-            mac
-        } else {
-            other
-        }
-    };
-    let context = Some("Editor");
-    cx.bind_keys([
-        KeyBinding::new("backspace", Backspace, context),
-        KeyBinding::new("shift-backspace", Backspace, context),
-        KeyBinding::new("delete", DeleteForward, context),
-        KeyBinding::new(
-            os("alt-backspace", "ctrl-backspace"),
-            DeleteWordBackward,
-            context,
-        ),
-        KeyBinding::new("enter", Enter, context),
-        KeyBinding::new("left", Left, context),
-        KeyBinding::new("right", Right, context),
-        KeyBinding::new("up", Up, context),
-        KeyBinding::new("down", Down, context),
-        KeyBinding::new(os("alt-left", "ctrl-left"), WordLeft, context),
-        KeyBinding::new(os("alt-right", "ctrl-right"), WordRight, context),
-        KeyBinding::new("home", LineStart, context),
-        KeyBinding::new("end", LineEnd, context),
-        KeyBinding::new(os("cmd-up", "ctrl-up"), DocumentStart, context),
-        KeyBinding::new(os("cmd-down", "ctrl-down"), DocumentEnd, context),
-        KeyBinding::new("shift-left", SelectLeft, context),
-        KeyBinding::new("shift-right", SelectRight, context),
-        KeyBinding::new("shift-up", SelectUp, context),
-        KeyBinding::new("shift-down", SelectDown, context),
-        KeyBinding::new(
-            os("alt-shift-left", "ctrl-shift-left"),
-            SelectWordLeft,
-            context,
-        ),
-        KeyBinding::new(
-            os("alt-shift-right", "ctrl-shift-right"),
-            SelectWordRight,
-            context,
-        ),
-        KeyBinding::new("shift-home", SelectLineStart, context),
-        KeyBinding::new("shift-end", SelectLineEnd, context),
-        KeyBinding::new(os("cmd-a", "ctrl-a"), SelectAll, context),
-        KeyBinding::new(os("cmd-z", "ctrl-z"), Undo, context),
-        KeyBinding::new(os("cmd-shift-z", "ctrl-shift-z"), Redo, context),
-        KeyBinding::new(os("cmd-y", "ctrl-y"), Redo, context),
-        KeyBinding::new(os("cmd-b", "ctrl-b"), Bold, context),
-        KeyBinding::new(os("cmd-i", "ctrl-i"), Italic, context),
-        KeyBinding::new("tab", Indent, context),
-        KeyBinding::new("shift-tab", Outdent, context),
-        KeyBinding::new(os("cmd-c", "ctrl-c"), Copy, context),
-        KeyBinding::new(os("cmd-x", "ctrl-x"), Cut, context),
-        KeyBinding::new(os("cmd-v", "ctrl-v"), Paste, context),
-        KeyBinding::new(os("cmd-s", "ctrl-s"), Save, context),
-        KeyBinding::new("escape", Dismiss, context),
-        KeyBinding::new(os("cmd-k", "ctrl-k"), EditLink, context),
-    ]);
-}
 
 pub struct EditorView {
     editor: Editor,
@@ -1414,6 +1366,75 @@ impl EditorView {
         let at = self.document_end();
         self.collapse_to(at, cx);
     }
+    fn select_document_start(
+        &mut self,
+        _: &SelectDocumentStart,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.goal_x = None;
+        let (anchor, at) = (self.editor.selection().anchor, self.document_start());
+        self.select(anchor, at, cx);
+    }
+    fn select_document_end(
+        &mut self,
+        _: &SelectDocumentEnd,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.goal_x = None;
+        let (anchor, at) = (self.editor.selection().anchor, self.document_end());
+        self.select(anchor, at, cx);
+    }
+    fn paragraph_up(&mut self, _: &ParagraphUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.paragraph(false, false, cx);
+    }
+    fn paragraph_down(&mut self, _: &ParagraphDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.paragraph(true, false, cx);
+    }
+    fn select_paragraph_up(
+        &mut self,
+        _: &SelectParagraphUp,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.paragraph(false, true, cx);
+    }
+    fn select_paragraph_down(
+        &mut self,
+        _: &SelectParagraphDown,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.paragraph(true, true, cx);
+    }
+    /// Ctrl+↑ and Ctrl+↓ (⌥ on a Mac), as word processors move: up to the
+    /// start of this paragraph, or of the one before when already there;
+    /// down to the start of the next, or the end of the last.
+    fn paragraph(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
+        self.goal_x = None;
+        let selection = self.editor.selection();
+        let head = selection.head;
+        let blocks = text_blocks(self.editor.document());
+        let Some(ix) = blocks.iter().position(|id| *id == head.block) else {
+            return;
+        };
+        let at = if down {
+            match blocks.get(ix + 1) {
+                Some(next) => Position::new(*next, 0),
+                None => self.document_end(),
+            }
+        } else if head.offset > 0 || ix == 0 {
+            Position::new(head.block, 0)
+        } else {
+            Position::new(blocks[ix - 1], 0)
+        };
+        if extend {
+            self.select(selection.anchor, at, cx);
+        } else {
+            self.collapse_to(at, cx);
+        }
+    }
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         let (start, end) = (self.document_start(), self.document_end());
         self.select(start, end, cx);
@@ -1440,6 +1461,27 @@ impl EditorView {
     }
     fn italic(&mut self, _: &Italic, _: &mut Window, cx: &mut Context<Self>) {
         self.apply(EditorCommand::ToggleMark(MarkSet::ITALIC), cx);
+    }
+    fn inline_code(&mut self, _: &InlineCode, _: &mut Window, cx: &mut Context<Self>) {
+        self.apply(EditorCommand::ToggleMark(MarkSet::CODE), cx);
+    }
+    fn heading_1(&mut self, _: &Heading1, _: &mut Window, cx: &mut Context<Self>) {
+        self.apply(EditorCommand::SetHeadingLevel(1), cx);
+    }
+    fn heading_2(&mut self, _: &Heading2, _: &mut Window, cx: &mut Context<Self>) {
+        self.apply(EditorCommand::SetHeadingLevel(2), cx);
+    }
+    fn heading_3(&mut self, _: &Heading3, _: &mut Window, cx: &mut Context<Self>) {
+        self.apply(EditorCommand::SetHeadingLevel(3), cx);
+    }
+    fn body_text(&mut self, _: &BodyText, _: &mut Window, cx: &mut Context<Self>) {
+        self.apply(EditorCommand::SetHeadingLevel(0), cx);
+    }
+    fn bulleted_list(&mut self, _: &BulletedList, _: &mut Window, cx: &mut Context<Self>) {
+        self.apply(EditorCommand::ToggleList { ordered: false }, cx);
+    }
+    fn numbered_list(&mut self, _: &NumberedList, _: &mut Window, cx: &mut Context<Self>) {
+        self.apply(EditorCommand::ToggleList { ordered: true }, cx);
     }
     fn indent(&mut self, _: &Indent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.pick(window, cx) {
@@ -1835,6 +1877,36 @@ impl EditorView {
             }
         })
         .detach();
+    }
+
+    /// The clipboard's text as it is, its formatting left behind and never
+    /// read as Markdown: each line a paragraph of its own, blank lines
+    /// between them dropped. In a code block every line is kept.
+    fn paste_plain(&mut self, _: &PastePlain, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        let head = self.editor.selection().head.block;
+        let in_code = self
+            .editor
+            .document()
+            .block(head)
+            .is_some_and(|block| block.kind.code().is_some());
+        let mut commands = Vec::new();
+        let lines = text
+            .lines()
+            .filter(|line| in_code || !line.trim().is_empty());
+        for (ix, line) in lines.enumerate() {
+            if ix > 0 {
+                commands.push(EditorCommand::SplitBlock);
+            }
+            if !line.is_empty() {
+                commands.push(EditorCommand::InsertText(line.to_string()));
+            }
+        }
+        if !commands.is_empty() {
+            self.apply_all(commands, cx);
+        }
     }
 
     fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
@@ -2960,6 +3032,20 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::line_end))
             .on_action(cx.listener(Self::document_start_action))
             .on_action(cx.listener(Self::document_end_action))
+            .on_action(cx.listener(Self::select_document_start))
+            .on_action(cx.listener(Self::select_document_end))
+            .on_action(cx.listener(Self::paragraph_up))
+            .on_action(cx.listener(Self::paragraph_down))
+            .on_action(cx.listener(Self::select_paragraph_up))
+            .on_action(cx.listener(Self::select_paragraph_down))
+            .on_action(cx.listener(Self::inline_code))
+            .on_action(cx.listener(Self::heading_1))
+            .on_action(cx.listener(Self::heading_2))
+            .on_action(cx.listener(Self::heading_3))
+            .on_action(cx.listener(Self::body_text))
+            .on_action(cx.listener(Self::bulleted_list))
+            .on_action(cx.listener(Self::numbered_list))
+            .on_action(cx.listener(Self::paste_plain))
             .on_action(cx.listener(Self::select_left))
             .on_action(cx.listener(Self::select_right))
             .on_action(cx.listener(Self::select_up))

@@ -259,12 +259,21 @@ only when every typed word is in their label or keywords, and Create comes
 after the matches, so Enter on an existing title opens it rather than making
 a twin.
 
+**Keys.** `keymap.rs` binds every key in the app, per platform: the macOS HIG
+on a Mac, the GNOME HIG and Windows conventions elsewhere (Ctrl+Home for the
+start of the writing, Ctrl+, for settings, Alt+Up for the folder above, F3
+for the next match on Windows). Tooltips, menus and the command menu read
+their key labels back from those bindings with `keymap::hint`, so a hint
+can't name a key that does something else. ⌘? / Ctrl+? (also ⌘/ and Ctrl+/)
+opens `shortcuts.rs`, a glass sheet listing them. Ctrl+U no longer opens the
+history; it moved to Ctrl+Alt+Shift+H.
+
 **Versions and history.** `versions.rs` holds the shared `UndoTree` (the
 config's `undotree_dir`) as `AppState` does without the rest of it. A writing
 opens from its current version before the file, as `read_writing` does, and
 each save records a version, as `save_writing` does. Before this the GPUI app
 wrote the file only, so the Tauri app (which reads the history first) showed
-an older text. `history.rs` is `GitGraph.svelte`: ⌘U or the toolbar's clock
+an older text. `history.rs` is `GitGraph.svelte`: ⌥⇧⌘H (Ctrl+Alt+Shift+H) or the toolbar's clock
 opens the panel in the library's place (one or the other, as in Tauri).
 Versions are newest first on lanes, and clicking one saves unsaved edits and
 then goes back to it. One change: a branch newer than its parent lane's last

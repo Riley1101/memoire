@@ -3,14 +3,14 @@
 //! then its writings in book order. A page opens its writing, a folder opens
 //! itself; dropping a page on a folder moves the writing there.
 //!
-//! Keys: arrows move between tiles, ↵ opens, ⌫ or esc goes up a level, F2
-//! renames, Delete moves to the trash.
+//! Keys (bound in `keymap`): arrows move between tiles, ↵ opens, ⌫ or esc
+//! goes up a level, F2 renames, Delete moves to the trash.
 
 use chrono::{DateTime, Local};
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString,
-    Styled, Subscription, WeakEntity, Window, anchored, deferred, div, prelude::*, px,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, Styled,
+    Subscription, WeakEntity, Window, anchored, deferred, div, prelude::*, px,
 };
 use std::rc::Rc;
 use std::time::SystemTime;
@@ -30,6 +30,22 @@ const RECENT: usize = 10;
 const FOLDER_TILE: f32 = 200.;
 const PAGE_TILE: f32 = 140.;
 const GAP: f32 = 12.;
+
+gpui::actions!(
+    home,
+    [
+        SelectLeft,
+        SelectRight,
+        SelectUp,
+        SelectDown,
+        OpenSelected,
+        /// Up to the folder this one is in.
+        ParentFolder,
+        RenameSelected,
+        MoveToTrash,
+        NewFolder,
+    ]
+);
 
 /// Something on the screen a writer can open: a binder or folder by its
 /// content-relative path, or a writing by its name.
@@ -343,53 +359,86 @@ impl HomeScreen {
         self.with_shell(window, cx, move |shell, _, cx| shell.reveal(&path, cx));
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// The selected tile, unless a name is being typed: then the keys are
+    /// the field's.
+    fn selected_tile(&self, cx: &mut Context<Self>) -> Option<Tile> {
         if self.renaming.is_some() {
-            return;
+            cx.propagate();
+            return None;
         }
-        let tiles = self.all_tiles();
-        let keystroke = &event.keystroke;
-        if keystroke.modifiers.control || keystroke.modifiers.platform || keystroke.modifiers.alt {
-            return;
+        let tile = self.selected.and_then(|i| self.all_tiles().get(i).cloned());
+        if tile.is_none() {
+            cx.propagate();
         }
-        let key = keystroke.key.as_str();
-        if key == "escape" && (self.menu.is_some() || self.fold.is_some()) {
+        tile
+    }
+
+    /// An arrow key: the first tile, or the next one that way.
+    fn move_selection(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.renaming.is_some() || self.all_tiles().is_empty() {
+            return cx.propagate();
+        }
+        self.selected = Some(match self.selected {
+            Some(current) => self.step(current, key, window),
+            None => 0,
+        });
+        cx.notify();
+    }
+
+    fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_selection("left", window, cx);
+    }
+    fn select_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_selection("right", window, cx);
+    }
+    fn select_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_selection("up", window, cx);
+    }
+    fn select_down(&mut self, _: &SelectDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_selection("down", window, cx);
+    }
+    fn open_selected(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tile) = self.selected_tile(cx) {
+            self.open(&tile, window, cx);
+        }
+    }
+    fn rename(&mut self, _: &RenameSelected, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tile) = self.selected_tile(cx) {
+            self.start_rename(tile, window, cx);
+        }
+    }
+    fn move_to_trash(&mut self, _: &MoveToTrash, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tile) = self.selected_tile(cx) {
+            self.trash(&tile, window, cx);
+        }
+    }
+    fn parent_folder(&mut self, _: &ParentFolder, window: &mut Window, cx: &mut Context<Self>) {
+        if self.renaming.is_some() || self.dir.is_none() {
+            return cx.propagate();
+        }
+        self.up(window, cx);
+    }
+    /// Esc shuts an open menu, or else goes up a folder.
+    fn escape(&mut self, _: &crate::shell::Escape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.is_some() || self.fold.is_some() {
             self.menu = None;
             self.fold = None;
             cx.notify();
-            cx.stop_propagation();
-            return;
+        } else {
+            self.parent_folder(&ParentFolder, window, cx);
         }
-        match key {
-            "left" | "right" | "up" | "down" if !tiles.is_empty() => {
-                let Some(current) = self.selected else {
-                    self.selected = Some(0);
-                    cx.notify();
-                    cx.stop_propagation();
-                    return;
-                };
-                self.selected = Some(self.step(current, key, window));
+    }
+    /// ⇧⌘N: a new folder here, its name ready to type.
+    fn new_folder(&mut self, _: &NewFolder, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = self.dir.clone();
+        let home = cx.entity();
+        self.with_shell(window, cx, move |shell, window, cx| {
+            if let Some(path) = shell.new_folder(dir.as_deref(), cx) {
+                home.update(cx, |home, cx| {
+                    home.start_rename(Tile::Folder(path), window, cx)
+                });
             }
-            "enter" => {
-                if let Some(tile) = self.selected.and_then(|i| tiles.get(i)).cloned() {
-                    self.open(&tile, window, cx);
-                }
-            }
-            "backspace" | "escape" => self.up(window, cx),
-            "f2" => {
-                if let Some(tile) = self.selected.and_then(|i| tiles.get(i)).cloned() {
-                    self.start_rename(tile, window, cx);
-                }
-            }
-            "delete" => {
-                if let Some(tile) = self.selected.and_then(|i| tiles.get(i)).cloned() {
-                    self.trash(&tile, window, cx);
-                }
-            }
-            _ => return,
-        }
-        cx.stop_propagation();
-        cx.notify();
+        });
     }
 
     /// The tile an arrow key moves to: along the row, or to the nearest one
@@ -536,27 +585,18 @@ impl HomeScreen {
                 }))
                 .render(theme)
         });
-        let folder_tip = if self.dir.is_some() {
-            "New folder"
-        } else {
-            "New binder"
-        };
-        let new_folder = {
-            let dir = in_dir.clone();
-            tb_btn("new-folder", IconName::FolderPlus, folder_tip)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let dir = dir.clone();
-                    let home = cx.entity();
-                    this.with_shell(window, cx, move |shell, window, cx| {
-                        if let Some(path) = shell.new_folder(dir.as_deref(), cx) {
-                            home.update(cx, |home, cx| {
-                                home.start_rename(Tile::Folder(path), window, cx)
-                            });
-                        }
-                    });
-                }))
-                .render(theme)
-        };
+        let folder_tip = crate::keymap::with_hint(
+            if self.dir.is_some() {
+                "New folder"
+            } else {
+                "New binder"
+            },
+            &NewFolder,
+            cx,
+        );
+        let new_folder = tb_btn("new-folder", IconName::FolderPlus, folder_tip)
+            .on_click(cx.listener(|this, _, window, cx| this.new_folder(&NewFolder, window, cx)))
+            .render(theme);
         let new_writing = crate::ui::button(
             "new-writing",
             Some(IconName::Plus),
@@ -920,33 +960,55 @@ impl HomeScreen {
             }));
         type Act = fn(&mut HomeScreen, &Tile, &mut Window, &mut Context<HomeScreen>);
         let writing = matches!(tile, Tile::Writing(_));
-        let mut items: Vec<(&str, &str, bool, Act)> = vec![
-            ("Open", "↵", false, |this, tile, window, cx| {
-                this.open(tile, window, cx)
-            }),
-            ("Rename", "F2", false, |this, tile, window, cx| {
-                this.start_rename(tile.clone(), window, cx)
-            }),
+        let key = |action: &dyn gpui::Action| crate::keymap::hint(action, cx).unwrap_or_default();
+        let mut items: Vec<(&str, String, bool, Act)> = vec![
+            (
+                "Open",
+                key(&OpenSelected),
+                false,
+                |this, tile, window, cx| this.open(tile, window, cx),
+            ),
+            (
+                "Rename",
+                key(&RenameSelected),
+                false,
+                |this, tile, window, cx| this.start_rename(tile.clone(), window, cx),
+            ),
         ];
         if writing {
-            items.push(("Duplicate", "", false, |this, tile, window, cx| {
-                this.duplicate(tile, window, cx)
-            }));
+            items.push((
+                "Duplicate",
+                String::new(),
+                false,
+                |this, tile, window, cx| this.duplicate(tile, window, cx),
+            ));
         }
-        items.push(("Move to…", "", false, |this, tile, window, cx| {
-            this.pick_move(tile, window, cx)
-        }));
+        items.push((
+            "Move to…",
+            String::new(),
+            false,
+            |this, tile, window, cx| this.pick_move(tile, window, cx),
+        ));
         if writing {
-            items.push(("Set status…", "", false, |this, tile, window, cx| {
-                this.pick_status(tile, window, cx)
-            }));
+            items.push((
+                "Set status…",
+                String::new(),
+                false,
+                |this, tile, window, cx| this.pick_status(tile, window, cx),
+            ));
         }
-        items.push(("Show in folder", "", false, |this, tile, window, cx| {
-            this.reveal(tile, window, cx)
-        }));
-        items.push(("Move to trash", "Del", true, |this, tile, window, cx| {
-            this.trash(tile, window, cx)
-        }));
+        items.push((
+            "Show in folder",
+            String::new(),
+            false,
+            |this, tile, window, cx| this.reveal(tile, window, cx),
+        ));
+        items.push((
+            "Move to trash",
+            key(&MoveToTrash),
+            true,
+            |this, tile, window, cx| this.trash(tile, window, cx),
+        ));
         for (i, (label, key, danger, act)) in items.into_iter().enumerate() {
             if danger {
                 list = list.child(crate::ui::menu_rule(theme));
@@ -1150,7 +1212,16 @@ impl Render for HomeScreen {
             .id("home")
             .key_context("Home")
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key_down))
+            .on_action(cx.listener(Self::select_left))
+            .on_action(cx.listener(Self::select_right))
+            .on_action(cx.listener(Self::select_up))
+            .on_action(cx.listener(Self::select_down))
+            .on_action(cx.listener(Self::open_selected))
+            .on_action(cx.listener(Self::rename))
+            .on_action(cx.listener(Self::move_to_trash))
+            .on_action(cx.listener(Self::parent_folder))
+            .on_action(cx.listener(Self::escape))
+            .on_action(cx.listener(Self::new_folder))
             .lifted(&theme)
             .h_full()
             .flex_1()

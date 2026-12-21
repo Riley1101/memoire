@@ -22,12 +22,12 @@ pub enum Action {
 }
 
 impl Item {
-    pub fn description(&self) -> String {
+    pub fn description(&self, cx: &gpui::App) -> String {
         match self.action {
             Action::Link => format!(
                 "{} ({} links a selection)",
                 self.description,
-                crate::writing::shortcut("K")
+                crate::keymap::hint(&super::EditLink, cx).unwrap_or_default()
             ),
             Action::Run(_) | Action::Image => self.description.to_string(),
         }

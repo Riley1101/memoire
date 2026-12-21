@@ -9,8 +9,8 @@ use std::ops::Range;
 
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
+    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
     ShapedLine, SharedString, Style, StyledText, TextLayout, TextRun, UTF16Selection,
     UnderlineStyle, Window, actions, canvas, div, fill, point, prelude::*, px, relative, size,
 };
@@ -47,59 +47,6 @@ actions!(
         LineDown,
     ]
 );
-
-pub fn bind_keys(cx: &mut App) {
-    let os = |mac: &'static str, other: &'static str| {
-        if cfg!(target_os = "macos") {
-            mac
-        } else {
-            other
-        }
-    };
-    // Editing keys, the same in one line and several.
-    for context in ["TextField", "TextArea"] {
-        let context = Some(context);
-        cx.bind_keys([
-            KeyBinding::new("backspace", Backspace, context),
-            KeyBinding::new("delete", Delete, context),
-            KeyBinding::new(
-                os("alt-backspace", "ctrl-backspace"),
-                DeleteWordBackward,
-                context,
-            ),
-            KeyBinding::new("left", Left, context),
-            KeyBinding::new("right", Right, context),
-            KeyBinding::new(os("alt-left", "ctrl-left"), WordLeft, context),
-            KeyBinding::new(os("alt-right", "ctrl-right"), WordRight, context),
-            KeyBinding::new("shift-left", SelectLeft, context),
-            KeyBinding::new("shift-right", SelectRight, context),
-            KeyBinding::new(os("cmd-a", "ctrl-a"), SelectAll, context),
-            KeyBinding::new("home", Home, context),
-            KeyBinding::new("end", End, context),
-            KeyBinding::new(os("cmd-v", "ctrl-v"), Paste, context),
-            KeyBinding::new(os("cmd-x", "ctrl-x"), Cut, context),
-            KeyBinding::new(os("cmd-c", "ctrl-c"), Copy, context),
-            KeyBinding::new("escape", Cancel, context),
-            KeyBinding::new("tab", Next, context),
-        ]);
-    }
-    let line = Some("TextField");
-    cx.bind_keys([
-        KeyBinding::new("enter", Submit, line),
-        KeyBinding::new("up", Up, line),
-        KeyBinding::new("down", Down, line),
-    ]);
-    // Several lines: Enter breaks the line and the arrows move between rows;
-    // ⌘/Ctrl+Enter submits, as a form's text area does.
-    let area = Some("TextArea");
-    cx.bind_keys([
-        KeyBinding::new("enter", Newline, area),
-        KeyBinding::new("shift-enter", Newline, area),
-        KeyBinding::new(os("cmd-enter", "ctrl-enter"), Submit, area),
-        KeyBinding::new("up", LineUp, area),
-        KeyBinding::new("down", LineDown, area),
-    ]);
-}
 
 /// What a field tells its owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

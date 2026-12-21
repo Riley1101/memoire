@@ -17,7 +17,6 @@ use crate::store::Store;
 use crate::theme::{self, Theme};
 use crate::ui::Chrome;
 use crate::ui::field::{FieldEvent, TextField};
-use crate::writing::shortcut;
 
 /// Writings listed with an empty box: what the writer touched last.
 const RECENT_LIMIT: usize = 8;
@@ -58,6 +57,8 @@ pub enum Choice {
     /// The codex: characters, places, factions and items.
     OpenCodex,
     Settings,
+    /// The keyboard shortcuts.
+    Shortcuts,
     /// The export dialog.
     Export,
     /// Publish to the preferred cloud storage.
@@ -363,46 +364,42 @@ impl Palette {
                     IconName::House,
                     "Close and go home",
                     "home leave close :q",
-                    Some(shortcut("Shift+H")),
+                    crate::keymap::hint(&crate::shell::GoHome, cx),
                     Choice::GoHome,
                 ),
                 (
                     IconName::ArrowLeft,
                     "Back to its folder",
                     "back folder binder up return",
-                    Some(crate::writing::shortcut_back().to_string()),
+                    crate::keymap::hint(&crate::shell::GoBack, cx),
                     Choice::GoBack,
                 ),
                 (
                     IconName::Save,
                     "Save now",
                     "save write :w",
-                    Some(shortcut("S")),
+                    crate::keymap::hint(&crate::editor::Save, cx),
                     Choice::Save,
                 ),
                 (
                     IconName::History,
                     "Show or hide history",
                     "history versions restore go back",
-                    Some(shortcut("U")),
+                    crate::keymap::hint(&crate::shell::ToggleHistory, cx),
                     Choice::ToggleHistory,
                 ),
                 (
                     IconName::TextSearch,
                     "Find in this writing",
                     "find search look for locate",
-                    Some(shortcut("F")),
+                    crate::keymap::hint(&crate::find_bar::OpenFind, cx),
                     Choice::Find(false),
                 ),
                 (
                     IconName::Replace,
                     "Find and replace",
                     "replace substitute change rename all",
-                    Some(if cfg!(target_os = "macos") {
-                        "⌘⌥F".to_string()
-                    } else {
-                        "Ctrl+H".to_string()
-                    }),
+                    crate::keymap::hint(&crate::find_bar::OpenReplace, cx),
                     Choice::Find(true),
                 ),
                 (
@@ -416,7 +413,7 @@ impl Palette {
                     IconName::Focus,
                     "Focus mode",
                     "focus zen distraction free typewriter dim",
-                    Some(shortcut(".")),
+                    crate::keymap::hint(&crate::shell::ToggleFocusMode, cx),
                     Choice::ToggleFocusMode,
                 ),
                 (
@@ -434,21 +431,21 @@ impl Palette {
                     IconName::PanelRight,
                     "Show or hide the scene panel",
                     "scene panel outline contents toc synopsis status",
-                    Some(shortcut("Shift+O")),
+                    crate::keymap::hint(&crate::shell::ToggleScene, cx),
                     Choice::ToggleScene,
                 ),
                 (
                     IconName::PanelLeft,
                     "Show or hide the library",
                     "library sidebar binders panel",
-                    Some(shortcut("\\")),
+                    crate::keymap::hint(&crate::shell::ToggleLibrary, cx),
                     Choice::ToggleLibrary,
                 ),
                 (
                     IconName::Share,
                     "Export…",
                     "export compile word docx pdf epub html markdown",
-                    None,
+                    crate::keymap::hint(&crate::shell::Export, cx),
                     Choice::Export,
                 ),
             ];
@@ -513,7 +510,7 @@ impl Palette {
                 } else {
                     format!("Export {}…", self.target)
                 },
-                detail: None,
+                detail: crate::keymap::hint(&crate::shell::Export, cx),
                 dot: None,
                 choice: Choice::Export,
             });
@@ -535,9 +532,19 @@ impl Palette {
                 group: "Library",
                 icon: IconName::Settings,
                 label: "Settings".into(),
-                detail: None,
+                detail: crate::keymap::hint(&crate::shell::OpenSettings, cx),
                 dot: None,
                 choice: Choice::Settings,
+            });
+        }
+        if !query.is_empty() && matches("keyboard shortcuts keys hotkeys keybindings help") {
+            rows.push(Row {
+                group: "Library",
+                icon: IconName::Keyboard,
+                label: "Keyboard shortcuts".into(),
+                detail: crate::keymap::hint(&crate::shell::ShowShortcuts, cx),
+                dot: None,
+                choice: Choice::Shortcuts,
             });
         }
 
@@ -621,7 +628,7 @@ impl Palette {
                 group: "Actions",
                 icon: IconName::CirclePlus,
                 label: format!("New writing in {}", self.target_label()),
-                detail: Some(shortcut("N")),
+                detail: crate::keymap::hint(&crate::shell::NewWriting, cx),
                 dot: None,
                 choice: Choice::NewWriting,
             });

@@ -410,7 +410,12 @@ impl SettingsScreen {
                     store.set(key, value);
                     // A density brings its own text size, as `setDensity` does.
                     if key == "density" {
-                        store.set("fontSize", if value == "compact" { "16" } else { "20" });
+                        let density = if value == "compact" {
+                            theme::Density::Compact
+                        } else {
+                            theme::Density::Default
+                        };
+                        store.set("fontSize", density.font_size().to_string());
                     }
                 });
                 theme::refresh(cx);

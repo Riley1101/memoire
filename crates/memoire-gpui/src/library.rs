@@ -326,6 +326,8 @@ pub fn sidebar(
     place: Place,
     sync: Option<crate::sync::Target>,
     shell: WeakEntity<Shell>,
+    // The command menu's key, shown on the search row.
+    palette_key: &str,
 ) -> Div {
     let search = {
         let shell = shell.clone();
@@ -396,7 +398,7 @@ pub fn sidebar(
                 .flex_none()
                 .text_size(px(12.))
                 .text_color(c.muted_foreground)
-                .child(crate::writing::shortcut("K")),
+                .child(palette_key.to_string()),
         );
 
     let current = match place {

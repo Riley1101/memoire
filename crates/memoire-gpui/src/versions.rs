@@ -57,6 +57,18 @@ impl Versions {
         Some(text)
     }
 
+    /// Makes the version before the current one current, or with
+    /// `forward` the one after it (the newest branch), and returns its text.
+    pub fn step(&mut self, name: &str, forward: bool) -> Option<String> {
+        let text = if forward {
+            self.0.redo_latest_branch(name)
+        } else {
+            self.0.undo(name)
+        }?;
+        self.persist();
+        Some(text)
+    }
+
     /// Any other change to the history (the trash moving a writing's
     /// versions with it), saved straight away.
     pub fn update(&mut self, change: impl FnOnce(&mut UndoTree)) {

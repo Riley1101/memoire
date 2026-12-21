@@ -18,9 +18,9 @@ mod sidebar;
 
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
-    Pixels, Point, Render, ScrollHandle, SharedString, Styled, Subscription, Task, Window,
-    anchored, deferred, div, point, prelude::*, px,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
+    Render, ScrollHandle, SharedString, Styled, Subscription, Task, Window, anchored, deferred,
+    div, point, prelude::*, px,
 };
 use memoire_core::codex::{
     self, Entity as Entry, EntityKind, MatchMode, NameCandidate, NearMiss, SheetDraft,
@@ -1048,15 +1048,13 @@ impl CodexScreen {
         cx.notify();
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        if keystroke.key == "s" && keystroke.modifiers.secondary(cx) {
-            self.save(cx);
-            cx.stop_propagation();
-        } else if keystroke.key == "escape" {
-            self.back(window, cx);
-            cx.stop_propagation();
-        }
+    /// ⌘S: the open entry saved.
+    fn save_action(&mut self, _: &crate::editor::Save, _: &mut Window, cx: &mut Context<Self>) {
+        self.save(cx);
+    }
+
+    fn escape(&mut self, _: &crate::shell::Escape, window: &mut Window, cx: &mut Context<Self>) {
+        self.back(window, cx);
     }
 
     // ----- menus ---------------------------------------------------------
@@ -1389,7 +1387,8 @@ impl Render for CodexScreen {
             .id("codex")
             .key_context("Codex")
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key_down))
+            .on_action(cx.listener(Self::save_action))
+            .on_action(cx.listener(Self::escape))
             .flex_1()
             .min_w_0()
             .h_full()

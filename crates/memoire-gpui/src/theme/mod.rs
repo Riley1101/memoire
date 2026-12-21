@@ -81,6 +81,16 @@ pub enum Density {
     Compact,
 }
 
+impl Density {
+    /// The writing's text size a density brings, as `setDensity` sets it.
+    pub fn font_size(self) -> f32 {
+        match self {
+            Density::Default => 20.,
+            Density::Compact => 16.,
+        }
+    }
+}
+
 /// One layer of a CSS `box-shadow`. Only the rim's colour is drawn so far.
 #[allow(dead_code)]
 #[derive(Debug)]
@@ -155,10 +165,7 @@ impl Theme {
         let font_size = store
             .get("fontSize")
             .and_then(|s| s.parse::<f32>().ok())
-            .unwrap_or(match density {
-                Density::Default => 20.,
-                Density::Compact => 16.,
-            });
+            .unwrap_or(density.font_size());
         // The writing preferences are one JSON object (writing.svelte.js).
         let indented = store.object("writing").get("paragraphStyle")
             == Some(&serde_json::Value::from("indented"));
@@ -247,6 +254,13 @@ const FONT_SIZES: (f32, f32) = (12., 40.);
 /// [`FONT_SIZES`], and keeps it, as `increaseFontSize` does.
 pub fn step_font_size(delta: f32, cx: &mut App) {
     let size = (theme(cx).font_size + delta).clamp(FONT_SIZES.0, FONT_SIZES.1);
+    cx.global_mut::<Store>().set("fontSize", size.to_string());
+    refresh(cx);
+}
+
+/// ⌘0: the writing's text back to the size its density brings.
+pub fn reset_font_size(cx: &mut App) {
+    let size = theme(cx).density.font_size();
     cx.global_mut::<Store>().set("fontSize", size.to_string());
     refresh(cx);
 }

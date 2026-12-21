@@ -44,15 +44,6 @@ pub fn byline(path: &Path, content_dir: Option<&Path>) -> String {
     }
 }
 
-/// ⌘ on macOS, Ctrl elsewhere, as `shortcut()` spells it.
-pub fn shortcut(key: &str) -> String {
-    if cfg!(target_os = "macos") {
-        format!("⌘{key}")
-    } else {
-        format!("Ctrl+{key}")
-    }
-}
-
 pub struct WritingScreen {
     editor: Entity<EditorView>,
     /// The history panel is open beside the paper.
@@ -235,12 +226,19 @@ impl WritingScreen {
                                     cx.notify();
                                 },
                             ))
-                            .child(item("history", "History", shortcut("U"), || {
-                                Box::new(crate::shell::ToggleHistory)
-                            }))
-                            .child(item("export", "Export…", String::new(), || {
-                                Box::new(crate::shell::Export)
-                            })),
+                            .child(item(
+                                "history",
+                                "History",
+                                crate::keymap::hint(&crate::shell::ToggleHistory, cx)
+                                    .unwrap_or_default(),
+                                || Box::new(crate::shell::ToggleHistory),
+                            ))
+                            .child(item(
+                                "export",
+                                "Export…",
+                                crate::keymap::hint(&crate::shell::Export, cx).unwrap_or_default(),
+                                || Box::new(crate::shell::Export),
+                            )),
                     ),
                 )
                 .with_priority(1),
@@ -361,7 +359,11 @@ impl Render for WritingScreen {
                         tb_btn(
                             "back",
                             IconName::ArrowLeft,
-                            format!("Back to {back} · {}", shortcut_back()),
+                            crate::keymap::with_hint(
+                                &format!("Back to {back}"),
+                                &crate::shell::GoBack,
+                                cx,
+                            ),
                         )
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(crate::shell::GoBack), cx)
@@ -372,7 +374,7 @@ impl Render for WritingScreen {
                         tb_btn(
                             "library",
                             IconName::PanelLeft,
-                            format!("Library · {}", shortcut("\\")),
+                            crate::keymap::with_hint("Library", &crate::shell::ToggleLibrary, cx),
                         )
                         // Docked beside the paper, or open over it as a sheet.
                         .pressed(library_open)
@@ -417,7 +419,7 @@ impl Render for WritingScreen {
                         tb_btn(
                             "scene",
                             IconName::PanelRight,
-                            format!("Scene panel · {}", shortcut("Shift+O")),
+                            crate::keymap::with_hint("Scene panel", &crate::shell::ToggleScene, cx),
                         )
                         .pressed(outline_open)
                         .on_click(|_, window, cx| {
@@ -551,7 +553,10 @@ impl Render for WritingScreen {
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(Box::new(crate::shell::OpenPalette), cx)
                             })
-                            .child(shortcut("K")),
+                            .child(
+                                crate::keymap::hint(&crate::shell::OpenPalette, cx)
+                                    .unwrap_or_default(),
+                            ),
                     ),
             );
 
@@ -613,14 +618,5 @@ impl Render for WritingScreen {
                             }),
                     ),
             )
-    }
-}
-
-/// The back shortcut as the platform writes it.
-pub fn shortcut_back() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "⌘["
-    } else {
-        "Alt+Left"
     }
 }

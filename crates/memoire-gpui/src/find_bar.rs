@@ -3,9 +3,8 @@
 //! matches, their highlights and the replacing are the editor's.
 
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement, KeyBinding,
-    ParentElement, Render, SharedString, Styled, Subscription, Window, actions, div, prelude::*,
-    px,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement, ParentElement,
+    Render, SharedString, Styled, Subscription, Window, actions, div, prelude::*, px,
 };
 use memoire_core::search::{SearchOptions, build_regex};
 
@@ -14,7 +13,6 @@ use crate::icons::{IconName, icon};
 use crate::theme::{self, Theme};
 use crate::ui::field::{FieldEvent, TextField};
 use crate::ui::{Chrome, Tooltip};
-use crate::writing::shortcut;
 
 actions!(
     find,
@@ -34,34 +32,6 @@ actions!(
         ToggleRegex,
     ]
 );
-
-pub fn bind_keys(cx: &mut App) {
-    let os = |mac: &'static str, other: &'static str| {
-        if cfg!(target_os = "macos") {
-            mac
-        } else {
-            other
-        }
-    };
-    let writing = Some("Writing");
-    let bar = Some("FindBar");
-    cx.bind_keys([
-        KeyBinding::new(os("cmd-f", "ctrl-f"), OpenFind, writing),
-        KeyBinding::new(os("cmd-alt-f", "ctrl-h"), OpenReplace, writing),
-        KeyBinding::new(os("cmd-g", "ctrl-g"), FindNext, writing),
-        KeyBinding::new(os("cmd-shift-g", "ctrl-shift-g"), FindPrevious, writing),
-        KeyBinding::new("shift-enter", FindPrevious, bar),
-        KeyBinding::new(os("cmd-enter", "ctrl-enter"), ReplaceAll, bar),
-        KeyBinding::new("alt-c", ToggleCase, bar),
-        KeyBinding::new("alt-w", ToggleWholeWord, bar),
-        KeyBinding::new("alt-r", ToggleRegex, bar),
-        // The fields keep no history of their own: ⌘Z undoes in the writing,
-        // so a Replace all can be taken back without leaving the bar.
-        KeyBinding::new(os("cmd-z", "ctrl-z"), editor::Undo, bar),
-        KeyBinding::new(os("cmd-shift-z", "ctrl-shift-z"), editor::Redo, bar),
-        KeyBinding::new(os("cmd-y", "ctrl-y"), editor::Redo, bar),
-    ]);
-}
 
 pub enum FindBarEvent {
     Close,
@@ -206,7 +176,7 @@ impl FindBar {
     /// "3 of 12", or why there is no count.
     fn counter(&self, cx: &App) -> (String, bool) {
         if let Some(count) = self.replaced {
-            let undo = shortcut("Z");
+            let undo = crate::keymap::hint(&editor::Undo, cx).unwrap_or_default();
             return (format!("Replaced {count} · {undo} undoes"), false);
         }
         if self.query.read(cx).text().is_empty() {
@@ -414,7 +384,7 @@ impl Render for FindBar {
                 square(
                     &theme,
                     "find-previous",
-                    format!("Previous ({})", shortcut("⇧G")),
+                    crate::keymap::with_hint("Previous", &FindPrevious, cx),
                     false,
                     has_matches,
                     arrow(IconName::ArrowUp),
@@ -425,7 +395,7 @@ impl Render for FindBar {
                 square(
                     &theme,
                     "find-next",
-                    format!("Next ({})", shortcut("G")),
+                    crate::keymap::with_hint("Next", &FindNext, cx),
                     false,
                     has_matches,
                     arrow(IconName::ArrowDown),
@@ -466,7 +436,7 @@ impl Render for FindBar {
                         &theme,
                         "replace-all",
                         "All",
-                        format!("Replace every match ({})", shortcut("↵")),
+                        crate::keymap::with_hint("Replace every match", &ReplaceAll, cx),
                         has_matches,
                     )
                     .on_click(cx.listener(|bar, _, _, cx| bar.replace_all(cx))),

@@ -4,7 +4,7 @@
 
 use gpui::{
     App, AppContext, BorrowAppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
-    KeyBinding, MouseButton, ParentElement, Render, Styled, Subscription, Window, actions, div, px,
+    MouseButton, ParentElement, Render, Styled, Subscription, Window, actions, div, px,
 };
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -18,6 +18,7 @@ use crate::library::{self, Library, Place};
 use crate::palette::{Choice, Mode, Palette, PaletteEvent};
 use crate::scene_panel::ScenePanel;
 use crate::settings::SettingsScreen;
+use crate::shortcuts::Shortcuts;
 use crate::store::Store;
 use crate::theme;
 use crate::toast::{self, Toast};
@@ -40,34 +41,19 @@ actions!(
         Export,
         LargerText,
         SmallerText,
+        /// The writing's text back to its usual size.
+        ResetText,
+        /// Closes the open writing, back to the folder it's in.
+        CloseWriting,
+        OpenSettings,
+        /// The keyboard shortcuts, over whatever is showing.
+        ShowShortcuts,
+        /// The open writing's saved version before this one.
+        PreviousVersion,
+        /// The saved version after this one, on its newest branch.
+        NextVersion,
     ]
 );
-
-pub fn bind_keys(cx: &mut App) {
-    let os = |mac: &'static str, other: &'static str| {
-        if cfg!(target_os = "macos") {
-            mac
-        } else {
-            other
-        }
-    };
-    let context = Some("Shell");
-    cx.bind_keys([
-        KeyBinding::new(os("cmd-k", "ctrl-k"), OpenPalette, context),
-        KeyBinding::new(os("cmd-shift-h", "ctrl-shift-h"), GoHome, context),
-        KeyBinding::new(os("cmd-[", "alt-left"), GoBack, context),
-        KeyBinding::new(os("cmd-n", "ctrl-n"), NewWriting, context),
-        KeyBinding::new(os("cmd-u", "ctrl-u"), ToggleHistory, context),
-        KeyBinding::new(os("cmd-shift-o", "ctrl-shift-o"), ToggleScene, context),
-        KeyBinding::new(os("cmd-\\", "ctrl-\\"), ToggleLibrary, context),
-        KeyBinding::new("escape", Escape, context),
-        KeyBinding::new(os("cmd-.", "ctrl-."), ToggleFocusMode, context),
-        // ⌘= is ⌘+ without Shift, as browsers take it.
-        KeyBinding::new(os("cmd-=", "ctrl-="), LargerText, context),
-        KeyBinding::new(os("cmd-+", "ctrl-+"), LargerText, context),
-        KeyBinding::new(os("cmd--", "ctrl--"), SmallerText, context),
-    ]);
-}
 
 pub struct Shell {
     /// The library's root folder.
@@ -91,6 +77,8 @@ pub struct Shell {
     codex: Option<(Entity<CodexScreen>, Subscription)>,
     /// The export dialog, while it's open.
     export: Option<(Entity<ExportDialog>, Subscription)>,
+    /// The keyboard shortcuts, while they show.
+    shortcuts: Option<(Entity<Shortcuts>, Subscription)>,
     /// Settings, in place of home and the library while it shows.
     settings: Option<Entity<SettingsScreen>>,
     /// What just happened, in the corner.
@@ -135,6 +123,7 @@ impl Shell {
             codex: None,
             settings: None,
             export: None,
+            shortcuts: None,
             toasts,
             focus_mode: false,
             entered_fullscreen: false,
@@ -339,7 +328,7 @@ impl Shell {
 
     // ----- history --------------------------------------------------------
 
-    /// ⌘U: the open writing's history, in the library's place.
+    /// ⌥⌘⇧H (Ctrl+Alt+Shift+H): the open writing's history, in the library's place.
     fn toggle_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.leave_focus_mode(self.history.is_some(), window, cx) {
             return;
@@ -423,6 +412,43 @@ impl Shell {
     /// Goes back to version `id`: unsaved edits are saved first, so they
     /// stay in the history too.
     fn restore(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_version(|versions, name| versions.goto(name, id), window, cx);
+    }
+
+    /// ⌘⌥Z and ⌘⌥⇧Z: the saved version before the open one, or after it.
+    /// What's on screen is saved first, so stepping back lands on what was
+    /// there before it.
+    fn step_version(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(screen), Some(name)) = (&self.writing, self.open_name.clone()) else {
+            return;
+        };
+        let editor = screen.read(cx).editor().clone();
+        if !editor.update(cx, |editor, cx| editor.save_if_dirty(cx)) {
+            return;
+        }
+        let summary = cx.update_global::<Versions, _>(|versions, _| versions.summary(&name));
+        let node = summary.and_then(|s| s.current.map(|current| s.nodes[current.0].clone()));
+        // Nothing before the first version, nor after the newest.
+        let there = node.is_some_and(|node| {
+            if forward {
+                !node.children.is_empty()
+            } else {
+                node.parent.is_some()
+            }
+        });
+        if there {
+            self.show_version(|versions, name| versions.step(name, forward), window, cx);
+        }
+    }
+
+    /// Opens the version `pick` makes current in place of the open writing,
+    /// keeping its history panel showing if it was.
+    fn show_version(
+        &mut self,
+        pick: impl FnOnce(&mut Versions, &str) -> Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(name) = self.open_name.clone() else {
             return;
         };
@@ -437,9 +463,13 @@ impl Shell {
         if self.leave_writing(cx).is_err() {
             return;
         }
-        let text = cx.update_global::<Versions, _>(|versions, _| versions.goto(&name, id));
+        let history = self.history.is_some();
+        let text = cx.update_global::<Versions, _>(|versions, _| pick(versions, &name));
         let Some(text) = text else { return };
         self.show_writing(path, name, text, window, cx);
+        if history && self.history.is_none() {
+            self.toggle_history(window, cx);
+        }
     }
 
     /// Tells the writing's toolbar which panel is open beside it.
@@ -639,6 +669,7 @@ impl Shell {
             Choice::OpenTrash => self.open_trash(window, cx),
             Choice::OpenCodex => self.open_codex(window, cx),
             Choice::Settings => self.open_settings(window, cx),
+            Choice::Shortcuts => self.open_shortcuts(window, cx),
             Choice::Export => self.open_export(window, cx),
             Choice::Publish => {
                 if let Some(sync) = crate::sync::sync(cx) {
@@ -1043,6 +1074,27 @@ impl Shell {
         }
     }
 
+    /// ⌘? / Ctrl+?: the keyboard shortcuts, over whatever is showing.
+    fn open_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_palette(window, cx);
+        let sheet = cx.new(Shortcuts::new);
+        let subscription = cx.subscribe_in(
+            &sheet,
+            window,
+            |shell, _, _: &crate::shortcuts::Close, window, cx| shell.close_shortcuts(window, cx),
+        );
+        sheet.focus_handle(cx).focus(window, cx);
+        self.shortcuts = Some((sheet, subscription));
+        cx.notify();
+    }
+
+    fn close_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shortcuts.take().is_some() {
+            self.focus(window, cx);
+            cx.notify();
+        }
+    }
+
     // ----- pages ----------------------------------------------------------
 
     /// Puts away settings, the trash and the codex, saving the codex's open
@@ -1291,6 +1343,7 @@ impl Render for Shell {
             && self.settings.is_none()
             && !codex_showing;
         let sync = crate::sync::sync(cx).map(|sync| sync.read(cx).target());
+        let palette_key = crate::keymap::hint(&OpenPalette, cx).unwrap_or_default();
         let sidebar = docked.then(|| {
             library::sidebar(
                 &self.library,
@@ -1299,6 +1352,7 @@ impl Render for Shell {
                 place,
                 sync.clone(),
                 cx.weak_entity(),
+                &palette_key,
             )
         });
         // Too narrow to dock beside a writing, the library opens as a sheet
@@ -1316,8 +1370,16 @@ impl Render for Shell {
                     cx.listener(|shell, _, window, cx| shell.toggle_library(window, cx)),
                 )
                 .child(
-                    library::sidebar(&self.library, &theme, store, place, sync, cx.weak_entity())
-                        .occlude(),
+                    library::sidebar(
+                        &self.library,
+                        &theme,
+                        store,
+                        place,
+                        sync,
+                        cx.weak_entity(),
+                        &palette_key,
+                    )
+                    .occlude(),
                 )
         });
         let screen = match (&self.writing, &self.settings, &self.trash) {
@@ -1374,6 +1436,23 @@ impl Render for Shell {
                 .child(dialog.clone())
         });
 
+        let shortcuts = self.shortcuts.as_ref().map(|(sheet, _)| {
+            div()
+                .id("shortcuts-scrim")
+                .absolute()
+                .inset_0()
+                .flex()
+                .justify_center()
+                .items_center()
+                .p(px(24.))
+                .bg(crate::ui::mix(gpui::black(), 18.))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|shell, _, window, cx| shell.close_shortcuts(window, cx)),
+                )
+                .child(sheet.clone())
+        });
+
         // Panels and paper laid on the desk with one gutter.
         div()
             .key_context("Shell")
@@ -1420,6 +1499,26 @@ impl Render for Shell {
             }))
             .on_action(|_: &LargerText, _, cx| theme::step_font_size(2., cx))
             .on_action(|_: &SmallerText, _, cx| theme::step_font_size(-2., cx))
+            .on_action(|_: &ResetText, _, cx| theme::reset_font_size(cx))
+            .on_action(cx.listener(|shell, _: &CloseWriting, window, cx| {
+                shell.close_palette(window, cx);
+                shell.go_back(window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &OpenSettings, window, cx| {
+                shell.close_palette(window, cx);
+                shell.open_settings(window, cx);
+            }))
+            .on_action(
+                cx.listener(|shell, _: &ShowShortcuts, window, cx| {
+                    shell.open_shortcuts(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|shell, _: &PreviousVersion, window, cx| {
+                shell.step_version(false, window, cx)
+            }))
+            .on_action(cx.listener(|shell, _: &NextVersion, window, cx| {
+                shell.step_version(true, window, cx)
+            }))
             .on_action(cx.listener(|shell, _: &ToggleFocusMode, window, cx| {
                 let on = !shell.focus_mode;
                 shell.set_focus_mode(on, window, cx);
@@ -1457,6 +1556,7 @@ impl Render for Shell {
             .children(sheet)
             .children(palette)
             .children(export)
+            .children(shortcuts)
             .child(self.toasts.clone())
     }
 }
