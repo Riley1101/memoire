@@ -92,6 +92,51 @@ Testing note: each `wtype` invocation creates a new virtual keyboard and its
 first key is dropped; drive a sequence in one invocation, starting with a
 throwaway key. Below `-d 40` key repeats get lost under load.
 
+### Typing in long writings
+
+The cost of a key, measured from outside the app with
+`scripts/bench/typing_bench.py`: a release build on a fresh `HOME`, 200
+characters typed with one `wtype -d 40` call (about 22 keys a second, so
+46 ms between keys) at the end of a generated article, CPU of the whole
+process summed from the first key until idle, less the idle baseline,
+divided by 200. Backlog is how long it stays busy after the last key. Median
+of 3 runs on an i7-1360P under Hyprland; the typed text reached the saved
+file in every run.
+
+| Words | 1k | 10k | 50k | 100k | 200k | 400k |
+| --- | --- | --- | --- | --- | --- | --- |
+| CPU per key | 4.5 ms | 4.8 ms | 6.0 ms | 7.6 ms | 10.2 ms | 15.9 ms |
+| Backlog | < 0.1 s | < 0.1 s | < 0.1 s | < 0.1 s | < 0.1 s | < 0.1 s |
+
+![CPU per keystroke by article length, GPUI against Tauri 0.3.3](images/typing-cpu-per-key.svg)
+
+![Seconds behind after the last key, GPUI against Tauri 0.3.3](images/typing-backlog.svg)
+
+Until this fix (at `64a261a`) a key cost 48 ms at 100k words, 162 ms at
+200k and 472 ms at 400k, and typing fell 87 s behind at 400k. The word count, asked for
+after every edit, listed every text block's id and then looked each one up
+with `Document::block`, a search of the whole tree that allocates each
+block's children as it goes: O(blocks²) a key. The fix, and the rules it
+leaves:
+
+- Whatever reads the whole writing walks the blocks in order
+  (`text_block_refs`); it never looks blocks up by id one at a time. The same
+  pattern was in the character count, find, the scene panel's contents (a
+  lookup per heading, every frame) and the drawing of each block on screen.
+- The word count keeps each block's count beside a copy of the block, and
+  recounts only blocks that differ, so a key recounts one paragraph. The
+  character and selection counts are kept until the text (or the
+  selection) changes. Anything a `render` asks for runs on every frame,
+  caret blinks included, so it is cached there or it is cheap.
+- What's left at 400k words is the engine's edit (about 4.5 ms: a few
+  whole-document passes per command in `editor-core`), the word count's
+  walk (4 ms) and the render (2 ms). Replace-all over thousands of matches
+  is still slow in a long writing, and the scene panel's codex section
+  rebuilds the writing's text every frame while it's open.
+
+`scripts/bench/charts.py` redraws the two charts from the medians. The Tauri
+figures are the shipped 0.3.3 AppImage, measured the same way.
+
 Pasted HTML (a web page, Word, Google Docs) comes in as Markdown, ported
 from `html-paste.js` into `editor/html_paste.rs`. GPUI's clipboard only reads
 plain text, so the HTML is read with `arboard`, off the main thread: when the
