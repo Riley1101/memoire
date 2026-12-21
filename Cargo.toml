@@ -3,6 +3,10 @@ members = ["src-tauri", "crates/editor-core", "crates/memoire-core", "crates/mem
 resolver = "2"
 exclude = ["vendor"]
 
+# One version for the app and every crate in it; `bun run release` bumps it.
+[workspace.package]
+version = "0.4.0"
+
 # GPUI with a backdrop blur (`Style::backdrop_blur`), for glass panels: the
 # scene gains a primitive for it and each renderer draws it. See
 # vendor/README.md.

@@ -46,12 +46,9 @@ if (!bump) {
 const FILES = [
   { path: 'package.json', pattern: /^(\s*"version":\s*")([^"]+)(")/m },
   { path: 'src-tauri/tauri.conf.json', pattern: /^(\s*"version":\s*")([^"]+)(")/m },
-  // The first `version =` in Cargo.toml is the one under [package].
-  { path: 'src-tauri/Cargo.toml', pattern: /^(version\s*=\s*")([^"]+)(")/m },
-  {
-    path: 'Cargo.lock',
-    pattern: /(\[\[package\]\]\nname = "memoire"\nversion = ")([^"]+)(")/,
-  },
+  // Every crate takes the workspace's version (`version.workspace = true`);
+  // Cargo.lock follows it through `cargo update --workspace` below.
+  { path: 'Cargo.toml', pattern: /^(\[workspace\.package\]\nversion\s*=\s*")([^"]+)(")/m },
 ];
 
 for (const f of FILES) {
@@ -130,9 +127,15 @@ for (const f of FILES) {
   if (!dryRun) writeFileSync(join(root, f.path), updated);
 }
 
-if (dryRun || noGit) process.exit(0);
+if (dryRun) process.exit(0);
 
-git(`add ${FILES.map((f) => f.path).join(' ')}`);
+// The crates' versions in Cargo.lock, without touching their dependencies.
+execSync('cargo update --workspace --offline', { cwd: root, stdio: 'inherit' });
+console.log('  Cargo.lock');
+
+if (noGit) process.exit(0);
+
+git(`add ${FILES.map((f) => f.path).join(' ')} Cargo.lock`);
 git(`commit -m "Bump version to ${next}"`, { stdio: 'inherit' });
 console.log(`\x1b[32m✓\x1b[0m Committed "Bump version to ${next}"`);
 

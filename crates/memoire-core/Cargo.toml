@@ -1,6 +1,6 @@
 [package]
 name = "memoire-core"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 description = "Memoire's backend: writings, version history, codex, search, export, sync and AI, with no UI framework."
 license = "MIT"
