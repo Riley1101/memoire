@@ -1098,15 +1098,11 @@ impl Render for HomeScreen {
         let _ = window;
 
         let mut body = div().flex().flex_col().px(px(36.)).pt(px(8.)).pb(px(48.));
-        let (folder_title, page_title) = if self.dir.is_some() {
-            ("Folders", "Writings")
-        } else {
-            ("Binders", "Recent")
-        };
-        // A heading only tells the two kinds apart: with one, the grid
-        // speaks for itself.
-        let both = !folders.is_empty() && !writings.is_empty();
-        body = body.when(!both, |b| b.pt(px(20.)));
+        // Home heads its binders and its recent writings. In a folder the
+        // tiles' look tells folders from writings, and with one kind the
+        // grid speaks for itself, so neither is headed.
+        let headed = self.dir.is_none() && !folders.is_empty() && !writings.is_empty();
+        body = body.when(!headed, |b| b.pt(px(20.)));
         if !folders.is_empty() {
             let mut grid = div().flex().flex_wrap().gap(px(GAP)).mb(px(26.));
             for (i, tile) in folders.iter().enumerate() {
@@ -1115,8 +1111,8 @@ impl Render for HomeScreen {
                 }
             }
             body = body
-                .when(both, |b| {
-                    b.child(Self::section(&theme, folder_title, Some(folders.len())))
+                .when(headed, |b| {
+                    b.child(Self::section(&theme, "Binders", Some(folders.len())))
                 })
                 .child(grid);
         }
@@ -1130,9 +1126,8 @@ impl Render for HomeScreen {
                     grid = grid.child(self.page_tile(folders.len() + i, writing, &theme, cx));
                 }
             }
-            let count = self.dir.is_some().then_some(writings.len());
             body = body
-                .when(both, |b| b.child(Self::section(&theme, page_title, count)))
+                .when(headed, |b| b.child(Self::section(&theme, "Recent", None)))
                 .child(grid);
         }
         if folders.is_empty() && writings.is_empty() {
