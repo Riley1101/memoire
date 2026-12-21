@@ -1,10 +1,17 @@
 name: 'publish'
 
+# Builds and packages the GPUI app (crates/memoire-gpui) with cargo-packager
+# for macOS, Windows and Linux, signs every file with the updater key, and
+# writes the two updater manifests:
+# - latest.json, in the Tauri updater's shape, so installs of the Tauri app
+#   (0.3.x) update onto this one;
+# - latest-gpui.json, for the GPUI app's own updater (src/updater.rs).
+#
 # A push to `release` makes a draft release to check and publish by hand. A
 # manual run with "prerelease" ticked publishes a prerelease straight away,
 # tagged app-v<version>-pre.<run number> so each build gets its own. The
-# updater reads releases/latest, which never points at a prerelease, so
-# prereleases don't reach people on the stable app.
+# updaters read releases/latest, which never points at a prerelease, so
+# prereleases don't reach anyone's installed app.
 on:
   push:
     branches:
@@ -12,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version tag (e.g. v0.1.0). If empty, uses version from tauri.conf.json'
+        description: 'Version tag (e.g. v0.1.0). If empty, uses the version in Cargo.toml'
         required: false
         default: ''
       prerelease:
@@ -27,29 +34,36 @@ jobs:
       contents: write
     runs-on: ubuntu-22.04
     outputs:
-      release_id: ${{ steps.create-release.outputs.result }}
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.version.outputs.value }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: setup node
-        uses: actions/setup-node@v4
-        with:
-          node-version: lts/*
-
       - name: get version
         id: version
-        run: echo "value=$(node -p "require('./src-tauri/tauri.conf.json').version")" >> $GITHUB_OUTPUT
+        run: echo "value=$(python3 -c "import tomllib;print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])")" >> $GITHUB_OUTPUT
+
+      - name: tag
+        id: tag
+        env:
+          PRERELEASE: ${{ github.event.inputs.prerelease == 'true' }}
+          VERSION_INPUT: ${{ github.event.inputs.version }}
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          if [ -n "$VERSION_INPUT" ]; then tag="$VERSION_INPUT"
+          elif [ "$PRERELEASE" = true ]; then tag="app-v$VERSION-pre.$GITHUB_RUN_NUMBER"
+          else tag="app-v$VERSION"; fi
+          echo "tag=$tag" >> $GITHUB_OUTPUT
 
       - name: create release
-        id: create-release
         uses: actions/github-script@v7
         env:
           PRERELEASE: ${{ github.event.inputs.prerelease == 'true' }}
-          TAG_NAME: ${{ github.event.inputs.version || ((github.event.inputs.prerelease == 'true') && format('app-v{0}-pre.{1}', steps.version.outputs.value, github.run_number) || format('app-v{0}', steps.version.outputs.value)) }}
+          TAG_NAME: ${{ steps.tag.outputs.tag }}
           RELEASE_NAME: ${{ github.event.inputs.version || ((github.event.inputs.prerelease == 'true') && format('App v{0} (prerelease {1})', steps.version.outputs.value, github.run_number) || format('App v{0}', steps.version.outputs.value)) }}
         with:
           script: |
-            const { data } = await github.rest.repos.createRelease({
+            await github.rest.repos.createRelease({
               owner: context.repo.owner,
               repo: context.repo.repo,
               tag_name: process.env.TAG_NAME,
@@ -60,9 +74,8 @@ jobs:
               draft: process.env.PRERELEASE !== 'true',
               prerelease: process.env.PRERELEASE === 'true'
             })
-            return data.id
 
-  publish-tauri:
+  package:
     needs: create-release
     permissions:
       contents: write
@@ -71,75 +84,117 @@ jobs:
       matrix:
         include:
           - platform: 'macos-latest'
-            args: '--target aarch64-apple-darwin'
+            target: 'aarch64-apple-darwin'
+            formats: 'app,dmg'
+            arch: 'aarch64'
           - platform: 'macos-latest'
-            args: '--target x86_64-apple-darwin'
+            target: 'x86_64-apple-darwin'
+            formats: 'app,dmg'
+            arch: 'x64'
           - platform: 'ubuntu-22.04'
-            args: ''
+            target: 'x86_64-unknown-linux-gnu'
+            formats: 'deb,appimage'
           - platform: 'windows-latest'
-            args: ''
+            target: 'x86_64-pc-windows-msvc'
+            formats: 'nsis,wix'
 
     runs-on: ${{ matrix.platform }}
-    concurrency:
-      group: publish-${{ github.run_id }}-${{ matrix.platform }}
-      cancel-in-progress: false
+    env:
+      TAG: ${{ needs.create-release.outputs.tag }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # The key the Tauri app's updater trusts (tauri.conf.json's pubkey).
+      CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY || secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD || secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      # Dropbox app key, baked into the binary by `option_env!` at compile
+      # time. Not a secret — the login is PKCE, so there is no client secret —
+      # it just shouldn't be hardcoded per fork. If the repo secret is unset
+      # this builds fine and Dropbox sync reports that the build has no app
+      # key, rather than failing the login silently.
+      DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: setup node
-        uses: actions/setup-node@v4
-        with:
-          node-version: lts/*
+      # rust-toolchain.toml pins the version; this adds the target to it.
+      - name: install Rust
+        run: rustup target add ${{ matrix.target }}
 
-      - name: install bun
-        uses: oven-sh/setup-bun@v2
+      - uses: Swatinem/rust-cache@v2
         with:
-          bun-version: latest
+          key: release-${{ matrix.target }}
 
-      - name: install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - name: install packaging tools
+        uses: taiki-e/install-action@v2
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          tool: cargo-packager@0.11.8,cargo-generate-rpm
 
       - name: install dependencies (ubuntu only)
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libgtk-3-dev \
-            libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            libasound2-dev \
-            libssl-dev \
-            libegl1-mesa-dev \
-            libgbm-dev \
-            libjavascriptcoregtk-4.1-dev
+            cmake \
+            libdbus-1-dev \
+            libfontconfig-dev \
+            libfreetype-dev \
+            libwayland-dev \
+            libx11-xcb-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev
+          # cargo-packager downloads AppRun as 0764, and appimagetool refuses
+          # an AppDir whose AppRun others can't run. Fetched here first, it's
+          # used as it is.
+          tools=~/.cache/.cargo-packager/AppImage
+          mkdir -p "$tools"
+          curl -fsSL -o "$tools/AppRun-x86_64" \
+            https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          chmod 755 "$tools/AppRun-x86_64"
 
-      - name: install frontend dependencies
-        run: bun install
+      - name: build
+        run: cargo build --release --locked -p memoire-gpui --target ${{ matrix.target }}
 
-      - uses: tauri-apps/tauri-action@v0
+      - name: package
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY || secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD || secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # Dropbox app key, baked into the binary by `option_env!` at compile
-          # time. Not a secret — the login is PKCE, so there is no client
-          # secret — it just shouldn't be hardcoded per fork. If the repo
-          # secret is unset this builds fine and Dropbox sync reports that the
-          # build has no app key, rather than failing the login silently.
-          DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
-          # This variable fixes the EGL_BAD_ALLOC crash on many Linux distros
-          WEBKIT_DISABLE_COMPOSITING_MODE: 1
-        with:
-          # On Linux, route the build through a wrapper that strips
-          # Wayland/xkbcommon/xcb libs the AppImage bundler pulls in from this
-          # Ubuntu 22.04 runner. Those bundled libs shadow the host's own and
-          # crash newer Mesa builds on Wayland (EGL_BAD_PARAMETER) on distros
-          # like Arch, Fedora, NixOS and openSUSE. See tauri-apps/tauri#15976
-          # and .github/scripts/strip-appimage-egl-libs.sh.
-          tauriScript: ${{ matrix.platform == 'ubuntu-22.04' && 'bash ./.github/scripts/tauri-build.sh' || '' }}
-          releaseId: ${{ needs.create-release.outputs.release_id }}
-          args: ${{ matrix.args }}
+          # The AppImage tools are AppImages themselves; there's no FUSE here.
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: cargo packager --release -p memoire-gpui --target ${{ matrix.target }} --formats ${{ matrix.formats }}
+
+      # cargo-packager has no RPM format. The package keeps the Tauri app's
+      # name and binary path, so `rpm -U` upgrades it.
+      - name: package rpm (ubuntu only)
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          cargo generate-rpm -p crates/memoire-gpui --target ${{ matrix.target }} -o target/packages/
+          for rpm in target/packages/*.rpm; do cargo packager signer sign "$rpm"; done
+
+      - name: upload
+        shell: bash
+        run: |
+          mkdir upload
+          find target/packages -maxdepth 1 -type f -exec cp {} upload/ \;
+          # The app archive is named after the app alone; the updater
+          # manifests tell the two Mac architectures apart by these names.
+          if [ -f upload/memoire.app.tar.gz ]; then
+            mv upload/memoire.app.tar.gz "upload/memoire_${{ matrix.arch }}.app.tar.gz"
+            mv upload/memoire.app.tar.gz.sig "upload/memoire_${{ matrix.arch }}.app.tar.gz.sig"
+          fi
+          ls -la upload
+          gh release upload "$TAG" upload/* --clobber
+
+  manifests:
+    needs: [create-release, package]
+    permissions:
+      contents: write
+    runs-on: ubuntu-22.04
+    env:
+      TAG: ${{ needs.create-release.outputs.tag }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: write and upload the updater manifests
+        run: |
+          mkdir sigs
+          gh release download "$TAG" -p '*.sig' -D sigs
+          python3 .github/scripts/updater-manifests.py \
+            "${{ needs.create-release.outputs.version }}" "$TAG" sigs "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" latest.json latest-gpui.json --clobber

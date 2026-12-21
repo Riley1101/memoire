@@ -3,6 +3,9 @@
 //! See `docs/gpui-rewrite.md`. Opens on home, the library beside it; or
 //! straight into a writing: `cargo run -p memoire-gpui -- path/to/writing.md`.
 
+// A release build on Windows is a windowed app: no console window beside it.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod ai;
 mod codex;
 mod editor;
@@ -31,6 +34,7 @@ mod tiles;
 mod toast;
 mod trash;
 mod ui;
+mod updater;
 mod versions;
 mod writing;
 
@@ -103,6 +107,8 @@ fn main() {
     application()
         .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
+            // The identifier the installed app has had since the Tauri app.
+            cx.set_app_identity("com.memoire.app", "Memoire");
             load_fonts(cx);
             cx.set_global(store::Store::load());
             spell::init(cx);
@@ -119,6 +125,13 @@ fn main() {
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(gpui::TitlebarOptions {
+                        title: Some("Memoire".into()),
+                        ..Default::default()
+                    }),
+                    // Matches the installed `memoire.desktop`, so the desktop
+                    // shows the app's name and icon for its window.
+                    app_id: Some("memoire".into()),
                     ..Default::default()
                 },
                 move |window, cx| {
@@ -148,5 +161,6 @@ fn main() {
             )
             .detach_and_log_err(cx);
             cx.activate(true);
+            updater::init(cx);
         });
 }

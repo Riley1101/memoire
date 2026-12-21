@@ -15,3 +15,7 @@ gpui = { path = "vendor/gpui" }
 gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
 gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
 gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
+
+# Release binaries without debug info: the GPUI app is ~150 MB with it.
+[profile.release]
+strip = "debuginfo"

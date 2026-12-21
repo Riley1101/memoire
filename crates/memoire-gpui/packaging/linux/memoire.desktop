@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=memoire
+Comment=A writing app for long-form fiction.
+Exec=memoire
+Icon=memoire
+Terminal=false
+Categories=Office;

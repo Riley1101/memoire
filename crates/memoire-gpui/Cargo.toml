@@ -5,8 +5,10 @@ edition = "2024"
 description = "Memoire on GPUI: the native shell replacing the Tauri webview."
 license = "MIT"
 
+# Named as the Tauri app's binary was: installs being updated from it run
+# `memoire`, and the Windows installers relaunch `memoire.exe`.
 [[bin]]
-name = "memoire-gpui"
+name = "memoire"
 path = "src/main.rs"
 
 [dependencies]
@@ -25,6 +27,73 @@ arboard = { version = "3.7", default-features = false, features = ["wayland-data
 scraper = { version = "0.29", default-features = false }
 spellbook = "0.4"
 image = { version = "0.25", default-features = false }
+cargo-packager-updater = "0.2.3"
 
 [dev-dependencies]
 gpui = { version = "0.3", features = ["test-support"] }
+
+# Installers, made with `cargo packager --release` (cargo-packager 0.11.8;
+# see .github/workflows/release.yml). The name, identifier and binary match
+# the Tauri app's, so these install over it: same folders, same registry
+# entries, same bundle.
+[package.metadata.packager]
+product-name = "memoire"
+identifier = "com.memoire.app"
+description = "A writing app for long-form fiction."
+binaries = [{ path = "memoire", main = true }]
+icons = [
+    "../../src-tauri/icons/32x32.png",
+    "../../src-tauri/icons/128x128.png",
+    "../../src-tauri/icons/128x128@2x.png",
+    "../../src-tauri/icons/icon.icns",
+    "../../src-tauri/icons/icon.ico",
+]
+category = "Productivity"
+out-dir = "../../target/packages"
+
+[package.metadata.packager.macos]
+minimum-system-version = "10.15.7"
+
+[package.metadata.packager.wix]
+template = "packaging/wix/main.wxs"
+
+# The display stack comes from the system, never the AppImage: copies built
+# on the CI's Ubuntu 22.04 shadow the host's and break newer Mesa on Wayland
+# (EGL_BAD_PARAMETER) on Arch, Fedora, NixOS and openSUSE (tauri#15976).
+[package.metadata.packager.appimage]
+excluded-libraries = [
+    "libwayland-client.so*",
+    "libwayland-cursor.so*",
+    "libwayland-egl.so*",
+    "libwayland-server.so*",
+    "libxkbcommon.so*",
+    "libxkbcommon-x11.so*",
+    "libxcb-randr.so*",
+    "libxcb-render.so*",
+    "libxcb-shm.so*",
+    "libXau.so*",
+    "libXdmcp.so*",
+]
+
+[package.metadata.packager.deb]
+depends = ["libxkbcommon0", "libxkbcommon-x11-0", "libfontconfig1", "libfreetype6", "libdbus-1-3"]
+
+# The RPM, made with cargo-generate-rpm (cargo-packager has no RPM format):
+# the same package name and binary path as the Tauri app's, so `rpm -U`
+# upgrades it.
+[package.metadata.generate-rpm]
+name = "memoire"
+summary = "A writing app for long-form fiction"
+license = "MIT"
+assets = [
+    { source = "target/release/memoire", dest = "/usr/bin/memoire", mode = "755" },
+    { source = "packaging/linux/memoire.desktop", dest = "/usr/share/applications/memoire.desktop", mode = "644" },
+    { source = "../../src-tauri/icons/128x128.png", dest = "/usr/share/icons/hicolor/128x128/apps/memoire.png", mode = "644" },
+    { source = "../../src-tauri/icons/128x128@2x.png", dest = "/usr/share/icons/hicolor/256x256/apps/memoire.png", mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+libxkbcommon = "*"
+fontconfig = "*"
+freetype = "*"
+dbus-libs = "*"

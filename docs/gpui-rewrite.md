@@ -27,7 +27,7 @@ src-tauri/              Tauri shell: commands, editor wire format, window wiring
 src/                    Svelte UI, frozen as the behaviour reference
 ```
 
-Run: `cargo run -p memoire-gpui -- path/to/writing.md`
+Run: `cargo run -p memoire-gpui -- path/to/writing.md` (the binary is `memoire`)
 
 ## Phases
 
@@ -42,7 +42,7 @@ Run: `cargo run -p memoire-gpui -- path/to/writing.md`
 | 5 | **Overlays**: ⌘K, project search, shortcuts, import and export dialogs, toasts, the closing screen | |
 | 6 | **Other screens**: settings, binders, codex | |
 | 7 | **AI**: assistant, chat, Revise, grammar, all on OpenRouter | |
-| 8 | **Cutover**: packaging, updater, macOS frame and menus, Windows settings import (WebView2), then the last Tauri update ships this app and Tauri and Svelte go | |
+| 8 | **Cutover**: packaging, updater, macOS frame and menus, Windows settings import (WebView2), then the last Tauri update ships this app and Tauri and Svelte go | packaging and updater done (below); the rest to come |
 
 Each screen is ported against screenshots of the Tauri app side by side, in
 every flavour, light and dark. A screen is done when the two can't be told
@@ -317,17 +317,49 @@ frame with the floating sidebar and paper on it.
 | API churn | gpui is pre-1.0 (0.3 on crates.io); pin versions, upgrade deliberately |
 | Shared lockfile | Adding gpui bumped a few Tauri deps within semver (tokio, libc, toml); the Tauri crate still checks |
 
-## Auto-update
+## Packaging and updates
 
-The current updater reads `latest.json` from GitHub releases and checks a
-minisign signature. The GPUI app uses `cargo-packager-updater`, which speaks the
-same format, so:
+`.github/workflows/release.yml` packages the GPUI app with cargo-packager
+0.11.8 (config in `crates/memoire-gpui/Cargo.toml`): the `.app` (archived
+for the updater) and a DMG for both Mac architectures, NSIS and MSI
+installers for Windows, an AppImage and a `.deb` for Linux, and an RPM made
+with cargo-generate-rpm, since cargo-packager has none. Every file is signed
+with the key the Tauri app's updater trusts. `build.yml` builds the app on
+all four targets on every push to `dev` and `main`.
 
-- Existing installs move over through their normal update: the first GPUI
-  release is signed with the same key, keeps `com.memoire.app` and the same
-  install paths, and ships in the formats the Tauri updater installs
-  (`.app.tar.gz`, NSIS/MSI, AppImage).
-- A test release must show a v0.3.x install upgrading cleanly before the real one.
+Installs of the Tauri app (0.3.x) update onto this one through their own
+updater, so each installer is made to replace the Tauri app's:
+
+- The product name (`memoire`), identifier (`com.memoire.app`) and binary
+  (`memoire`, renamed from `memoire-gpui`) are the Tauri app's, so the NSIS
+  installer writes to the same folder and registry keys, the Mac bundle keeps
+  its identity, and the Linux packages keep `/usr/bin/memoire`.
+- The MSI uses Tauri's UpgradeCode (`packaging/wix/main.wxs`); cargo-packager
+  derives a different one, which would install a second copy beside it. The
+  template also relaunches the app after an update (`AUTOLAUNCHAPP`).
+- `latest.json` keeps the Tauri updater's shape and every key the Tauri app
+  was shipped under (`darwin-*`, `windows-x86_64-{msi,nsis}`,
+  `linux-x86_64-{appimage,deb,rpm}`): a Debian or RPM install sent an AppImage
+  fails to update. `.github/scripts/updater-manifests.py` writes it from the
+  release's signatures.
+
+The GPUI app's own updater (`src/updater.rs`, `cargo-packager-updater`)
+can't read that shape, so it reads `latest-gpui.json`, keyed
+`<os>-<arch>-<format>` by how the copy was installed (an NSIS install in the
+user's local app data, an MSI one elsewhere). Like the Tauri app it looks 10 s
+after launch and every 6 hours, downloads in the background and offers
+Restart in a toast that stays. Debian and RPM installs don't update
+themselves, nor do debug builds. Unlike the Tauri app it doesn't publish to
+cloud sync before restarting for an update.
+
+The AppImage leaves out the Wayland, xkbcommon and some xcb libraries
+(`excluded-libraries`): copies from the CI's Ubuntu 22.04 shadow the host's
+and break newer Mesa on Wayland (tauri#15976).
+
+Still to check on real machines before 0.4.0 ships: a 0.3.3 install of each
+kind updating to it, and the Mac and Windows packages at all (built only in
+CI). macOS code signing and notarization aren't set up, as they weren't for
+the Tauri app.
 
 ## Scene panel
 

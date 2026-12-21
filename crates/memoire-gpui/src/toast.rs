@@ -35,6 +35,8 @@ pub struct Toast {
     message: SharedString,
     description: Option<SharedString>,
     action: Option<(SharedString, Action)>,
+    /// Stays until it's closed or acted on, rather than going by itself.
+    persistent: bool,
 }
 
 impl Toast {
@@ -44,6 +46,7 @@ impl Toast {
             message: message.into(),
             description: None,
             action: None,
+            persistent: false,
         }
     }
 
@@ -53,6 +56,13 @@ impl Toast {
 
     pub fn error(message: impl Into<SharedString>) -> Self {
         Self::new(Kind::Error, message)
+    }
+
+    /// Stays until it's closed or its button is pressed: for something the
+    /// writer should get round to, such as an update waiting for a restart.
+    pub fn persistent(mut self) -> Self {
+        self.persistent = true;
+        self
     }
 
     pub fn description(mut self, text: impl Into<SharedString>) -> Self {
@@ -84,7 +94,7 @@ struct Shown {
     toast: Toast,
     /// Its time ran out while the pointer was over the stack.
     due: bool,
-    _timer: Task<()>,
+    _timer: Option<Task<()>>,
 }
 
 pub struct Toasts {
@@ -121,9 +131,11 @@ impl Toasts {
     fn push(&mut self, toast: Toast, cx: &mut Context<Self>) {
         let id = self.next;
         self.next += 1;
-        let timer = cx.spawn(async move |toasts, cx| {
-            cx.background_executor().timer(SHOWN_FOR).await;
-            toasts.update(cx, |toasts, cx| toasts.expire(id, cx)).ok();
+        let timer = (!toast.persistent).then(|| {
+            cx.spawn(async move |toasts, cx| {
+                cx.background_executor().timer(SHOWN_FOR).await;
+                toasts.update(cx, |toasts, cx| toasts.expire(id, cx)).ok();
+            })
         });
         self.items.push(Shown {
             id,
