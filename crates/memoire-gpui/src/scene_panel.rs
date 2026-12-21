@@ -10,7 +10,10 @@ use gpui::{
     px,
 };
 use memoire_core::codex::{self, EntityKind, MatchMode, NameCandidate};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use crate::editor::{EditorView, OpenCodexEntry, OpenWriting};
 use crate::scene::{self, Backlink, STATUS_PRESETS};
@@ -24,6 +27,9 @@ const SHARE: f32 = 0.3;
 const MIN_WIDTH: f32 = 240.;
 const MAX_WIDTH: f32 = 720.;
 
+/// The text counted, the names counted in it, and each name's count by index.
+type UnknownHere = (Rc<str>, Vec<String>, HashMap<usize, usize>);
+
 pub struct ScenePanel {
     editor: Entity<EditorView>,
     content_dir: Option<PathBuf>,
@@ -34,6 +40,9 @@ pub struct ScenePanel {
     /// Names the binder's writing uses often that no entry has; `None`
     /// until the first scan finishes.
     unknown: Option<Vec<NameCandidate>>,
+    /// How often the scene uses each of the names shown from `unknown`, for
+    /// the text and names counted: drawing asks on every frame.
+    unknown_here: RefCell<Option<UnknownHere>>,
     /// Adding one of them to the codex.
     adding: Option<Adding>,
     /// The assistant checking the scene against the codex.
@@ -151,6 +160,7 @@ impl ScenePanel {
             binder,
             backlinks: None,
             unknown: None,
+            unknown_here: RefCell::default(),
             adding: None,
             continuity: None,
             custom: None,
@@ -274,6 +284,37 @@ impl ScenePanel {
         cx.notify();
     }
 
+    /// How often `text` uses each of `candidates`, by index; counted again
+    /// only when the text or the names change.
+    fn unknown_here(&self, candidates: &[&NameCandidate], text: Rc<str>) -> HashMap<usize, usize> {
+        let names: Vec<String> = candidates.iter().map(|n| n.name.clone()).collect();
+        if let Some((seen, of, here)) = &*self.unknown_here.borrow()
+            && Rc::ptr_eq(seen, &text)
+            && *of == names
+        {
+            return here.clone();
+        }
+        let probes: Vec<codex::Entity> = candidates
+            .iter()
+            .map(|n| codex::Entity {
+                path: n.name.clone(),
+                scope: None,
+                name: n.name.clone(),
+                kind: EntityKind::Character,
+                aliases: Vec::new(),
+                summary: String::new(),
+                fields: Vec::new(),
+                relationships: Vec::new(),
+                match_mode: MatchMode::CaseSensitive,
+                pinned: false,
+                notes: String::new(),
+            })
+            .collect();
+        let here = codex::Matcher::new(&probes).counts(&text);
+        *self.unknown_here.borrow_mut() = Some((text, names, here.clone()));
+        here
+    }
+
     /// Who and what the scene names, as chips that open their sheets; the
     /// names the binder uses often that have no entry, as dashed chips that
     /// add one; and a way to check the scene against the codex.
@@ -281,7 +322,7 @@ impl ScenePanel {
         let c = theme.colors();
         let l = theme.layout();
         let editor = self.editor.read(cx);
-        if editor.codex_entries().is_empty() {
+        if !editor.has_codex_entries() {
             return None;
         }
         let named = editor.named_entries();
@@ -335,23 +376,11 @@ impl ScenePanel {
             .filter(|n| !ignored.contains(&n.name))
             .take(12)
             .collect();
-        let probes: Vec<codex::Entity> = candidates
-            .iter()
-            .map(|n| codex::Entity {
-                path: n.name.clone(),
-                scope: None,
-                name: n.name.clone(),
-                kind: EntityKind::Character,
-                aliases: Vec::new(),
-                summary: String::new(),
-                fields: Vec::new(),
-                relationships: Vec::new(),
-                match_mode: MatchMode::CaseSensitive,
-                pinned: false,
-                notes: String::new(),
-            })
-            .collect();
-        let here = codex::Matcher::new(&probes).counts(&editor.plain_text());
+        let here = if candidates.is_empty() {
+            HashMap::new()
+        } else {
+            self.unknown_here(&candidates, editor.plain_text())
+        };
         for (i, n) in candidates
             .iter()
             .enumerate()

@@ -592,3 +592,61 @@ fn apply_all_of_one_command_is_just_that_command() {
     editor.apply(EditorCommand::Undo).unwrap();
     assert_eq!(editor.document().plain_text(), "text");
 }
+
+#[test]
+fn apply_all_never_joins_the_edit_before_it() {
+    let mut editor = open("cat and cat");
+    let id = block(&editor, 0);
+    select(&mut editor, id, 11, 11);
+    editor
+        .apply_at(EditorCommand::insert_text("!"), Some(1))
+        .unwrap();
+    // A replace-all moments later, starting with a selection that records
+    // nothing: its edits are an entry of their own, not part of the typing.
+    editor
+        .apply_all(
+            vec![
+                EditorCommand::SetSelection(SelectionRange::in_block(id, 8, 11)),
+                EditorCommand::insert_text("dog"),
+                EditorCommand::SetSelection(SelectionRange::in_block(id, 0, 3)),
+                EditorCommand::insert_text("dog"),
+            ],
+            Some(2),
+        )
+        .unwrap();
+    assert_eq!(editor.document().plain_text(), "dog and dog!");
+    editor.apply(EditorCommand::Undo).unwrap();
+    assert_eq!(editor.document().plain_text(), "cat and cat!");
+    editor.apply(EditorCommand::Undo).unwrap();
+    assert_eq!(editor.document().plain_text(), "cat and cat");
+    editor.apply(EditorCommand::Redo).unwrap();
+    editor.apply(EditorCommand::Redo).unwrap();
+    assert_eq!(editor.document().plain_text(), "dog and dog!");
+}
+
+#[test]
+fn blocks_are_found_after_the_blocks_before_them_move() {
+    let mut editor = open("one\n\ntwo\n\nthree");
+    let (first, last) = (block(&editor, 0), block(&editor, 2));
+    assert_eq!(editor.document().offset_text(last).unwrap(), "three");
+    // A new block above shifts every top-level index under it.
+    select(&mut editor, first, 0, 0);
+    editor.apply(EditorCommand::SplitBlock).unwrap();
+    select(&mut editor, last, 5, 5);
+    editor.apply(EditorCommand::insert_text("!")).unwrap();
+    assert_eq!(editor.document().offset_text(last).unwrap(), "three!");
+    // And removing it shifts them back.
+    editor.apply(EditorCommand::Undo).unwrap();
+    editor.apply(EditorCommand::Undo).unwrap();
+    select(&mut editor, last, 0, 0);
+    editor.apply(EditorCommand::insert_text("and ")).unwrap();
+    assert_eq!(editor.document().plain_text(), "one\n\ntwo\n\nand three");
+    // Nested under a quote, then out of it again.
+    let two = block(&editor, 1);
+    select(&mut editor, two, 0, 0);
+    editor.apply(EditorCommand::WrapInQuote).unwrap();
+    select(&mut editor, last, 0, 0);
+    editor.apply(EditorCommand::insert_text("x")).unwrap();
+    assert_eq!(editor.document().offset_text(last).unwrap(), "xand three");
+    assert_eq!(editor.document().offset_text(two).unwrap(), "two");
+}

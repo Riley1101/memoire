@@ -36,15 +36,17 @@ impl Codex {
     }
 }
 
-/// A block's mentions: the text they were found in, and each one's char
-/// range in it with the entry's index.
-pub(super) type Mentioned = (String, Vec<(Range<usize>, usize)>);
+/// A block's mentions: the block as they were found in it, and each one's
+/// char range in its text with the entry's index. Comparing the block costs
+/// less than building its text again to compare that.
+pub(super) type Mentioned = (Block, Vec<(Range<usize>, usize)>);
 
 impl EditorView {
     /// The codex entries this writing's names are looked up in.
     pub fn set_codex(&mut self, entities: Vec<Entity>, cx: &mut gpui::Context<Self>) {
         self.codex = Some(std::rc::Rc::new(Codex::new(entities)));
         self.mentioned.borrow_mut().clear();
+        self.named.borrow_mut().take();
         cx.notify();
     }
 
@@ -57,12 +59,12 @@ impl EditorView {
         if matches!(block.kind, BlockKind::CodeBlock { .. }) {
             return Vec::new();
         }
-        let text = text::engine_text(block).unwrap_or_default();
         if let Some((seen, found)) = self.mentioned.borrow().get(&block.id)
-            && *seen == text
+            && seen == block
         {
             return found.clone();
         }
+        let text = text::engine_text(block).unwrap_or_default();
         let found: Vec<(Range<usize>, usize)> = codex
             .matcher
             .find(&text)
@@ -75,7 +77,7 @@ impl EditorView {
             .collect();
         self.mentioned
             .borrow_mut()
-            .insert(block.id, (text, found.clone()));
+            .insert(block.id, (block.clone(), found.clone()));
         found
     }
 
@@ -139,6 +141,13 @@ impl Hover {
 
 impl EditorView {
     /// The entries the writing's names are looked up in.
+    /// Whether there is a codex with anything in it.
+    pub fn has_codex_entries(&self) -> bool {
+        self.codex
+            .as_ref()
+            .is_some_and(|codex| !codex.entities.is_empty())
+    }
+
     pub fn codex_entries(&self) -> Vec<Entity> {
         self.codex
             .as_ref()
@@ -146,10 +155,17 @@ impl EditorView {
     }
 
     /// Each entry the writing names, with how often, most named first.
+    /// Counted once per revision: the scene panel asks on every frame.
     pub fn named_entries(&self) -> Vec<(Entity, usize)> {
         let Some(codex) = &self.codex else {
             return Vec::new();
         };
+        let revision = self.editor.revision();
+        if let Some((at, named)) = &*self.named.borrow()
+            && *at == revision
+        {
+            return named.clone();
+        }
         let mut counts: HashMap<usize, usize> = HashMap::new();
         for block in self.editor.document().blocks() {
             for (_, entity) in self.mentions_in(block) {
@@ -161,18 +177,30 @@ impl EditorView {
             .filter_map(|(i, n)| Some((codex.entities.get(i)?.clone(), n)))
             .collect();
         named.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.name.cmp(&b.0.name)));
+        *self.named.borrow_mut() = Some((revision, named.clone()));
         named
     }
 
-    /// The writing's text as it stands, a paragraph to a block.
-    pub fn plain_text(&self) -> String {
-        self.editor
+    /// The writing's text as it stands, a paragraph to a block. Kept for the
+    /// revision it was taken at.
+    pub fn plain_text(&self) -> std::rc::Rc<str> {
+        let revision = self.editor.revision();
+        if let Some((at, text)) = &*self.plain.borrow()
+            && *at == revision
+        {
+            return text.clone();
+        }
+        let text: std::rc::Rc<str> = self
+            .editor
             .document()
             .blocks()
             .iter()
             .filter_map(text::engine_text)
             .collect::<Vec<_>>()
             .join("\n\n")
+            .into();
+        *self.plain.borrow_mut() = Some((revision, text.clone()));
+        text
     }
 
     /// The entry named under `at`, and where that line of the name is drawn.
@@ -364,6 +392,56 @@ mod tests {
             pinned: false,
             notes: String::new(),
         }
+    }
+
+    #[gpui::test]
+    fn the_names_counted_follow_edits_and_the_codex(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(crate::store::Store::default()));
+        let document = editor_core::parse("test.md", "Aria and Aria.\n\nThen Aria.\n");
+        let (view, cx) = cx.add_window_view(|_, cx| EditorView::new(document, None, cx));
+        let counts = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |view, _| {
+                let named = view.named_entries();
+                // Asked again unchanged, the same answer.
+                assert_eq!(view.named_entries().len(), named.len());
+                named
+                    .into_iter()
+                    .map(|(entity, n)| (entity.name, n))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert!(counts(cx).is_empty());
+        view.update(cx, |view, cx| view.set_codex(vec![aria()], cx));
+        assert_eq!(counts(cx), vec![("Aria".to_string(), 3)]);
+        assert_eq!(
+            &*view.read_with(cx, |v, _| v.plain_text()),
+            "Aria and Aria.\n\nThen Aria."
+        );
+
+        // A name typed in a block already counted.
+        let first = view.read_with(cx, |v, _| v.editor.document().blocks()[0].id);
+        let end = editor_core::Position::new(first, 14);
+        view.update(cx, |view, cx| {
+            view.apply(
+                editor_core::EditorCommand::SetSelection(editor_core::SelectionRange::new(
+                    end, end,
+                )),
+                cx,
+            );
+            view.apply(editor_core::EditorCommand::InsertText(" Aria".into()), cx);
+        });
+        assert_eq!(counts(cx), vec![("Aria".to_string(), 4)]);
+        assert_eq!(
+            &*view.read_with(cx, |v, _| v.plain_text()),
+            "Aria and Aria. Aria\n\nThen Aria."
+        );
+
+        // A new codex, with nothing else changed.
+        let mut bren = aria();
+        bren.name = "Then".into();
+        bren.path = "Codex/Characters/Then.md".into();
+        view.update(cx, |view, cx| view.set_codex(vec![bren], cx));
+        assert_eq!(counts(cx), vec![("Then".to_string(), 1)]);
     }
 
     #[gpui::test]

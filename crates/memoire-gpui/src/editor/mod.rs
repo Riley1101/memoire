@@ -234,6 +234,10 @@ pub struct EditorView {
     /// block's mentions of them.
     codex: Option<Rc<mentions::Codex>>,
     mentioned: RefCell<HashMap<BlockId, mentions::Mentioned>>,
+    /// The entries the writing names, for the revision they were counted at.
+    named: RefCell<Option<(u64, Vec<(memoire_core::codex::Entity, usize)>)>>,
+    /// The writing's plain text, for the revision it was taken at.
+    plain: RefCell<Option<(u64, Rc<str>)>>,
     /// The codex name the pointer rests on, and its card.
     hover: Option<mentions::Hover>,
     /// The spelling menu a right-click on a misspelled word opened.
@@ -406,6 +410,8 @@ impl EditorView {
             spelled: RefCell::default(),
             codex: None,
             mentioned: RefCell::default(),
+            named: RefCell::default(),
+            plain: RefCell::default(),
             hover: None,
             spelling: None,
             library_name: None,

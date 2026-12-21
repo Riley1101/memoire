@@ -191,7 +191,8 @@ impl Editor {
             // Moving the caret is not an edit: it changes no content, so it
             // neither bumps the revision nor fills the history with noise.
             EditorCommand::SetSelection(range) => {
-                self.selection = range.clamp(&self.document, start_of_document(&self.document));
+                self.selection =
+                    range.clamp_with(&self.document, || start_of_document(&self.document));
                 // Marks waiting to be typed belong to where the caret was.
                 self.pending_marks = None;
                 Ok(Change::default())
@@ -235,39 +236,77 @@ impl Editor {
         created_at: Option<i64>,
     ) -> Result<Change> {
         let mut change = Change::default();
-        let mut first = true;
+        // The entry the batch folds into: none until a command records one.
+        // The first that does records afresh, so the batch never joins the
+        // edit before it (a replace-all after typing is undone on its own).
+        let mut entry_made = false;
+        // What the batch did since, folded into that entry once at the end:
+        // folding one at a time moves the entry's undo list every time.
+        let mut done: Vec<(Transaction, Transaction)> = Vec::new();
+        let mut result = Ok(());
         for command in commands {
-            // Only the first records; the rest fold into the entry it made, so
-            // the label the history shows is the one that started the edit.
-            let applied = if first {
+            let records_nothing = matches!(command, EditorCommand::SetSelection(_))
+                || matches!(command, EditorCommand::ToggleMark(_) if self.selection.is_collapsed());
+            let commits_itself = matches!(
+                command,
+                EditorCommand::Undo | EditorCommand::Redo | EditorCommand::InsertMarkdown(_)
+            );
+            let applied = if records_nothing {
                 self.apply_at(command, created_at)
+            } else if commits_itself {
+                // It makes or moves to an entry of its own; what the batch did
+                // before it belongs to the entry it had.
+                self.fold_batch(std::mem::take(&mut done));
+                entry_made = true;
+                self.apply_at(command, created_at)
+            } else if !entry_made {
+                entry_made = true;
+                let label = command.label();
+                self.build(command)
+                    .and_then(|transaction| self.commit_new(transaction, label, created_at))
             } else {
-                self.apply_folded(command, created_at)
+                self.build(command).and_then(|transaction| {
+                    let (inverse, applied) = self.apply_unrecorded(&transaction)?;
+                    done.push((inverse, transaction));
+                    Ok(applied)
+                })
             };
-            change.merge(applied?);
-            first = false;
+            match applied {
+                Ok(applied) => change.merge(applied),
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
         }
-        Ok(change)
+        // Applied commands stay applied and undoable even when one failed.
+        self.fold_batch(done);
+        result.map(|()| change)
     }
 
-    /// One command, folded into the history entry the last one made.
-    fn apply_folded(&mut self, command: EditorCommand, created_at: Option<i64>) -> Result<Change> {
-        let label = command.label();
-        // A command that records no history of its own has nothing to fold —
-        // moving the caret, arming a mark for text not yet typed — and one
-        // that manages its own commits does its own folding. Both are applied
-        // exactly as they would be on their own.
-        let records_nothing = matches!(command, EditorCommand::SetSelection(_))
-            || matches!(command, EditorCommand::ToggleMark(_) if self.selection.is_collapsed());
-        let commits_itself = matches!(
-            command,
-            EditorCommand::Undo | EditorCommand::Redo | EditorCommand::InsertMarkdown(_)
-        );
-        if records_nothing || commits_itself {
-            return self.apply_at(command, created_at);
+    /// Folds what a batch applied into the current history entry, as one
+    /// fold: undo runs the inverses last to first.
+    fn fold_batch(&mut self, done: Vec<(Transaction, Transaction)>) {
+        let (Some(first), Some(last)) = (done.first(), done.last()) else {
+            return;
+        };
+        // Undo goes from where the last edit left the caret to where the
+        // first found it; redo the other way.
+        let mut undo = Transaction::new(last.0.selection_before, first.0.selection_after);
+        let mut redo = Transaction::new(first.1.selection_before, last.1.selection_after);
+        let (inverses, transactions): (Vec<_>, Vec<_>) = done.into_iter().unzip();
+        undo.operations = inverses
+            .into_iter()
+            .rev()
+            .flat_map(|t| t.operations)
+            .collect();
+        redo.operations = transactions
+            .into_iter()
+            .flat_map(|t| t.operations)
+            .collect();
+        if !self.history.fold(undo.clone(), redo.clone()) {
+            self.history.record(undo, redo, None, None);
         }
-        let transaction = self.build(command)?;
-        self.commit_folded(transaction, label)
     }
 
     /// Turns a command into the transaction that carries it out.
@@ -320,18 +359,38 @@ impl Editor {
         }
     }
 
+    /// Applies a transaction without touching the history, and hands back
+    /// its inverse for the caller to record.
+    fn apply_unrecorded(&mut self, transaction: &Transaction) -> Result<(Transaction, Change)> {
+        let inverse = transaction.apply(&mut self.document)?;
+        self.selection = transaction
+            .selection_after
+            .clamp_with(&self.document, || start_of_document(&self.document));
+        self.pending_marks = None;
+        Ok((inverse, transaction.change()))
+    }
+
+    /// Applies a transaction as a history entry of its own, never joined to
+    /// the one before.
+    fn commit_new(
+        &mut self,
+        transaction: Transaction,
+        label: &str,
+        created_at: Option<i64>,
+    ) -> Result<Change> {
+        let (inverse, change) = self.apply_unrecorded(&transaction)?;
+        self.history
+            .record(inverse, transaction, Some(label.to_string()), created_at);
+        Ok(change)
+    }
+
     fn commit(
         &mut self,
         transaction: Transaction,
         label: &str,
         created_at: Option<i64>,
     ) -> Result<Change> {
-        let inverse = transaction.apply(&mut self.document)?;
-        let change = transaction.change();
-        self.selection = transaction
-            .selection_after
-            .clamp(&self.document, start_of_document(&self.document));
-        self.pending_marks = None;
+        let (inverse, change) = self.apply_unrecorded(&transaction)?;
 
         // A burst of typing is one undo step. Nothing else coalesces: undoing
         // half a table insertion would be worse than an extra press.
@@ -527,7 +586,7 @@ impl Editor {
         let change = transaction.change();
         self.selection = transaction
             .selection_after
-            .clamp(&self.document, start_of_document(&self.document));
+            .clamp_with(&self.document, || start_of_document(&self.document));
         self.pending_marks = None;
         if !self.history.fold(inverse.clone(), transaction.clone()) {
             self.history
@@ -547,7 +606,7 @@ impl Editor {
         self.pending_marks = None;
         self.selection = transaction
             .selection_after
-            .clamp(&self.document, start_of_document(&self.document));
+            .clamp_with(&self.document, || start_of_document(&self.document));
         Ok(transaction.change())
     }
 

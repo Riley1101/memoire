@@ -7,7 +7,8 @@
 use crate::ids::{BlockId, DocumentId, IdGenerator};
 use crate::node::{Block, BlockKind};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 
 /// Front matter, kept out of the block list so no edit can accidentally turn
 /// metadata into a thematic break (a real hazard with `---`).
@@ -41,6 +42,30 @@ pub struct Document {
     /// Bumped by every applied transaction, so the frontend can tell whether
     /// the state it holds is current without diffing it.
     revision: u64,
+    /// Where each block looked up by id was last found.
+    #[serde(skip)]
+    found_at: FoundAt,
+}
+
+/// The top-level index a block id was last found under, so looking a block
+/// up is not a search of the whole document every time: every command looks
+/// up a few, and a replace-all runs thousands of commands. Only a hint: a
+/// lookup checks the block it finds there is the one asked for, and searches
+/// (and remembers the answer) when it isn't, so an edit that moves blocks
+/// never needs to update it.
+#[derive(Default)]
+struct FoundAt(RefCell<HashMap<BlockId, usize>>);
+
+impl Clone for FoundAt {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for FoundAt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FoundAt")
+    }
 }
 
 impl Document {
@@ -52,6 +77,7 @@ impl Document {
             blocks: Vec::new(),
             ids: IdGenerator::default(),
             revision: 0,
+            found_at: FoundAt::default(),
         };
         let paragraph = document.new_block(BlockKind::paragraph(""));
         document.blocks.push(paragraph);
@@ -67,6 +93,7 @@ impl Document {
             blocks: Vec::new(),
             ids: IdGenerator::default(),
             revision: 0,
+            found_at: FoundAt::default(),
         };
         // Kinds may already contain blocks with ids (a quote holding
         // paragraphs); ids handed out here must not collide with them.
@@ -96,6 +123,7 @@ impl Document {
             blocks,
             ids: IdGenerator::default(),
             revision: 0,
+            found_at: FoundAt::default(),
         };
         document.reseal_ids();
         if document.blocks.is_empty() {
@@ -159,11 +187,30 @@ impl Document {
     }
 
     pub fn block(&self, id: BlockId) -> Option<&Block> {
-        self.blocks.iter().find_map(|block| block.find(id))
+        let hint = self.found_at.0.borrow().get(&id).copied();
+        if let Some(found) = hint.and_then(|ix| self.blocks.get(ix)?.find(id)) {
+            return Some(found);
+        }
+        let (ix, found) = self
+            .blocks
+            .iter()
+            .enumerate()
+            .find_map(|(ix, block)| Some((ix, block.find(id)?)))?;
+        self.found_at.0.borrow_mut().insert(id, ix);
+        Some(found)
     }
 
     pub fn block_mut(&mut self, id: BlockId) -> Option<&mut Block> {
-        self.blocks.iter_mut().find_map(|block| block.find_mut(id))
+        let found_at = self.found_at.0.get_mut();
+        let ix = match found_at.get(&id) {
+            Some(&ix) if self.blocks.get(ix).is_some_and(|b| b.find(id).is_some()) => ix,
+            _ => {
+                let ix = self.blocks.iter().position(|b| b.find(id).is_some())?;
+                found_at.insert(id, ix);
+                ix
+            }
+        };
+        self.blocks[ix].find_mut(id)
     }
 
     /// Position of `id` in the top-level list, if it is a top-level block.

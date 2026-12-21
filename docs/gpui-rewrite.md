@@ -128,11 +128,21 @@ leaves:
   character and selection counts are kept until the text (or the
   selection) changes. Anything a `render` asks for runs on every frame,
   caret blinks included, so it is cached there or it is cheap.
-- What's left at 400k words is the engine's edit (about 4.5 ms: a few
-  whole-document passes per command in `editor-core`), the word count's
-  walk (4 ms) and the render (2 ms). Replace-all over thousands of matches
-  is still slow in a long writing, and the scene panel's codex section
-  rebuilds the writing's text every frame while it's open.
+- What was left at 400k words was the engine's edit (about 4.5 ms), the
+  word count's walk (4 ms) and the render (2 ms); the table above predates
+  the engine fix below.
+- `Document::block` remembers the top-level index it last found each id
+  under, and checks it on use, so a lookup is not a search of the whole
+  writing. A command looks up several blocks; replace-all runs thousands of
+  commands, and 5,000 replacements at the end of a 400k-word writing went
+  from 4.7 s to 125 ms. `apply_all` folds a batch's undo steps into its
+  entry once, and starts an entry of its own rather than joining the edit
+  before it.
+- The scene panel's codex section keeps the entries the writing names and
+  its plain text per revision: it had rebuilt them on every frame, caret
+  blinks included (6 ms at 400k words).
+- Autosave stays on the main thread: about 30 ms at 400k words (Markdown
+  21 ms, the version 4–10 ms), once, two seconds after typing stops.
 
 `scripts/bench/charts.py` redraws the two charts from the medians. The Tauri
 figures are the shipped 0.3.3 AppImage, measured the same way.

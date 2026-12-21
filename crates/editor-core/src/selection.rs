@@ -58,6 +58,11 @@ impl SelectionRange {
 
     /// Both ends in document order: the earlier one first.
     pub fn ordered(&self, document: &Document) -> (Position, Position) {
+        let (a, h) = (self.anchor, self.head);
+        // In one block the offsets decide, with no need to walk the document.
+        if a.block == h.block {
+            return if a.offset <= h.offset { (a, h) } else { (h, a) };
+        }
         let order = document.text_block_ids();
         let rank = |position: &Position| {
             order
@@ -65,7 +70,6 @@ impl SelectionRange {
                 .position(|id| *id == position.block)
                 .unwrap_or(usize::MAX)
         };
-        let (a, h) = (self.anchor, self.head);
         match (rank(&a), rank(&h)) {
             (ra, rh) if ra < rh => (a, h),
             (ra, rh) if ra > rh => (h, a),
@@ -131,12 +135,21 @@ impl SelectionRange {
     /// after a structural change. Ends whose block is gone fall back to
     /// `fallback`.
     pub fn clamp(self, document: &Document, fallback: Position) -> Self {
+        self.clamp_with(document, || fallback)
+    }
+
+    /// [`clamp`](Self::clamp), working out the fallback only when an end's
+    /// block is gone: finding one can mean walking the whole document, which
+    /// every command clamps against.
+    pub fn clamp_with(self, document: &Document, fallback: impl FnOnce() -> Position) -> Self {
+        let gone = |position: Position| document.block(position.block).is_none();
+        let fallback = (gone(self.anchor) || gone(self.head)).then(fallback);
         let fix = |position: Position| match document.block(position.block) {
             Some(_) => Position::new(
                 position.block,
                 position.offset.min(document.block_len(position.block)),
             ),
-            None => fallback,
+            None => fallback.expect("worked out when an end's block is gone"),
         };
         Self {
             anchor: fix(self.anchor),
