@@ -372,7 +372,6 @@ impl Render for StatsPopover {
             .p(px(16.))
             .rounded(px(theme.layout().radius_group))
             .glass(&theme)
-            .bg(c.popover)
             .text_color(c.popover_foreground)
             .text_size(px(13.))
             .line_height(px(18.))

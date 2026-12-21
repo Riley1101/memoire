@@ -61,7 +61,6 @@ impl Render for Ghost {
             .py(px(6.))
             .rounded(px(8.))
             .glass(&theme)
-            .bg(c.glass_solid)
             .border_1()
             .border_color(c.primary)
             .font_family(theme::system_ui())

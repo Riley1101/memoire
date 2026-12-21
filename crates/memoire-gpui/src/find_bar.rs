@@ -491,7 +491,6 @@ impl Render for FindBar {
             )
             .on_action(cx.listener(|bar, _: &ToggleRegex, _, cx| bar.toggle(|o| &mut o.regex, cx)))
             .glass(&theme)
-            .bg(c.glass_solid)
             .flex()
             .flex_col()
             .gap(px(6.))

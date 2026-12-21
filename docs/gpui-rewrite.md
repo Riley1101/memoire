@@ -304,7 +304,7 @@ frame with the floating sidebar and paper on it.
 | Fonts | Bundled fonts must be TTF/OTF (the web build ships woff2). GPUI does not apply a variable font's weight axis, so bold and semibold ship as static instances (made with `fonttools varLib.instancer`). Bold italic is the 700 instance of Adobe's variable italic (4.005R) at opsz 14, where its widths match the bundled italic, subset to the same characters |
 | Markdown in AI chat, code highlighting | gpui-component's markdown view; tree-sitter or syntect instead of shiki |
 | Widgets | gpui-component (1.0 on crates.io) covers dialogs, menus, select, inputs |
-| Glass / blur | `WindowBackgroundAppearance::Blurred`; compositor-dependent on Linux |
+| Glass / blur | Liquid glass from a backdrop blur added to a vendored GPUI (`vendor/README.md`): `Chrome::glass` blurs and saturates what's behind, under a thin tint with a bright rim. Drawn by the wgpu renderer (Linux); Metal and Direct3D don't blur yet, so glass is solid there |
 | API churn | gpui is pre-1.0 (0.3 on crates.io); pin versions, upgrade deliberately |
 | Shared lockfile | Adding gpui bumped a few Tauri deps within semver (tokio, libc, toml); the Tauri crate still checks |
 

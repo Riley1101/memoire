@@ -254,7 +254,6 @@ impl Render for Toasts {
                     .py(px(10.))
                     .rounded(px(l.radius_group))
                     .glass(&theme)
-                    .bg(c.glass_solid)
                     .border_1()
                     .border_color(c.hair)
                     .text_size(px(13.))

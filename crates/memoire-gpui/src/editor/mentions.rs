@@ -285,7 +285,6 @@ impl EditorView {
             .p(px(14.))
             .rounded(px(12.))
             .glass(theme)
-            .bg(c.glass_solid)
             .font_family(crate::theme::system_ui())
             .text_size(px(13.))
             .line_height(px(19.))

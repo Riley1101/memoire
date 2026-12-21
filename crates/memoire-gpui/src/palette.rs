@@ -751,7 +751,6 @@ impl Render for Palette {
             .max_w_full()
             .rounded(px(12.))
             .glass(&theme)
-            .bg(c.glass_solid)
             .text_size(px(14.))
             .line_height(px(20.))
             .overflow_hidden()

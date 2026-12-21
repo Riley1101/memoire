@@ -56,22 +56,54 @@ pub trait Chrome: Styled + Sized {
         ])
     }
 
-    /// `.glass` (without the backdrop blur GPUI can't draw on an element).
+    /// `.glass`: liquid glass. What's behind shows through, blurred and
+    /// made more colourful, under a thin tint that's lighter at the top, with
+    /// a bright rim and a soft shadow. Where the renderer can't blur yet
+    /// ([`BACKDROP_BLUR`]) the tint is solid, or the words behind would show
+    /// through.
     fn glass(self, theme: &Theme) -> Self {
         let c = theme.colors();
-        let rim = shadow(0., 1., 0., 0., c.glass_rim, true);
-        let shadows = match theme.appearance {
-            Appearance::Light => vec![
-                rim,
-                shadow(0., 1., 2., 0., mix(black(), 6.), false),
-                shadow(0., 8., 24., -10., mix(black(), 22.), false),
-            ],
-            Appearance::Dark => vec![rim, shadow(0., 10., 30., -8., mix(black(), 55.), false)],
+        let base: Hsla = c.glass_solid.into();
+        let white = gpui::white();
+        let lit = |l: f32, a: f32| Hsla {
+            l: (base.l + l).clamp(0., 1.),
+            a,
+            ..base
         };
-        self.bg(c.glass)
-            .border_1()
-            .border_color(c.hair)
-            .shadow(shadows)
+        let (top, bottom, rim, highlight, glow, mut shadows) = match theme.appearance {
+            Appearance::Light => (
+                white.opacity(0.62),
+                lit(0., 0.5),
+                white.opacity(0.7),
+                white.opacity(0.9),
+                white.opacity(0.3),
+                vec![
+                    shadow(0., 1., 2., 0., mix(black(), 6.), false),
+                    shadow(0., 24., 50., -18., mix(black(), 22.), false),
+                ],
+            ),
+            Appearance::Dark => (
+                lit(0.06, 0.42),
+                lit(-0.03, 0.52),
+                white.opacity(0.16),
+                white.opacity(0.34),
+                white.opacity(0.05),
+                vec![shadow(0., 24., 60., -16., mix(black(), 60.), false)],
+            ),
+        };
+        // The light catching the top edge, and a faint glow inside.
+        shadows.push(shadow(0., 1., 0., 0., highlight, true));
+        shadows.push(shadow(0., 0., 24., 0., glow, true));
+        let styled = self.border_1().border_color(rim).shadow(shadows);
+        if BACKDROP_BLUR {
+            styled.backdrop_blur(px(22.), 1.9).bg(gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(top, 0.),
+                gpui::linear_color_stop(bottom, 1.),
+            ))
+        } else {
+            styled.bg(c.glass_solid)
+        }
     }
 
     /// `.raised`: a control standing up off its panel (`--riser`).
@@ -92,6 +124,10 @@ pub trait Chrome: Styled + Sized {
 }
 
 impl<E: Styled> Chrome for E {}
+
+/// Whether the renderer blurs what's behind glass (the wgpu renderer, on
+/// Linux and FreeBSD; Metal and Direct3D don't yet, see vendor/README.md).
+pub const BACKDROP_BLUR: bool = cfg!(any(target_os = "linux", target_os = "freebsd"));
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -405,13 +441,11 @@ pub fn button(
 /// A context menu's panel: the tile menu's and the writing's ⋯ menu. The
 /// caller adds the id, the close on a press outside, and its items.
 pub fn menu(theme: &Theme) -> Div {
-    let c = theme.colors();
     div()
         .w(px(200.))
         .p(px(4.))
         .rounded(px(12.))
         .glass(theme)
-        .bg(c.glass_solid)
         .font_family(theme::system_ui())
         .text_size(px(13.))
 }

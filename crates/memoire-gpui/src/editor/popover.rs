@@ -83,7 +83,6 @@ impl EditorView {
             .p(px(4.))
             .rounded(px(GROUP_RADIUS))
             .glass(theme)
-            .bg(c.glass_solid)
             .font_family(theme::system_ui())
             .text_size(px(14.))
             .line_height(px(20.))
@@ -159,8 +158,6 @@ impl EditorView {
             .p(px(4.))
             .rounded(px(GROUP_RADIUS))
             .glass(theme)
-            // Solid: GPUI can't blur what's behind, and words would show through.
-            .bg(c.glass_solid)
             .font_family(theme::system_ui())
             .text_size(px(14.))
             .line_height(px(20.))
@@ -300,7 +297,6 @@ impl EditorView {
             .p(px(4.))
             .rounded(px(GROUP_RADIUS))
             .glass(theme)
-            .bg(c.glass_solid)
             .font_family(theme::system_ui())
             .child(
                 div()
@@ -386,7 +382,6 @@ impl EditorView {
             .p(px(4.))
             .rounded(px(GROUP_RADIUS))
             .glass(theme)
-            .bg(c.glass_solid)
             .font_family(theme::system_ui())
             .child(
                 button("describe", IconName::Pencil, "Description").on_click(
@@ -475,7 +470,6 @@ impl EditorView {
                 .p(px(6.))
                 .rounded(px(GROUP_RADIUS))
                 .glass(theme)
-                .bg(c.glass_solid)
                 .font_family(theme::system_ui())
                 .text_size(px(14.))
                 .line_height(px(20.))
@@ -532,7 +526,6 @@ impl EditorView {
                 .p(px(6.))
                 .rounded(px(GROUP_RADIUS))
                 .glass(theme)
-                .bg(c.glass_solid)
                 .font_family(theme::system_ui())
                 .text_size(px(14.))
                 .line_height(px(20.))

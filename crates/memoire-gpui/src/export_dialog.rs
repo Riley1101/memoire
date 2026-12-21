@@ -824,8 +824,7 @@ impl ExportDialog {
                 .overflow_y_scroll()
                 .p(px(4.))
                 .rounded(px(12.))
-                .glass(theme)
-                .bg(c.glass_solid);
+                .glass(theme);
             for (i, (text, chosen, action)) in options.into_iter().enumerate() {
                 list =
                     list.child(
@@ -1615,12 +1614,8 @@ impl Render for ExportDialog {
             .gap(px(20.))
             .p(px(24.))
             .rounded(px(16.))
-            .bg(c.popover)
+            .glass(&theme)
             .text_color(c.popover_foreground)
-            .shadow(vec![
-                shadow(0., 0., 0., 1., c.hair, false),
-                shadow(0., 24., 48., -12., mix(gpui::black(), 30.), false),
-            ])
             .font_family(theme::system_ui())
             .text_size(px(13.))
             .child(header)
