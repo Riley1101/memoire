@@ -113,7 +113,7 @@ static PENDING_AUTH: Mutex<Option<PendingAuth>> = Mutex::new(None);
 /// short-lived; the refresh token in the keyring is what actually persists.
 static ACCESS_TOKEN: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 
-/**
+/*
  *  Token storage
  */
 
@@ -171,7 +171,7 @@ pub fn clear_refresh_token() -> Result<(), DropboxError> {
     }
 }
 
-/**
+/*
  *  OAuth2 with PKCE
  */
 
@@ -565,7 +565,7 @@ async fn access_token() -> Result<String, DropboxError> {
     Ok(token.to_string())
 }
 
-/**
+/*
  *  Dropbox API
  */
 
@@ -698,7 +698,7 @@ async fn download(remote_path: &str) -> Result<Vec<u8>, DropboxError> {
     Ok(response.bytes().await?.to_vec())
 }
 
-/**
+/*
  *  Sync
  */
 

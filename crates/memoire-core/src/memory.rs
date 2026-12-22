@@ -498,6 +498,9 @@ impl Memory {
         parent_ids.sort();
         parent_ids.dedup();
 
+        // SurrealDB's ids have interior mutability, but a key here is never
+        // changed while it's in the map.
+        #[allow(clippy::mutable_key_type)]
         let mut doc_map: HashMap<RecordId, String> = HashMap::new();
         if !parent_ids.is_empty() {
             let sql_docs = "SELECT * FROM $ids";
@@ -606,6 +609,9 @@ fn strong_keyword_matches(chunks: Vec<ScoredChunk>) -> Vec<ScoredChunk> {
 /// chunk's `found_by` records which lists it came from (bit `1 << n` for list `n`).
 fn fuse_ranked<const N: usize>(lists: [Vec<ScoredChunk>; N], limit: usize) -> Vec<ScoredChunk> {
     let mut fused: Vec<(f32, ScoredChunk)> = Vec::new();
+    // SurrealDB's ids have interior mutability, but a key here is never
+    // changed while it's in the map.
+    #[allow(clippy::mutable_key_type)]
     let mut position: HashMap<RecordId, usize> = HashMap::new();
     for (n, list) in lists.into_iter().enumerate() {
         let bit = 1u8 << n;

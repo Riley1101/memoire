@@ -156,6 +156,11 @@ jobs:
             https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
           chmod 755 "$tools/AppRun-x86_64"
 
+      # A release is built only from code whose tests pass on its platform.
+      - name: test
+        if: matrix.target != 'x86_64-apple-darwin'
+        run: cargo test --locked -p memoire-gpui -p editor-core -p memoire-core --target ${{ matrix.target }}
+
       - name: build
         run: cargo build --release --locked -p memoire-gpui --target ${{ matrix.target }}
 

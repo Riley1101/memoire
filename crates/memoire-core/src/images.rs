@@ -506,7 +506,10 @@ mod tests {
             web_address(" https://x.org/a.png "),
             Some("https://x.org/a.png")
         );
-        assert_eq!(web_address("HTTP://x.org/a.png"), Some("HTTP://x.org/a.png"));
+        assert_eq!(
+            web_address("HTTP://x.org/a.png"),
+            Some("HTTP://x.org/a.png")
+        );
         assert_eq!(web_address("https://"), None);
         assert_eq!(web_address("file:///tmp/a.png"), None);
         assert_eq!(web_address("data:image/png;base64,AA"), None);

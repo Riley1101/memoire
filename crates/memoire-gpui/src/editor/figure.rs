@@ -21,9 +21,8 @@ use std::sync::Arc;
 use editor_core::{Block, BlockId, EditorCommand, ImageNode, Position};
 use gpui::{
     AnyElement, Bounds, Context, ElementInputHandler, Entity, Focusable, ImageSource, IntoElement,
-    ObjectFit,
-    ParentElement, PathPromptOptions, Pixels, SharedString, Styled, StyledImage, Subscription,
-    TextLayout, Window, canvas, div, fill, img, point, prelude::*, px, size,
+    ObjectFit, ParentElement, PathPromptOptions, Pixels, SharedString, Styled, StyledImage,
+    Subscription, TextLayout, Window, canvas, div, fill, img, point, prelude::*, px, size,
 };
 
 use super::{EditorView, Frame, centre_in, reveal_in, select};
@@ -645,9 +644,7 @@ impl EditorView {
         if let Some(address) = memoire_core::images::web_address(&image.source) {
             return cx.open_url(address);
         }
-        let file = self
-            .image_file(&image.source)
-            .filter(|file| file.exists());
+        let file = self.image_file(&image.source).filter(|file| file.exists());
         match file {
             Some(file) => cx.reveal_path(&file),
             None => toast::show(Toast::error("That picture's file isn't there"), cx),
