@@ -2,7 +2,10 @@
 Type=Application
 Name=memoire
 Comment=A writing app for long-form fiction.
-Exec=memoire
+Exec=memoire %F
 Icon=memoire
 Terminal=false
 Categories=Office;
+# "Open with" for everything import takes; the .scrivx type comes from
+# memoire-mime.xml.
+MimeType=application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/rtf;text/markdown;text/plain;application/x-scrivener-project;

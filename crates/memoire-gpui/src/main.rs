@@ -1,7 +1,9 @@
 //! Memoire on GPUI.
 //!
-//! See `docs/gpui-rewrite.md`. Opens on home, the library beside it; or
-//! straight into a writing: `cargo run -p memoire-gpui -- path/to/writing.md`.
+//! See `docs/gpui-rewrite.md`. Opens on home, the library beside it. Files
+//! named on the command line (or by "Open with") open too: a writing in the
+//! library as itself, `cargo run -p memoire-gpui -- ~/Writing/Draft.md`, and
+//! anything else in import.
 
 // A release build on Windows is a windowed app: no console window beside it.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -20,6 +22,7 @@ mod import_dialog;
 mod keymap;
 mod library;
 mod manuscript;
+mod open_with;
 mod palette;
 mod scene;
 mod scene_panel;
@@ -42,7 +45,6 @@ mod writing;
 use gpui::{App, AppContext, Bounds, TaskExt, WindowBounds, WindowOptions, px, size};
 use gpui_platform::application;
 use std::borrow::Cow;
-use std::path::PathBuf;
 
 /// Source Serif 4 is the writing face, the same one the Tauri app bundles.
 /// Shipped with the binary so prose looks the same on every machine.
@@ -75,11 +77,15 @@ fn load_fonts(cx: &App) {
 }
 
 fn main() {
-    // A writing to open straight away; otherwise the window opens on home.
-    let path = std::env::args()
-        .nth(1)
-        .map(PathBuf::from)
-        .map(|p| std::fs::canonicalize(&p).unwrap_or(p));
+    // Files to open straight away ("Open with", or the command line). With
+    // the app already running they go to it, and this copy is done.
+    let Some(open_with::Inbox {
+        sender: opened,
+        receiver: mut to_open,
+    }) = open_with::claim(open_with::launch_paths())
+    else {
+        return;
+    };
     // The library's root, and where its version history is kept.
     let config = memoire_core::utils::get_app_dir().ok().and_then(|dir| {
         memoire_core::config::AppConfig::load(dir.join("config.yaml").to_str()?).ok()
@@ -105,63 +111,79 @@ fn main() {
         }
     }
 
-    application()
-        .with_assets(icons::Assets)
-        .run(move |cx: &mut App| {
-            // The identifier the installed app has had since the Tauri app.
-            cx.set_app_identity("com.memoire.app", "Memoire");
-            load_fonts(cx);
-            cx.set_global(store::Store::load());
-            spell::init(cx);
-            theme::refresh(cx);
-            cx.set_global(versions);
-            keymap::bind(cx);
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-            let bounds = Bounds::centered(None, size(px(1100.), px(760.)), cx);
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(gpui::TitlebarOptions {
-                        title: Some("Memoire".into()),
-                        ..Default::default()
-                    }),
-                    // Matches the installed `memoire.desktop`, so the desktop
-                    // shows the app's name and icon for its window.
-                    app_id: Some("memoire".into()),
+    let app = application().with_assets(icons::Assets);
+    // macOS hands files to the running app, at launch too.
+    app.on_open_urls(move |urls| {
+        let paths = open_with::paths_from_urls(&urls);
+        if !paths.is_empty() {
+            opened.send(paths).ok();
+        }
+    });
+    app.run(move |cx: &mut App| {
+        // The identifier the installed app has had since the Tauri app.
+        cx.set_app_identity("com.memoire.app", "Memoire");
+        load_fonts(cx);
+        cx.set_global(store::Store::load());
+        spell::init(cx);
+        theme::refresh(cx);
+        cx.set_global(versions);
+        keymap::bind(cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        let bounds = Bounds::centered(None, size(px(1100.), px(760.)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some("Memoire".into()),
                     ..Default::default()
-                },
-                move |window, cx| {
-                    // "System" follows the desktop going light or dark.
-                    window
-                        .observe_window_appearance(|_, cx| theme::refresh(cx))
-                        .detach();
-                    let shell = cx.new(|cx| shell::Shell::new(content_dir, history_dir, cx));
-                    shell.update(cx, |shell, cx| match path {
-                        Some(path) => {
-                            let name = shell.name_of(&path);
-                            shell.open(path, name, window, cx);
+                }),
+                // Matches the installed `memoire.desktop`, so the desktop
+                // shows the app's name and icon for its window.
+                app_id: Some("memoire".into()),
+                ..Default::default()
+            },
+            move |window, cx| {
+                // "System" follows the desktop going light or dark.
+                window
+                    .observe_window_appearance(|_, cx| theme::refresh(cx))
+                    .detach();
+                let shell = cx.new(|cx| shell::Shell::new(content_dir, history_dir, cx));
+                shell.update(cx, |shell, cx| shell.focus(window, cx));
+                // Each batch of files brings the window forward and opens:
+                // writings in the library as themselves, the rest in import.
+                let inbox = shell.downgrade();
+                window
+                    .spawn(cx, async move |cx| {
+                        while let Some(paths) = to_open.recv().await {
+                            let open = cx.update(|window, cx| {
+                                window.activate_window();
+                                inbox.update(cx, |shell, cx| shell.open_paths(paths, window, cx))
+                            });
+                            if !matches!(open, Ok(Ok(()))) {
+                                break;
+                            }
                         }
-                        None => shell.focus(window, cx),
-                    });
-                    // Closing the window saves the writing that's open; one that
-                    // can't be saved keeps the window open, its error showing.
-                    let closing = shell.downgrade();
-                    window.on_window_should_close(cx, move |_, cx| {
-                        let saved = closing
-                            .update(cx, |shell, cx| shell.leave_writing(cx).is_ok())
-                            .unwrap_or(true);
-                        saved && !sync::hold_close_for_push(cx)
-                    });
-                    shell
-                },
-            )
-            .detach_and_log_err(cx);
-            cx.activate(true);
-            updater::init(cx);
-        });
+                    })
+                    .detach();
+                // Closing the window saves the writing that's open; one that
+                // can't be saved keeps the window open, its error showing.
+                let closing = shell.downgrade();
+                window.on_window_should_close(cx, move |_, cx| {
+                    let saved = closing
+                        .update(cx, |shell, cx| shell.leave_writing(cx).is_ok())
+                        .unwrap_or(true);
+                    saved && !sync::hold_close_for_push(cx)
+                });
+                shell
+            },
+        )
+        .detach_and_log_err(cx);
+        cx.activate(true);
+        updater::init(cx);
+    });
 }

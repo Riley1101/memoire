@@ -419,6 +419,37 @@ kind updating to it, and the Mac and Windows packages at all (built only in
 CI). macOS code signing and notarization aren't set up, as they weren't for
 the Tauri app.
 
+## Import and "Open with"
+
+Import (`src/import_dialog.rs`) is the Tauri dialog on the same
+`memoire_core::import`: Word (`.docx`, optionally split at headings),
+Scrivener (`.scriv`), RTF, Markdown and plain text, and folders of Markdown
+(Obsidian vaults). It opens from the Home toolbar, the command menu and
+⌘⇧I / Ctrl+Shift+I, and with its files listed when files are dropped on
+Home.
+
+"Open with" offers the app for every type import takes, never as the type's
+default: `file-associations` in `Cargo.toml` (role `viewer` on macOS), a
+ProgId listed in each type's `OpenWithProgids` in the WiX template (its
+stock `Extension` would take over `.docx` and `.txt`), and `MimeType` in the
+Linux desktop files. Linux knows no type for Scrivener, so
+`packaging/linux/memoire-mime.xml` adds `.scrivx`, the file inside a
+`.scriv`, which on Windows and Linux is a plain folder; import takes a
+`.scrivx` as its project. A file in the library opens as itself; anything
+else opens in import.
+
+macOS hands the files to the running app (`on_open_urls`). Windows and Linux
+start the app again, so `src/open_with.rs` keeps one copy: the first listens
+on a local socket (`$XDG_RUNTIME_DIR/memoire-open.sock`, a named pipe per
+user on Windows) and a later one hands its files over, waits for the answer
+and quits; launched with none, it brings the window forward. A socket left by
+a crash is taken over. Without a runtime folder each copy runs on its own.
+
+Checked on Linux (Hyprland): the hand-over, a second plain launch, and a
+stale socket. Still to check in the built packages: the Windows and Mac
+"Open with" entries, and a `.scriv` on a Mac without Scrivener, where it's
+only a folder.
+
 ## Scene panel
 
 Ctrl+Shift+O, the toolbar's panel button or the command menu opens it at the

@@ -1137,6 +1137,38 @@ impl Shell {
         }
     }
 
+    /// Files from "Open with" or the command line: one already in the
+    /// library opens as itself; anything else goes to import.
+    pub fn open_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        // Launch paths are canonical; the library's root may not be.
+        let roots = self.content_dir.clone().map(|root| {
+            let canonical = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+            (root, canonical)
+        });
+        let mut writing = None;
+        let mut sources = Vec::new();
+        for path in paths {
+            let inside = roots
+                .as_ref()
+                .and_then(|(root, canonical)| Some(root.join(path.strip_prefix(canonical).ok()?)));
+            match inside {
+                Some(path) => {
+                    if writing.is_none() && path.is_file() {
+                        writing = Some(path);
+                    }
+                }
+                None => sources.push(path),
+            }
+        }
+        if let Some(path) = writing {
+            let name = self.name_of(&path);
+            self.open(path, name, window, cx);
+        }
+        if !sources.is_empty() {
+            self.open_import(sources, window, cx);
+        }
+    }
+
     /// One writing opens; more show in the folder they went into.
     fn show_imported(
         &mut self,

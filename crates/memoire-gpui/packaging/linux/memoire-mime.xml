@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Scrivener's project file, which no desktop knows: inside a .scriv
+     folder, it's what "Open with" can offer on Linux. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-scrivener-project">
+    <sub-class-of type="application/xml"/>
+    <comment>Scrivener project</comment>
+    <glob pattern="*.scrivx"/>
+  </mime-type>
+</mime-info>
