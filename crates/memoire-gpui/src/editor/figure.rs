@@ -54,6 +54,8 @@ pub(super) type Sizes = RefCell<HashMap<PathBuf, (f32, f32)>>;
 #[derive(Clone)]
 enum Web {
     Loading,
+    // The browser build fetches none yet.
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
     Ready {
         image: Arc<gpui::Image>,
         size: (f32, f32),
@@ -73,6 +75,7 @@ fn web_picture(address: &str) -> Option<Web> {
 
 /// Bytes `download` vouched for as `extension`, ready to draw, with their
 /// size in pixels.
+#[cfg(feature = "desktop")]
 fn ready(bytes: Vec<u8>, extension: &str) -> Option<Web> {
     let format = match extension {
         "png" => gpui::ImageFormat::Png,
@@ -167,6 +170,7 @@ impl EditorView {
         if !started {
             return;
         }
+        #[cfg(feature = "desktop")]
         cx.spawn(async move |_, cx| {
             let fetched = crate::sync::on_runtime({
                 let address = address.clone();
@@ -181,6 +185,12 @@ impl EditorView {
             cx.update(|cx| cx.refresh_windows());
         })
         .detach();
+        // The browser fetches no pictures for now: the figure says so.
+        #[cfg(not(feature = "desktop"))]
+        {
+            WEB.with_borrow_mut(|web| web.insert(address, Web::Failed));
+            cx.notify();
+        }
     }
 
     /// The figure selected whole, if the selection is just that.

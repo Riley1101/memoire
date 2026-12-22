@@ -186,6 +186,14 @@ pub fn grouped(n: usize) -> String {
     out
 }
 
+/// "1 word", "18,430 words".
+pub fn words_label(words: usize) -> String {
+    match words {
+        1 => "1 word".into(),
+        _ => format!("{} words", grouped(words)),
+    }
+}
+
 /// "271 min" reads better as "4 h 31 min" past the hour.
 fn reading_label(words: usize) -> String {
     match reading_minutes(words) {
@@ -345,7 +353,7 @@ impl Render for StatsPopover {
                 .children((!any).then(|| {
                     div()
                         .meta(&theme)
-                        .child(format!("{} written today", crate::home::words_label(today)))
+                        .child(format!("{} written today", words_label(today)))
                 }))
                 .child(
                     div()
@@ -395,6 +403,14 @@ impl Render for StatsPopover {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn word_counts_group_thousands() {
+        assert_eq!(words_label(1), "1 word");
+        assert_eq!(words_label(640), "640 words");
+        assert_eq!(words_label(18430), "18,430 words");
+        assert_eq!(words_label(1234567), "1,234,567 words");
+    }
 
     #[test]
     fn counts_read_like_the_web_app() {

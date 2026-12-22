@@ -40,6 +40,14 @@ jobs:
       - name: formatting
         run: cargo fmt --check -p memoire-gpui -p memoire-core -p editor-core
 
+      # The web build (crates/web) uses memoire-core without `desktop`.
+      - name: memoire-core and the editor for the browser
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo check --locked -p memoire-core --no-default-features --target wasm32-unknown-unknown
+          cargo check --locked -p memoire-gpui --no-default-features --target wasm32-unknown-unknown
+          cargo test --locked -p memoire-core --no-default-features
+
       # Style lints are left to review; these are the ones that catch bugs.
       - name: clippy
         run: >-

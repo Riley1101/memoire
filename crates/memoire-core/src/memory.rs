@@ -66,15 +66,7 @@ fn embed_input(title: &str, chunk: &Chunk) -> String {
     out
 }
 
-/// Turns a content-relative file name like `Novel/Chapter 3.md` into a readable
-/// title (`Novel › Chapter 3`) for embedding and for citing notes to the model.
-pub fn pretty_title(name: &str) -> String {
-    name.strip_suffix(".md")
-        .unwrap_or(name)
-        .split('/')
-        .collect::<Vec<_>>()
-        .join(" › ")
-}
+pub use crate::fs::pretty_title;
 
 // -------------------------------------------------------
 // MEMORY STRUCTS

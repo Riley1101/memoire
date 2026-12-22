@@ -1166,7 +1166,7 @@ pub fn draft_message(entity: &Entity, keys: &[String], passages: &[Passage]) -> 
         .map(|p| {
             format!(
                 "<passage writing=\"{}\">\n{}\n</passage>",
-                attr(&crate::memory::pretty_title(&p.writing)),
+                attr(&crate::fs::pretty_title(&p.writing)),
                 p.text
             )
         })
@@ -1442,7 +1442,7 @@ mod tests {
         assert!(message.contains("Scar: left hand"));
         assert!(message.contains("[1] One.\n\n[2] Two, with her right hand."));
         assert!(!message.contains("status"));
-        let parsed: Continuity = crate::providers::parse_json_reply(
+        let parsed: Continuity = crate::responses::parse_json_reply(
             r#"{"clashes":[{"entry":"Aria","sheet":"left hand","writing":"right hand","paragraph":2}]}"#,
         )
         .unwrap();

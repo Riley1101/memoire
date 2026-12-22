@@ -36,14 +36,17 @@ pub enum ConfigurationError {
     FilePathError(#[from] FileError),
 }
 
+#[cfg(feature = "desktop")]
 #[derive(Error, Debug)]
 pub enum MemoryError {
+    #[cfg(feature = "desktop")]
     #[error("SurrealDB error: {0}")]
     SurrealDB(#[from] surrealdb::Error),
 
     #[error("Error getting DB path: {0}")]
     FilePathError(#[from] FileError),
 
+    #[cfg(feature = "desktop")]
     #[error("Embedding error: {0}")]
     Embedding(#[from] ProviderError),
 
@@ -53,9 +56,11 @@ pub enum MemoryError {
 
 #[derive(Error, Debug)]
 pub enum ProviderError {
+    #[cfg(feature = "desktop")]
     #[error("Network error: {0}")]
     Http(#[from] reqwest::Error),
 
+    #[cfg(feature = "desktop")]
     #[error("Keychain error: {0}")]
     Keyring(#[from] keyring::Error),
 
@@ -66,6 +71,7 @@ pub enum ProviderError {
     Api(String),
 }
 
+#[cfg(feature = "desktop")]
 #[derive(Error, Debug)]
 pub enum GitError {
     #[error("Git error: {0}")]
@@ -99,6 +105,7 @@ pub enum GitError {
     Io(#[from] std::io::Error),
 }
 
+#[cfg(feature = "desktop")]
 #[derive(Error, Debug)]
 pub enum DropboxError {
     #[error("Network error: {0}")]

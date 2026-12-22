@@ -14,13 +14,7 @@ use typst::{Library, LibraryExt, World};
 use typst_kit::fonts::FontStore;
 use typst_layout::PagedDocument;
 
-#[derive(Debug, Clone, Copy, Default, serde::Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum PageSize {
-    #[default]
-    A4,
-    Letter,
-}
+pub use crate::export::PageSize;
 
 pub struct PdfLayout<'a> {
     pub title: &'a str,

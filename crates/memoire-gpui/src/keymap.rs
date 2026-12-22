@@ -12,10 +12,9 @@ use gpui::{Action, App, KeyBinding, Modifiers};
 
 use crate::editor;
 use crate::find_bar;
-use crate::home;
-use crate::shell;
-use crate::trash;
 use crate::ui::field;
+#[cfg(feature = "desktop")]
+use crate::{home, shell, trash};
 
 const MAC: bool = cfg!(target_os = "macos");
 const WINDOWS: bool = cfg!(target_os = "windows");
@@ -30,52 +29,55 @@ pub fn bind(cx: &mut App) {
         };
     }
 
-    // Anywhere in the window.
-    keys!("Shell";
-        ("cmd-k", "ctrl-k", shell::OpenPalette),
-        ("cmd-shift-p", "ctrl-shift-p", shell::OpenPalette),
-        // Ctrl+? is Ctrl+Shift+/; Linux reports it as `?`.
-        ("cmd-?", "ctrl-?", shell::ShowShortcuts),
-        ("cmd-shift-/", "ctrl-shift-/", shell::ShowShortcuts),
-        ("cmd-/", "ctrl-/", shell::ShowShortcuts),
-        ("cmd-,", "ctrl-,", shell::OpenSettings),
-        ("cmd-n", "ctrl-n", shell::NewWriting),
-        ("cmd-shift-h", "ctrl-shift-h", shell::GoHome),
-        ("", "alt-home", shell::GoHome),
-        ("cmd-[", "alt-left", shell::GoBack),
-        ("", "alt-up", shell::GoBack),
-        ("cmd-w", "ctrl-w", shell::CloseWriting),
-        ("cmd-\\", "ctrl-\\", shell::ToggleLibrary),
-        ("ctrl-cmd-s", "f9", shell::ToggleLibrary),
-        ("cmd-alt-shift-h", "ctrl-alt-shift-h", shell::ToggleHistory),
-        ("cmd-alt-z", "ctrl-alt-z", shell::PreviousVersion),
-        ("cmd-alt-shift-z", "ctrl-alt-shift-z", shell::NextVersion),
-        ("cmd-shift-o", "ctrl-shift-o", shell::ToggleScene),
-        ("cmd-.", "ctrl-.", shell::ToggleFocusMode),
-        ("cmd-shift-e", "ctrl-shift-e", shell::Export),
-        ("cmd-shift-i", "ctrl-shift-i", shell::Import),
-        // ⌘= is ⌘+ without Shift, as browsers take it.
-        ("cmd-+", "ctrl-+", shell::LargerText),
-        ("cmd-=", "ctrl-=", shell::LargerText),
-        ("cmd--", "ctrl--", shell::SmallerText),
-        ("cmd-0", "ctrl-0", shell::ResetText),
-        ("escape", "escape", shell::Escape),
-    );
+    #[cfg(feature = "desktop")]
+    {
+        // Anywhere in the window.
+        keys!("Shell";
+            ("cmd-k", "ctrl-k", shell::OpenPalette),
+            ("cmd-shift-p", "ctrl-shift-p", shell::OpenPalette),
+            // Ctrl+? is Ctrl+Shift+/; Linux reports it as `?`.
+            ("cmd-?", "ctrl-?", shell::ShowShortcuts),
+            ("cmd-shift-/", "ctrl-shift-/", shell::ShowShortcuts),
+            ("cmd-/", "ctrl-/", shell::ShowShortcuts),
+            ("cmd-,", "ctrl-,", shell::OpenSettings),
+            ("cmd-n", "ctrl-n", shell::NewWriting),
+            ("cmd-shift-h", "ctrl-shift-h", shell::GoHome),
+            ("", "alt-home", shell::GoHome),
+            ("cmd-[", "alt-left", shell::GoBack),
+            ("", "alt-up", shell::GoBack),
+            ("cmd-w", "ctrl-w", shell::CloseWriting),
+            ("cmd-\\", "ctrl-\\", shell::ToggleLibrary),
+            ("ctrl-cmd-s", "f9", shell::ToggleLibrary),
+            ("cmd-alt-shift-h", "ctrl-alt-shift-h", shell::ToggleHistory),
+            ("cmd-alt-z", "ctrl-alt-z", shell::PreviousVersion),
+            ("cmd-alt-shift-z", "ctrl-alt-shift-z", shell::NextVersion),
+            ("cmd-shift-o", "ctrl-shift-o", shell::ToggleScene),
+            ("cmd-.", "ctrl-.", shell::ToggleFocusMode),
+            ("cmd-shift-e", "ctrl-shift-e", shell::Export),
+            ("cmd-shift-i", "ctrl-shift-i", shell::Import),
+            // ⌘= is ⌘+ without Shift, as browsers take it.
+            ("cmd-+", "ctrl-+", shell::LargerText),
+            ("cmd-=", "ctrl-=", shell::LargerText),
+            ("cmd--", "ctrl--", shell::SmallerText),
+            ("cmd-0", "ctrl-0", shell::ResetText),
+            ("escape", "escape", shell::Escape),
+        );
 
-    // Home and the binders' folders and pages.
-    keys!("Home";
-        ("left", "left", home::SelectLeft),
-        ("right", "right", home::SelectRight),
-        ("up", "up", home::SelectUp),
-        ("down", "down", home::SelectDown),
-        ("enter", "enter", home::OpenSelected),
-        ("cmd-shift-n", "ctrl-shift-n", home::NewFolder),
-        ("cmd-up", "alt-up", home::ParentFolder),
-        ("backspace", "backspace", home::ParentFolder),
-        ("f2", "f2", home::RenameSelected),
-        ("cmd-backspace", "delete", home::MoveToTrash),
-        ("delete", "", home::MoveToTrash),
-    );
+        // Home and the binders' folders and pages.
+        keys!("Home";
+            ("left", "left", home::SelectLeft),
+            ("right", "right", home::SelectRight),
+            ("up", "up", home::SelectUp),
+            ("down", "down", home::SelectDown),
+            ("enter", "enter", home::OpenSelected),
+            ("cmd-shift-n", "ctrl-shift-n", home::NewFolder),
+            ("cmd-up", "alt-up", home::ParentFolder),
+            ("backspace", "backspace", home::ParentFolder),
+            ("f2", "f2", home::RenameSelected),
+            ("cmd-backspace", "delete", home::MoveToTrash),
+            ("delete", "", home::MoveToTrash),
+        );
+    }
 
     // The open writing, wherever the focus is in it.
     keys!("Writing";
@@ -165,19 +167,22 @@ pub fn bind(cx: &mut App) {
         ("cmd-s", "ctrl-s", editor::Save),
     );
 
-    // Recently deleted.
-    keys!("Trash";
-        ("up", "up", trash::Up),
-        ("down", "down", trash::Down),
-        ("enter", "enter", trash::PutBack),
-        ("backspace", "backspace", trash::DeleteForever),
-        ("delete", "delete", trash::DeleteForever),
-        ("tab", "tab", trash::Toggle),
-        ("shift-tab", "shift-tab", trash::Toggle),
-        ("left", "left", trash::Toggle),
-        ("right", "right", trash::Toggle),
-        ("escape", "escape", trash::Cancel),
-    );
+    #[cfg(feature = "desktop")]
+    {
+        // Recently deleted.
+        keys!("Trash";
+            ("up", "up", trash::Up),
+            ("down", "down", trash::Down),
+            ("enter", "enter", trash::PutBack),
+            ("backspace", "backspace", trash::DeleteForever),
+            ("delete", "delete", trash::DeleteForever),
+            ("tab", "tab", trash::Toggle),
+            ("shift-tab", "shift-tab", trash::Toggle),
+            ("left", "left", trash::Toggle),
+            ("right", "right", trash::Toggle),
+            ("escape", "escape", trash::Cancel),
+        );
+    }
 
     // Text fields, one line and several, share their editing keys.
     for context in ["TextField", "TextArea"] {
@@ -216,13 +221,16 @@ pub fn bind(cx: &mut App) {
         ("down", "down", field::LineDown),
     );
 
-    // Wherever the focus is, or with none.
-    if MAC {
-        keys.push(KeyBinding::new("cmd-q", crate::menu::Quit, None));
-        keys.push(KeyBinding::new("cmd-h", crate::menu::Hide, None));
-        keys.push(KeyBinding::new("cmd-alt-h", crate::menu::HideOthers, None));
-    } else {
-        keys.push(KeyBinding::new("ctrl-q", crate::menu::Quit, None));
+    #[cfg(feature = "desktop")]
+    {
+        // Wherever the focus is, or with none.
+        if MAC {
+            keys.push(KeyBinding::new("cmd-q", crate::menu::Quit, None));
+            keys.push(KeyBinding::new("cmd-h", crate::menu::Hide, None));
+            keys.push(KeyBinding::new("cmd-alt-h", crate::menu::HideOthers, None));
+        } else {
+            keys.push(KeyBinding::new("ctrl-q", crate::menu::Quit, None));
+        }
     }
 
     cx.bind_keys(keys);

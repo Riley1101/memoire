@@ -458,7 +458,7 @@ impl ScenePanel {
             kinds = kinds.child(
                 crate::ui::seg_button(("add-kind", i), adding.kind == kind, theme)
                     .text_size(px(12.))
-                    .child(crate::codex::kind_info(kind).0)
+                    .child(crate::kinds::kind_info(kind).0)
                     .on_click(cx.listener(move |panel, _, _, cx| {
                         if let Some(adding) = &mut panel.adding {
                             adding.kind = kind;

@@ -1,4 +1,5 @@
 use crate::error::FileError;
+#[cfg(feature = "desktop")]
 use futures_util::{stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
@@ -8,6 +9,7 @@ use std::time::SystemTime;
 
 pub const DEFAULT_EXTENSION: &str = "md";
 const MAX_READ_BYTES: u64 = 10 * 1024 * 1024; // 10 MB
+#[cfg(feature = "desktop")]
 const READ_CONCURRENCY: usize = 24;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -177,6 +179,7 @@ pub fn get_recent(directory: &Path) -> Result<Vec<File>, FileError> {
 /// Reads the content of many files concurrently, bounded to `READ_CONCURRENCY`
 /// in-flight reads at a time. Each file's read runs on the blocking threadpool
 /// since `File::read_content` is a synchronous std::fs call.
+#[cfg(feature = "desktop")]
 pub async fn read_contents_batch(files: Vec<File>) -> Vec<(File, Result<String, FileError>)> {
     stream::iter(files)
         .map(|file| async move {
@@ -205,6 +208,16 @@ pub fn discover_files(directory: &Path) -> Result<Vec<File>, FileError> {
 
     files.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(files)
+}
+
+/// Turns a content-relative file name like `Novel/Chapter 3.md` into a readable
+/// title (`Novel › Chapter 3`) for embedding and for citing notes to the model.
+pub fn pretty_title(name: &str) -> String {
+    name.strip_suffix(".md")
+        .unwrap_or(name)
+        .split('/')
+        .collect::<Vec<_>>()
+        .join(" › ")
 }
 
 /// Writes `contents` to `path` so a crash or power cut leaves either the old

@@ -192,6 +192,7 @@ fn markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// The largest picture fetched from the web, in bytes.
+#[cfg(feature = "desktop")]
 const MAX_DOWNLOAD: usize = 25 * 1024 * 1024;
 
 /// The address of a picture on the web (`http` or `https`), if `source` is one.
@@ -205,6 +206,7 @@ pub fn web_address(source: &str) -> Option<&str> {
 /// Fetches a picture from the web: its bytes and their extension. Fails for
 /// anything that isn't a PNG, JPEG, GIF or WebP, or is over 25 MB. Needs a
 /// tokio runtime.
+#[cfg(feature = "desktop")]
 pub async fn download(address: &str) -> Result<(Vec<u8>, &'static str), String> {
     // Some hosts (Wikimedia among them) turn away a request that names no
     // client.

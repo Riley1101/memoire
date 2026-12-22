@@ -70,7 +70,7 @@ pub struct ExportRequest {
     pub chapter_page_breaks: bool,
     /// PDF only.
     #[serde(default)]
-    pub page_size: crate::pdf::PageSize,
+    pub page_size: PageSize,
     /// ISO 639 language of the text (e.g. "en", "de"), for hyphenation and
     /// quote style in PDFs and the EPUB's language.
     #[serde(default)]
@@ -1801,10 +1801,20 @@ fn render_docx(request: &ExportRequest, book: &Book) -> Result<Vec<u8>, String> 
     Ok(out.into_inner())
 }
 
+/// The PDF's paper.
+#[derive(Debug, Clone, Copy, Default, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PageSize {
+    #[default]
+    A4,
+    Letter,
+}
+
 // ---------------------------------------------------------------------------
 // PDF
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "pdf")]
 fn render_pdf(request: &ExportRequest, book: &Book) -> Result<Vec<u8>, String> {
     let parts = &book.parts;
     let body_request = ExportRequest {
@@ -1842,6 +1852,7 @@ fn render_pdf(request: &ExportRequest, book: &Book) -> Result<Vec<u8>, String> {
 
 /// A matter page in Typst. Small and centered pages go without running head
 /// or page number, as in print.
+#[cfg(feature = "pdf")]
 fn matter_typst(m: &Matter, pictures: &mut crate::pdf::Pictures) -> String {
     let body = crate::pdf::events_to_typst(clean_events(&m.body()), pictures);
     match m.kind.style() {
@@ -1948,7 +1959,10 @@ pub fn export(
         ExportFormat::Markdown => compile_book_markdown(request, &book).into_bytes(),
         ExportFormat::Docx => render_docx(request, &book)?,
         ExportFormat::Epub => render_epub(request, &book)?,
+        #[cfg(feature = "pdf")]
         ExportFormat::Pdf => render_pdf(request, &book)?,
+        #[cfg(not(feature = "pdf"))]
+        ExportFormat::Pdf => return Err("PDF export isn't in this build.".into()),
     };
 
     std::fs::create_dir_all(out_dir)
@@ -2062,6 +2076,7 @@ mod tests {
             ExportFormat::Epub,
             ExportFormat::Html,
             ExportFormat::Markdown,
+            #[cfg(feature = "pdf")]
             ExportFormat::Pdf,
         ] {
             let path = export(&request(format, items.clone()), dir.path(), out.path()).unwrap();
@@ -2388,18 +2403,21 @@ mod tests {
         assert_eq!(document.matches("<pic:pic").count(), 2, "{document}");
         assert!(document.contains("The quay at dawn"));
 
-        let pdf = std::fs::read(
-            export(
-                &request(ExportFormat::Pdf, items.clone()),
-                dir.path(),
-                out.path(),
+        #[cfg(feature = "pdf")]
+        {
+            let pdf = std::fs::read(
+                export(
+                    &request(ExportFormat::Pdf, items.clone()),
+                    dir.path(),
+                    out.path(),
+                )
+                .unwrap(),
             )
-            .unwrap(),
-        )
-        .unwrap();
-        assert!(pdf
-            .windows(13)
-            .any(|w| w == b"/Subtype /Ima" || w == b"/Subtype/Imag"));
+            .unwrap();
+            assert!(pdf
+                .windows(13)
+                .any(|w| w == b"/Subtype /Ima" || w == b"/Subtype/Imag"));
+        }
 
         let markdown = std::fs::read_to_string(
             export(
@@ -2428,6 +2446,7 @@ mod tests {
         out
     }
 
+    #[cfg(feature = "pdf")]
     #[test]
     fn contents_and_running_heads() {
         let dir = tempdir().unwrap();
@@ -2483,6 +2502,7 @@ mod tests {
         assert_eq!(&pdf[..4], b"%PDF");
     }
 
+    #[cfg(feature = "pdf")]
     #[test]
     fn front_and_back_matter() {
         let dir = tempdir().unwrap();

@@ -297,7 +297,7 @@ impl EditorView {
                 .map(|f| f.value.trim().to_string())
                 .filter(|v| !v.is_empty())
         };
-        let mut kind = crate::codex::kind_info(entity.kind).0.to_string();
+        let mut kind = crate::kinds::kind_info(entity.kind).0.to_string();
         if let Some(role) = field("role") {
             kind.push_str(" · ");
             kind.push_str(&role);

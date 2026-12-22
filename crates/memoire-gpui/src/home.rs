@@ -18,6 +18,7 @@ use std::time::SystemTime;
 use crate::icons::{IconName, icon};
 use crate::library::{Library, Writing, binder_colour};
 use crate::shell::Shell;
+use crate::stats::words_label;
 use crate::store::Store;
 use crate::theme::{self, Theme};
 use crate::tiles;
@@ -1114,13 +1115,6 @@ fn writings_label(count: usize) -> String {
     }
 }
 
-pub fn words_label(words: usize) -> String {
-    match words {
-        1 => "1 word".into(),
-        _ => format!("{} words", crate::stats::grouped(words)),
-    }
-}
-
 /// A folder's badge: "Edited 2h" today, else the day it was.
 fn edited_badge(time: SystemTime) -> String {
     let then: DateTime<Local> = time.into();
@@ -1275,7 +1269,7 @@ impl Render for HomeScreen {
 
 #[cfg(test)]
 mod tests {
-    use super::{parent, when, words_label};
+    use super::{parent, when};
     use std::time::{Duration, SystemTime};
 
     #[test]
@@ -1284,14 +1278,6 @@ mod tests {
         assert_eq!(ago(10), "just now");
         assert_eq!(ago(40 * 60), "40 min ago");
         assert!(ago(400 * 24 * 3600).contains(", "));
-    }
-
-    #[test]
-    fn word_counts_group_thousands() {
-        assert_eq!(words_label(1), "1 word");
-        assert_eq!(words_label(640), "640 words");
-        assert_eq!(words_label(18430), "18,430 words");
-        assert_eq!(words_label(1234567), "1,234,567 words");
     }
 
     #[test]

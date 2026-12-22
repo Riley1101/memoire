@@ -16,7 +16,7 @@ pub use links::DOC_REF_PREFIX;
 mod popover;
 mod prose;
 mod slash;
-pub(crate) mod text;
+pub mod text;
 mod typing;
 
 use crate::ui::text_layout::{caret_origin, closest_index, range_rects};
@@ -25,12 +25,11 @@ use editor_core::{
     MarkSet, Position, SelectionRange, markdown,
 };
 use gpui::{
-    AnyElement, App, BorrowAppContext, Bounds, ClipboardItem, Context, CursorStyle,
-    ElementInputHandler, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Hsla,
-    ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Render, ScrollHandle, StrikethroughStyle, StyledText,
-    Subscription, TextRun, TextStyle, UnderlineStyle, Window, actions, canvas, div, fill, font,
-    list, point, prelude::*, px, size,
+    AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, Entity,
+    EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Hsla, ListAlignment, ListOffset,
+    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
+    ScrollHandle, StrikethroughStyle, StyledText, Subscription, TextRun, TextStyle, UnderlineStyle,
+    Window, actions, canvas, div, fill, font, list, point, prelude::*, px, size,
 };
 use prose::Prose;
 use regex::Regex;
@@ -254,7 +253,7 @@ pub struct EditorView {
     autosave: Option<gpui::Task<()>>,
     autosave_for: u64,
     /// When this writing was last saved here.
-    last_saved: Option<std::time::SystemTime>,
+    last_saved: Option<web_time::SystemTime>,
     /// Focus mode: every block but the caret's dimmed, the caret's line kept
     /// in the middle of the page.
     focus_mode: bool,
@@ -277,7 +276,7 @@ pub enum SaveStatus {
     Untouched,
     /// Changes not yet saved; the autosave is a beat behind.
     Editing,
-    Saved(std::time::SystemTime),
+    Saved(web_time::SystemTime),
     Failed(String),
 }
 
@@ -1927,10 +1926,15 @@ impl EditorView {
         }
         let plain = item.and_then(|item| item.text()).unwrap_or_default();
         cx.spawn(async move |editor, cx| {
+            // The system clipboard's HTML, which GPUI doesn't read. In the
+            // browser a paste arrives as the page's paste event, its text.
+            #[cfg(feature = "desktop")]
             let html = cx
                 .background_executor()
                 .spawn(async { arboard::Clipboard::new().ok()?.get().html().ok() })
                 .await;
+            #[cfg(not(feature = "desktop"))]
+            let html: Option<String> = None;
             let markdown = html_paste::pasted_markdown(&plain, html.as_deref());
             if !markdown.is_empty() {
                 editor
@@ -2005,9 +2009,11 @@ impl EditorView {
                 self.saved_revision = self.editor.revision();
                 self.save_error = None;
                 self.autosave = None;
-                self.last_saved = Some(std::time::SystemTime::now());
+                self.last_saved = Some(web_time::SystemTime::now());
                 self.front.saved();
+                #[cfg(feature = "desktop")]
                 if let Some(name) = &self.library_name {
+                    use gpui::BorrowAppContext;
                     cx.update_global::<crate::versions::Versions, _>(|versions, _| {
                         versions.record(name, &text)
                     });
@@ -3494,8 +3500,8 @@ fn centre_in(list: &ListState, caret: Bounds<Pixels>, window: &mut Window) {
 }
 
 fn now_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
 }
 

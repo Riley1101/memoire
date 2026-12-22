@@ -7,38 +7,70 @@ license = "MIT"
 
 # Named as the Tauri app's binary was: installs being updated from it run
 # `memoire`, and the Windows installers relaunch `memoire.exe`.
+[lib]
+name = "memoire_gpui"
+path = "src/lib.rs"
+
 [[bin]]
 name = "memoire"
 path = "src/main.rs"
+required-features = ["desktop"]
+
+# The desktop app is the default. Without `desktop` the crate is the editor
+# and what it shows (theme, UI kit, contents rail, find, spelling, stats),
+# which the browser build (`crates/web`) runs.
+[features]
+default = ["desktop"]
+desktop = [
+    "memoire-core/desktop",
+    "dep:arboard",
+    "dep:cargo-packager-updater",
+    "dep:interprocess",
+    "dep:rusqlite",
+    "dep:tokio",
+    "dep:gpui_platform",
+    "dep:libc",
+    "dep:windows-sys",
+    "dep:rusty-leveldb",
+    "gpui_platform/wayland",
+    "gpui_platform/x11",
+    # The macOS text system: without it the Mac build draws no text.
+    "gpui_platform/font-kit",
+]
 
 [dependencies]
 dirs = "6"
 editor-core = { path = "../editor-core" }
-memoire-core = { path = "../memoire-core" }
+memoire-core = { path = "../memoire-core", default-features = false }
 chrono = "0.4"
 gpui = "0.3"
-# `font-kit` is the macOS text system: without it the Mac build draws no text.
-gpui_platform = { version = "0.3", features = ["wayland", "x11", "font-kit"] }
-rusqlite = { version = "0.44", features = ["bundled"] }
+gpui_platform = { version = "0.3", default-features = false, optional = true }
 regex = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 serde_json = "1"
 unicode-segmentation = "1.13"
-arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 scraper = { version = "0.29", default-features = false }
 spellbook = "0.4"
 image = { version = "0.25", default-features = false }
-cargo-packager-updater = "0.2.3"
-interprocess = { version = "2.4.11", default-features = false }
+# The clock, which `std` doesn't have in the browser; `std`'s on the desktop.
+web-time = "1"
+rusqlite = { version = "0.44", features = ["bundled"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "sync"], optional = true }
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"], optional = true }
+cargo-packager-updater = { version = "0.2.3", optional = true }
+interprocess = { version = "2.4.11", default-features = false, optional = true }
+
+# The local time (the day's word count), read from the browser's clock.
+[target.'cfg(target_family = "wasm")'.dependencies]
+chrono = { version = "0.4", features = ["wasmbind"] }
 
 # The log: pointing the error stream at its file.
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc = { version = "0.2", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Foundation"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Foundation"], optional = true }
 # The Tauri app's settings on Windows: WebView2 keeps localStorage in LevelDB.
-rusty-leveldb = "4.0.2"
+rusty-leveldb = { version = "4.0.2", optional = true }
 
 [dev-dependencies]
 rusty-leveldb = "4.0.2"
