@@ -88,6 +88,9 @@ pub struct Shell {
     settings: Option<Entity<SettingsScreen>>,
     /// What just happened, in the corner.
     toasts: Entity<crate::toast::Toasts>,
+    /// The library open over home or the trash, the window too narrow to
+    /// dock it there. Going anywhere puts it away.
+    home_sheet: bool,
     /// Focus mode: only the paper, its chrome faded, the panels away.
     focus_mode: bool,
     /// Focus mode took the window full screen, so leaving it gives it back.
@@ -131,6 +134,7 @@ impl Shell {
             import: None,
             shortcuts: None,
             toasts,
+            home_sheet: false,
             focus_mode: false,
             entered_fullscreen: false,
         }
@@ -358,9 +362,13 @@ impl Shell {
     }
 
     /// ⌘\: the library beside the writing, or over it in a narrow window.
-    /// Home always shows it, so there it stays put.
+    /// Home docks it whenever there's room; narrower, it opens over home.
     fn toggle_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.writing.is_none() {
+            if self.home_sheet || self.library_fits_over_home(window) {
+                self.home_sheet = !self.home_sheet;
+                cx.notify();
+            }
             return;
         }
         let open = cx.global::<Store>().get("libraryOpen") == Some("true");
@@ -392,8 +400,21 @@ impl Shell {
         open
     }
 
-    /// The library is open over a writing, the window too narrow to dock it.
+    /// Home or the trash is showing in a window too narrow to dock the
+    /// library beside it. Settings and the codex have sidebars of their own.
+    fn library_fits_over_home(&self, window: &Window) -> bool {
+        self.writing.is_none()
+            && self.settings.is_none()
+            && self.codex.is_none()
+            && window.viewport_size().width < px(library::DOCK_WIDTH)
+    }
+
+    /// The library is open over a writing or home, the window too narrow to
+    /// dock it.
     fn library_sheet_open(&self, store: &Store, window: &Window) -> bool {
+        if self.writing.is_none() {
+            return self.home_sheet && self.library_fits_over_home(window);
+        }
         self.writing.is_some()
             && !self.focus_mode
             && self.history.is_none()
@@ -1225,6 +1246,7 @@ impl Shell {
         self.settings = None;
         self.trash = None;
         self.codex = None;
+        self.home_sheet = false;
         true
     }
 
@@ -1421,7 +1443,7 @@ impl Render for Shell {
         let store = cx.global::<Store>();
         let binder = self.home.read(cx).dir().map(str::to_string);
         // Home always has the library beside it; a writing, when the writer
-        // opened it. Both from 1024px wide.
+        // opened it. Both from `DOCK_WIDTH` wide.
         let (place, docked) = match &self.writing {
             Some(_) => (
                 Place::Writing,
@@ -1435,7 +1457,7 @@ impl Render for Shell {
                 } else {
                     Place::Home(binder.as_deref())
                 },
-                window.viewport_size().width >= px(1024.),
+                window.viewport_size().width >= px(library::DOCK_WIDTH),
             ),
         };
         if self.writing.is_none() {
@@ -1592,6 +1614,15 @@ impl Render for Shell {
                     shell.toggle_library(window, cx)
                 }),
             )
+            // The library over home closes before home takes Escape to go
+            // up a folder.
+            .capture_action(cx.listener(|shell, _: &Escape, window, cx| {
+                if shell.writing.is_none() && shell.library_sheet_open(cx.global::<Store>(), window)
+                {
+                    shell.toggle_library(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             // Escape that nothing deeper wanted: out of focus mode, or the
             // library sheet closes.
             .on_action(cx.listener(|shell, _: &Escape, window, cx| {

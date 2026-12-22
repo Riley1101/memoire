@@ -482,7 +482,8 @@ impl HomeScreen {
 
     // ----- drawing -------------------------------------------------------
 
-    fn top_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// `narrow`: the library doesn't fit beside home, so a button opens it.
+    fn top_bar(&self, narrow: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let c = theme.colors();
         let l = theme.layout();
         let mut crumbs = div().flex().items_center().gap(px(6.)).min_w_0();
@@ -624,6 +625,17 @@ impl HomeScreen {
             .pl(px(l.toolbar_pad_left))
             .pr(px(l.toolbar_pad_right))
             .text_size(px(13.))
+            .children(narrow.then(|| {
+                tb_btn(
+                    "library",
+                    IconName::PanelLeft,
+                    crate::keymap::with_hint("Library", &crate::shell::ToggleLibrary, cx),
+                )
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(crate::shell::ToggleLibrary), cx)
+                })
+                .render(theme)
+            }))
             .child(crumbs.flex_1())
             .child(import)
             .children(export)
@@ -1163,7 +1175,6 @@ impl Render for HomeScreen {
         let l = theme.layout();
         let store = cx.global::<Store>().clone();
         let (folders, writings) = self.tiles();
-        let _ = window;
 
         let mut body = div().flex().flex_col().px(px(36.)).pt(px(8.)).pb(px(48.));
         // Home heads its binders and its recent writings. In a folder the
@@ -1212,7 +1223,8 @@ impl Render for HomeScreen {
             );
         }
 
-        let top = self.top_bar(&theme, cx);
+        let narrow = window.viewport_size().width < px(crate::library::DOCK_WIDTH);
+        let top = self.top_bar(narrow, &theme, cx);
         let menu = self.menu(&theme, cx);
         let fold = self.fold_menu(&theme, cx);
         div()

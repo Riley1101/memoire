@@ -301,11 +301,15 @@ pub(crate) fn row_icon(theme: &Theme, name: IconName) -> AnyElement {
         .into_any_element()
 }
 
+/// How wide the window must be for the library to dock beside the screen;
+/// narrower, it opens over it as a sheet.
+pub const DOCK_WIDTH: f32 = 1024.;
+
 /// Whether the library panel docks beside a writing: the writer opened it
-/// (`libraryOpen`), and the window is wide enough. Narrower, the web app
-/// opens it as a sheet instead (not ported yet). Home always docks it.
+/// (`libraryOpen`), and the window is wide enough. Home always docks it when
+/// there's room.
 pub fn docked_beside_writing(store: &Store, window: &gpui::Window) -> bool {
-    store.get("libraryOpen") == Some("true") && window.viewport_size().width >= px(1024.)
+    store.get("libraryOpen") == Some("true") && window.viewport_size().width >= px(DOCK_WIDTH)
 }
 
 /// Where the window is, for the row that shows as current.
