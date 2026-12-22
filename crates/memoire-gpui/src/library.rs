@@ -376,14 +376,7 @@ pub fn sidebar(
         .h(px(l.field_height))
         .px(px(l.row_pad_x))
         .rounded(px(l.radius_field))
-        .bg(c.fill)
-        .shadow(vec![gpui::BoxShadow {
-            color: c.well_shade.into(),
-            offset: gpui::point(px(0.), px(1.)),
-            blur_radius: px(2.),
-            spread_radius: px(0.),
-            inset: true,
-        }])
+        .sunken(theme)
         .text_color(c.muted_foreground)
         .hover(move |s| s.text_color(foreground))
         .on_click(search)
@@ -577,7 +570,7 @@ pub fn sidebar(
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(2.))
+        .gap(px(6.))
         .mt(px(8.))
         .pt(px(8.))
         .border_t_1()

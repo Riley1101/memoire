@@ -354,7 +354,7 @@ impl Render for WritingScreen {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(2.))
+                    .gap(px(6.))
                     .child(
                         tb_btn(
                             "back",
@@ -414,7 +414,7 @@ impl Render for WritingScreen {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(2.))
+                    .gap(px(6.))
                     .child(
                         tb_btn(
                             "scene",

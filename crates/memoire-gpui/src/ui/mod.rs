@@ -115,6 +115,14 @@ pub trait Chrome: Styled + Sized {
         ])
     }
 
+    /// The search field's well: the fill, pressed in by a soft inner shade.
+    /// Fields sit in it, and a button sinks into it when pressed or on.
+    fn sunken(self, theme: &Theme) -> Self {
+        let c = theme.colors();
+        self.bg(c.fill)
+            .shadow(vec![shadow(0., 1., 2., 0., c.well_shade, true)])
+    }
+
     /// `.meta`: small muted UI text, figures aligned.
     fn meta(self, theme: &Theme) -> Self {
         self.font_family(theme::system_ui())
@@ -129,6 +137,23 @@ impl<E: Styled> Chrome for E {}
 /// Linux and FreeBSD; Metal and Direct3D don't yet, see vendor/README.md).
 pub const BACKDROP_BLUR: bool = cfg!(any(target_os = "linux", target_os = "freebsd"));
 
+/// A button's surface: raised off its panel at rest, a shade lighter under
+/// the pointer, and sunk into the search field's well while pressed, or for
+/// good when `on`.
+fn pressable(button: gpui::Stateful<Div>, on: bool, theme: &Theme) -> gpui::Stateful<Div> {
+    let c = theme.colors();
+    let (fill, well_shade) = (c.fill, c.well_shade);
+    let sunk = move |s: gpui::StyleRefinement| {
+        s.bg(fill)
+            .shadow(vec![shadow(0., 1., 2., 0., well_shade, true)])
+    };
+    if on {
+        return button.sunken(theme);
+    }
+    let lit = Hsla::from(c.riser).blend(mix(c.foreground.into(), 4.));
+    button.raised(theme).hover(move |s| s.bg(lit)).active(sunk)
+}
+
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// `.tb-btn` holding a 16px icon at the toolbar's 1.7 stroke.
@@ -137,6 +162,7 @@ pub struct ToolbarButton {
     icon: IconName,
     tip: SharedString,
     pressed: bool,
+    accent: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -150,6 +176,7 @@ pub fn tb_btn(
         icon,
         tip: tip.into(),
         pressed: false,
+        accent: false,
         on_click: None,
     }
 }
@@ -157,6 +184,12 @@ pub fn tb_btn(
 impl ToolbarButton {
     pub fn pressed(mut self, pressed: bool) -> Self {
         self.pressed = pressed;
+        self
+    }
+
+    /// The icon in the accent: the screen's main thing to do.
+    pub fn accent(mut self, accent: bool) -> Self {
+        self.accent = accent;
         self
     }
 
@@ -169,28 +202,20 @@ impl ToolbarButton {
         let c = theme.colors();
         let l = theme.layout();
         let tip = self.tip.clone();
-        let mut button = div()
+        let glyph = if self.accent { c.primary } else { c.foreground };
+        // As tall and as round as the search field, so the two line up.
+        let button = div()
             .id(self.id)
             .flex()
+            .flex_none()
             .items_center()
             .justify_center()
-            .gap(px(l.control_gap))
-            .h(px(l.control_height))
-            .min_w(px(l.control_height))
-            .px(px(l.control_pad_x))
-            .rounded_full()
-            .text_color(c.foreground)
-            .child(icon(self.icon, 16., 1.7).text_color(c.foreground))
+            .size(px(l.field_height))
+            .rounded(px(l.radius_field))
+            .cursor_pointer()
+            .child(icon(self.icon, 16., 1.7).text_color(glyph))
             .tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone())).into());
-        if self.pressed {
-            // The on segment of a capsule: a raised paper chip.
-            button =
-                button
-                    .bg(c.paper)
-                    .shadow(vec![shadow(0., 1., 2., 0., mix(black(), 9.), false)]);
-        }
-        let fill = c.fill;
-        button = button.hover(move |s| s.bg(fill));
+        let mut button = pressable(button, self.pressed, theme);
         if let Some(on_click) = self.on_click {
             button = button.on_click(on_click);
         }
@@ -321,8 +346,8 @@ pub fn segmented(theme: &Theme) -> Div {
         .flex_none()
         .gap(px(2.))
         .p(px(2.))
-        .rounded_full()
-        .bg(theme.colors().fill)
+        .rounded(px(10.))
+        .sunken(theme)
 }
 
 /// One choice in a [`segmented`] capsule: the caller adds the click.
@@ -336,16 +361,14 @@ pub fn seg_button(id: impl Into<ElementId>, pressed: bool, theme: &Theme) -> gpu
         .gap(px(6.))
         .h(px(24.))
         .px(px(12.))
-        .rounded_full()
+        .rounded(px(8.))
         .cursor_pointer()
         .text_size(px(12.))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(c.muted_foreground);
     if pressed {
-        button
-            .bg(c.paper)
-            .text_color(c.foreground)
-            .shadow(vec![shadow(0., 1., 2., 0., mix(black(), 9.), false)])
+        // The chosen one stands up out of the well.
+        button.raised(theme).text_color(c.foreground)
     } else {
         let foreground = c.foreground;
         button.hover(move |s| s.text_color(foreground))
@@ -381,14 +404,17 @@ pub fn checkbox(on: bool, theme: &Theme) -> Div {
 pub enum ButtonKind {
     /// Filled with the accent: the thing to do here.
     Primary,
-    /// On the fill: everything else.
+    /// Raised off its panel: everything else.
     Secondary,
     /// Text only until hovered.
     Ghost,
+    /// Filled red: a step that can't be taken back.
+    Destructive,
 }
 
 /// shadcn's `Button size="sm"`, as the settings use it: an optional icon and
-/// a label. A disabled one is dimmed; the caller leaves its click off.
+/// a label, on the same surfaces as [`tb_btn`]. A disabled one is dimmed and
+/// doesn't answer the pointer; the caller leaves its click off.
 pub fn button(
     id: impl Into<ElementId>,
     glyph: Option<IconName>,
@@ -398,23 +424,20 @@ pub fn button(
     theme: &Theme,
 ) -> gpui::Stateful<Div> {
     let c = theme.colors();
-    let (bg, fg, hover): (Hsla, Hsla, Hsla) = match kind {
-        ButtonKind::Primary => (
+    let filled: Option<(Hsla, Hsla, Hsla)> = match kind {
+        ButtonKind::Primary => Some((
             c.primary.into(),
             c.primary_foreground.into(),
             c.primary_hover.into(),
-        ),
-        ButtonKind::Secondary => (
-            c.fill.into(),
-            c.foreground.into(),
-            mix(c.foreground.into(), 12.),
-        ),
-        ButtonKind::Ghost => (
-            gpui::transparent_black(),
-            c.foreground.into(),
-            c.fill.into(),
-        ),
+        )),
+        ButtonKind::Destructive => Some((
+            c.destructive.into(),
+            c.destructive_foreground.into(),
+            Hsla::from(c.destructive).blend(mix(black(), 8.)),
+        )),
+        ButtonKind::Secondary | ButtonKind::Ghost => None,
     };
+    let fg: Hsla = filled.map_or(c.foreground.into(), |(_, fg, _)| fg);
     let b = div()
         .id(id)
         .flex()
@@ -424,17 +447,39 @@ pub fn button(
         .gap(px(6.))
         .h(px(28.))
         .px(px(10.))
-        .rounded(px(7.))
-        .bg(bg)
+        .rounded(px(theme.layout().radius_field))
         .text_color(fg)
         .text_size(px(12.))
         .font_weight(gpui::FontWeight::MEDIUM)
         .children(glyph.map(|g| icon(g, 14., 1.75).text_color(fg)))
         .child(label.into());
-    if enabled {
-        b.cursor_pointer().hover(move |s| s.bg(hover))
-    } else {
-        b.opacity(0.5)
+    if !enabled {
+        let b = match filled {
+            Some((bg, _, _)) => b.bg(bg),
+            None if kind == ButtonKind::Secondary => b.raised(theme),
+            None => b,
+        };
+        return b.opacity(0.5);
+    }
+    let b = b.cursor_pointer();
+    match filled {
+        // A coloured key: lit along its top edge, pressed in when held.
+        Some((bg, _, hover)) => b
+            .bg(bg)
+            .shadow(vec![
+                shadow(0., 1., 2., 0., mix(black(), 12.), false),
+                shadow(0., 1., 0., 0., gpui::white().opacity(0.22), true),
+            ])
+            .hover(move |s| s.bg(hover))
+            .active(|s| s.shadow(vec![shadow(0., 1., 2., 0., mix(black(), 30.), true)])),
+        None if kind == ButtonKind::Secondary => pressable(b, false, theme),
+        None => {
+            let (fill, well_shade) = (c.fill, c.well_shade);
+            b.hover(move |s| s.bg(fill)).active(move |s| {
+                s.bg(fill)
+                    .shadow(vec![shadow(0., 1., 2., 0., well_shade, true)])
+            })
+        }
     }
 }
 

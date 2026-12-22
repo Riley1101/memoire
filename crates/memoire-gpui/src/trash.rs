@@ -9,7 +9,7 @@
 
 use gpui::{
     AnyElement, App, BorrowAppContext, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
-    Hsla, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle,
+    InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle,
     StatefulInteractiveElement, Styled, Window, actions, div, prelude::*, px,
 };
 use memoire_core::trash::{self, RETENTION_DAYS, TrashEntry, TrashKind};
@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use crate::icons::{IconName, icon};
 use crate::theme::{self, Theme};
 use crate::toast::{self, Toast};
-use crate::ui::{Chrome, Tooltip};
+use crate::ui::{ButtonKind, Chrome, Tooltip};
 use crate::versions::Versions;
 
 actions!(trash, [Up, Down, PutBack, DeleteForever, Toggle, Cancel]);
@@ -462,63 +462,40 @@ impl TrashScreen {
         if self.confirming.is_some() {
             bar = bar
                 .child(
-                    button(theme, "cancel", "Cancel", Kind::Plain, !self.armed)
+                    button(theme, "cancel", "Cancel", false, !self.armed)
                         .on_click(cx.listener(|screen, _, _, cx| screen.answer(false, cx))),
                 )
                 .child(
-                    button(
-                        theme,
-                        "confirm",
-                        "Delete forever",
-                        Kind::Destructive,
-                        self.armed,
-                    )
-                    .on_click(cx.listener(|screen, _, _, cx| screen.answer(true, cx))),
+                    button(theme, "confirm", "Delete forever", true, self.armed)
+                        .on_click(cx.listener(|screen, _, _, cx| screen.answer(true, cx))),
                 );
         }
         Some(bar.into_any_element())
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
-    Plain,
-    Destructive,
-}
-
-/// A push button; `default` is the one ↵ presses.
+/// A push button; `default` is the one ↵ presses. A destructive one fills
+/// red only once it's the default, until then its label alone is red.
 fn button(
     theme: &Theme,
     id: &'static str,
     label: &'static str,
-    kind: Kind,
+    destructive: bool,
     default: bool,
 ) -> gpui::Stateful<gpui::Div> {
     let c = theme.colors();
-    let (bg, fg): (Hsla, Hsla) = match (kind, default) {
-        (Kind::Destructive, true) => (c.destructive.into(), c.destructive_foreground.into()),
-        (Kind::Destructive, false) => (c.fill.into(), c.destructive.into()),
-        (Kind::Plain, _) => (c.fill.into(), c.foreground.into()),
+    let kind = if destructive && default {
+        ButtonKind::Destructive
+    } else {
+        ButtonKind::Secondary
     };
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .h(px(28.))
+    crate::ui::button(id, None, label, kind, true, theme)
         .min_w(px(76.))
-        .px(px(12.))
-        .rounded(px(7.))
-        .bg(bg)
-        .text_color(fg)
-        .when(default, |b| b.font_weight(FontWeight::MEDIUM))
+        .when(destructive && !default, |b| b.text_color(c.destructive))
         // The lit plain button wears the accent ring, so ↵'s target shows.
-        .when(default && kind == Kind::Plain, |b| {
+        .when(default && !destructive, |b| {
             b.border_1().border_color(c.primary)
         })
-        .hover(|b| b.opacity(0.88))
-        .cursor_pointer()
-        .child(label)
 }
 
 impl Focusable for TrashScreen {

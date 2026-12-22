@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, point,
     prelude::*, px, rgb,
 };
@@ -24,7 +24,10 @@ use crate::manuscript::{self, Entry};
 use crate::store::Store;
 use crate::theme::{self, Theme};
 use crate::ui::field::{FieldEvent, TextField};
-use crate::ui::{Chrome, checkbox, inset_group, inset_row, mix, seg_button, segmented, shadow};
+use crate::ui::{
+    ButtonKind, Chrome, button, checkbox, inset_group, inset_row, mix, seg_button, segmented,
+    shadow,
+};
 
 /// The store key for the writer's own settings.
 const SETTINGS_KEY: &str = "export";
@@ -1523,11 +1526,18 @@ impl Render for ExportDialog {
                             ),
                     )
                     .child(
-                        button("show", "Show in folder", false, &theme)
-                            .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
+                        button(
+                            "show",
+                            None,
+                            "Show in folder",
+                            ButtonKind::Ghost,
+                            true,
+                            &theme,
+                        )
+                        .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
                     )
                     .child(
-                        button("done", "Done", true, &theme)
+                        button("done", None, "Done", ButtonKind::Primary, true, &theme)
                             .on_click(cx.listener(|d, _, _, cx| d.close(cx))),
                     )
                     .into_any_element()
@@ -1553,18 +1563,18 @@ impl Render for ExportDialog {
                     .gap(px(8.))
                     .child(div().flex_1().min_w_0().children(message))
                     .child(
-                        button("cancel", "Cancel", false, &theme)
-                            .when(busy, |b| b.opacity(0.5))
+                        button("cancel", None, "Cancel", ButtonKind::Ghost, !busy, &theme)
                             .on_click(cx.listener(|d, _, _, cx| d.close(cx))),
                     )
                     .child(
                         button(
                             "export",
+                            None,
                             if busy { "Exporting…" } else { "Export" },
-                            true,
+                            ButtonKind::Primary,
+                            !busy && !self.scopes.is_empty(),
                             &theme,
                         )
-                        .when(busy || self.scopes.is_empty(), |b| b.opacity(0.5))
                         .on_click(cx.listener(|d, _, _, cx| d.run_export(cx))),
                     )
                     .into_any_element()
@@ -1661,35 +1671,6 @@ fn field_box(field: &Entity<TextField>, width: f32, theme: &Theme) -> AnyElement
         .overflow_hidden()
         .child(field.clone())
         .into_any_element()
-}
-
-/// The dialog's footer buttons: the default one filled.
-fn button(
-    id: &'static str,
-    label: &'static str,
-    primary: bool,
-    theme: &Theme,
-) -> gpui::Stateful<gpui::Div> {
-    let c = theme.colors();
-    let b = div()
-        .id(id)
-        .flex()
-        .items_center()
-        .h(px(30.))
-        .px(px(14.))
-        .rounded(px(8.))
-        .cursor_pointer()
-        .font_weight(FontWeight::MEDIUM)
-        .child(label);
-    if primary {
-        let hover: Hsla = c.primary_hover.into();
-        b.bg(c.primary)
-            .text_color(c.primary_foreground)
-            .hover(move |s| s.bg(hover))
-    } else {
-        let fill = c.fill;
-        b.hover(move |s| s.bg(fill))
-    }
 }
 
 fn strings(list: &[Value]) -> Vec<String> {

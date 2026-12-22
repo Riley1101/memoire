@@ -22,7 +22,7 @@ use crate::store::Store;
 use crate::theme::{self, Theme};
 use crate::tiles;
 use crate::ui::field::{FieldEvent, TextField};
-use crate::ui::{Chrome, Tooltip, tb_btn};
+use crate::ui::{Chrome, tb_btn};
 
 /// How many writings Home shows under the binders.
 const RECENT: usize = 10;
@@ -597,27 +597,22 @@ impl HomeScreen {
         let new_folder = tb_btn("new-folder", IconName::FolderPlus, folder_tip)
             .on_click(cx.listener(|this, _, window, cx| this.new_folder(&NewFolder, window, cx)))
             .render(theme);
-        let new_writing = crate::ui::button(
-            "new-writing",
-            Some(IconName::Plus),
-            "New",
-            crate::ui::ButtonKind::Primary,
-            true,
-            theme,
-        )
-        .tooltip(|_, cx| cx.new(|_| Tooltip("New writing".into())).into())
-        .on_click(cx.listener(move |this, _, window, cx| {
-            let dir = in_dir.clone().unwrap_or_default();
-            this.with_shell(window, cx, move |shell, window, cx| {
-                shell.create(&dir, "Untitled", window, cx)
-            });
-        }));
+        let writing_tip = crate::keymap::with_hint("New writing", &crate::shell::NewWriting, cx);
+        let new_writing = tb_btn("new-writing", IconName::SquarePen, writing_tip)
+            .accent(true)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let dir = in_dir.clone().unwrap_or_default();
+                this.with_shell(window, cx, move |shell, window, cx| {
+                    shell.create(&dir, "Untitled", window, cx)
+                });
+            }))
+            .render(theme);
 
         div()
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(4.))
+            .gap(px(6.))
             .h(px(l.toolbar_height))
             .pl(px(l.toolbar_pad_left))
             .pr(px(l.toolbar_pad_right))
@@ -625,7 +620,6 @@ impl HomeScreen {
             .child(crumbs.flex_1())
             .children(export)
             .child(new_folder)
-            .child(div().w(px(6.)))
             .child(new_writing)
             .into_any_element()
     }
@@ -718,7 +712,8 @@ impl HomeScreen {
             )
             // The ⋯ button, on the tile the pointer is over.
             .when(lit, |d| {
-                let fill = c.fill;
+                let (fill, well_shade) = (c.fill, c.well_shade);
+                let lifted = Hsla::from(c.riser).blend(crate::ui::mix(c.foreground.into(), 4.));
                 d.child(
                     div()
                         .id(SharedString::from(format!("more-{index}")))
@@ -730,8 +725,12 @@ impl HomeScreen {
                         .items_center()
                         .justify_center()
                         .rounded(px(7.))
-                        .bg(c.page)
-                        .hover(move |s| s.bg(fill))
+                        .raised(theme)
+                        .hover(move |s| s.bg(lifted))
+                        .active(move |s| {
+                            s.bg(fill)
+                                .shadow(vec![crate::ui::shadow(0., 1., 2., 0., well_shade, true)])
+                        })
                         .child(icon(IconName::Ellipsis, 14., 2.).text_color(c.muted_foreground))
                         .on_mouse_down(
                             MouseButton::Left,
