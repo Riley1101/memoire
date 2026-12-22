@@ -13,7 +13,7 @@ use crate::icons::{IconName, icon};
 use crate::theme::{self, Theme};
 use crate::trash::plural;
 use crate::ui::field::TextField;
-use crate::ui::{ButtonKind, Chrome};
+use crate::ui::{ButtonKind, Chrome, tb_btn};
 
 /// A small heading inside the page.
 fn label(theme: &Theme, text: impl Into<SharedString>) -> gpui::Div {
@@ -33,25 +33,8 @@ impl CodexScreen {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let c = theme.colors();
         let l = theme.layout();
-        let foreground = c.foreground;
-        let fill = c.fill;
-
-        let back = div()
-            .id("codex-back")
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .h(px(28.))
-            .ml(px(-8.))
-            .px(px(8.))
-            .rounded_full()
-            .text_color(c.muted_foreground)
-            .cursor_pointer()
-            .hover(move |s| s.bg(fill).text_color(foreground))
-            .child(icon(IconName::ChevronLeft, 15., 1.7).text_color(c.muted_foreground))
-            .child("Overview")
+        let back = tb_btn("codex-back", IconName::ArrowLeft, "Back to Overview")
             .on_click(cx.listener(|screen, _, _, cx| screen.close_entry(cx)));
 
         let named = !sheet.name.read(cx).text().trim().is_empty();
@@ -71,16 +54,10 @@ impl CodexScreen {
             })
         });
         let more = self.opens(
-            div()
-                .id("entry-more")
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(px(28.))
-                .rounded_full()
-                .hover(move |s| s.bg(fill))
-                .child(icon(IconName::Ellipsis, 16., 1.7).text_color(c.muted_foreground)),
+            div().id("entry-more").child(
+                tb_btn("entry-more-button", IconName::Ellipsis, "More")
+                    .pressed(self.menu.is_some_and(|(m, _)| m == Menu::More)),
+            ),
             Menu::More,
             cx,
         );
@@ -91,7 +68,7 @@ impl CodexScreen {
             .items_center()
             .gap(px(6.))
             .h(px(l.toolbar_height))
-            .pl(px(l.toolbar_pad_left + 8.))
+            .pl(px(l.toolbar_pad_left))
             .pr(px(l.toolbar_pad_right))
             .child(back)
             .child(div().flex_1())
@@ -160,7 +137,7 @@ impl CodexScreen {
                         "cancel-delete",
                         None,
                         "Cancel",
-                        ButtonKind::Ghost,
+                        ButtonKind::Secondary,
                         true,
                         theme,
                     )
@@ -318,7 +295,7 @@ impl CodexScreen {
                                 "rename-only",
                                 None,
                                 "Rename the entry only",
-                                ButtonKind::Ghost,
+                                ButtonKind::Secondary,
                                 true,
                                 theme,
                             )
@@ -568,12 +545,10 @@ impl CodexScreen {
                             "draft-entry",
                             Some(IconName::Sparkles),
                             format!("Draft what's empty from {}", plural(mentions, "mention")),
-                            ButtonKind::Ghost,
+                            ButtonKind::Secondary,
                             true,
                             theme,
                         )
-                        .ml(px(-10.))
-                        .text_color(c.muted_foreground)
                         .on_click(cx.listener(|screen, _, _, cx| screen.draft_with_ai(cx))),
                     )
                     .into_any_element(),

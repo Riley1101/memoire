@@ -154,15 +154,66 @@ fn pressable(button: gpui::Stateful<Div>, on: bool, theme: &Theme) -> gpui::Stat
     button.raised(theme).hover(move |s| s.bg(lit)).active(sunk)
 }
 
+/// [`pressable`] for a bar floating over the page: flat at rest, so a row
+/// of them doesn't crowd it, raised under the pointer, sunk while pressed or
+/// when `on`.
+pub fn quiet(button: gpui::Stateful<Div>, on: bool, theme: &Theme) -> gpui::Stateful<Div> {
+    let c = theme.colors();
+    let (fill, well_shade, riser, lip) = (c.fill, c.well_shade, c.riser, c.well_lip);
+    if on {
+        return button.sunken(theme);
+    }
+    button
+        .hover(move |s| {
+            s.bg(riser).shadow(vec![
+                shadow(0., 1., 2., 0., mix(black(), 12.), false),
+                shadow(0., 1., 0., 0., lip, true),
+            ])
+        })
+        .active(move |s| {
+            s.bg(fill)
+                .shadow(vec![shadow(0., 1., 2., 0., well_shade, true)])
+        })
+}
+
+/// A rounded chip: a name, a status, a filter. Raised, and sunk when `on`.
+/// 24px tall; the caller adds its text and colours.
+pub fn chip(id: impl Into<ElementId>, on: bool, theme: &Theme) -> gpui::Stateful<Div> {
+    let b = div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .h(px(24.))
+        .px(px(10.))
+        .rounded_full()
+        .text_size(px(12.))
+        .cursor_pointer();
+    pressable(b, on, theme)
+}
+
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// `.tb-btn` holding a 16px icon at the toolbar's 1.7 stroke.
+/// What a toolbar button shows.
+enum Glyph {
+    Icon(IconName),
+    /// A few characters in the mono face: the find bar's "Aa", ".*".
+    Text(SharedString),
+}
+
+/// `.tb-btn` holding a 16px icon at the toolbar's 1.7 stroke. An element
+/// itself, or `.render(theme)` where a theme is already at hand.
+#[derive(gpui::IntoElement)]
 pub struct ToolbarButton {
     id: ElementId,
-    icon: IconName,
+    glyph: Glyph,
     tip: SharedString,
     pressed: bool,
     accent: bool,
+    small: bool,
+    quiet: bool,
+    enabled: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -173,15 +224,48 @@ pub fn tb_btn(
 ) -> ToolbarButton {
     ToolbarButton {
         id: id.into(),
-        icon,
+        glyph: Glyph::Icon(icon),
         tip: tip.into(),
         pressed: false,
         accent: false,
+        small: false,
+        quiet: false,
+        enabled: true,
         on_click: None,
     }
 }
 
+/// A [`tb_btn`] showing a few characters instead of an icon.
+pub fn tb_text(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    tip: impl Into<SharedString>,
+) -> ToolbarButton {
+    ToolbarButton {
+        glyph: Glyph::Text(text.into()),
+        ..tb_btn(id, IconName::X, tip)
+    }
+}
+
 impl ToolbarButton {
+    /// 24px square, 14px icon: for a bar of small controls, like find's.
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+
+    /// Flat until the pointer is on it: for a bar floating over the page.
+    pub fn quiet(mut self) -> Self {
+        self.quiet = true;
+        self
+    }
+
+    /// Dimmed, and deaf to the pointer, when there's nothing to do.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
     pub fn pressed(mut self, pressed: bool) -> Self {
         self.pressed = pressed;
         self
@@ -202,24 +286,61 @@ impl ToolbarButton {
         let c = theme.colors();
         let l = theme.layout();
         let tip = self.tip.clone();
-        let glyph = if self.accent { c.primary } else { c.foreground };
+        let color = if self.accent { c.primary } else { c.foreground };
         // As tall and as round as the search field, so the two line up.
+        let (size, radius, glyph) = if self.small {
+            (24., 6., 14.)
+        } else {
+            (l.field_height, l.radius_field, 16.)
+        };
+        let content = match self.glyph {
+            Glyph::Icon(name) => icon(name, glyph, if self.small { 1.6 } else { 1.7 })
+                .text_color(color)
+                .into_any_element(),
+            Glyph::Text(text) => div()
+                .font_family(theme::MONO)
+                .text_size(px(12.))
+                .text_color(color)
+                .child(text)
+                .into_any_element(),
+        };
         let button = div()
             .id(self.id)
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
-            .size(px(l.field_height))
-            .rounded(px(l.radius_field))
-            .cursor_pointer()
-            .child(icon(self.icon, 16., 1.7).text_color(glyph))
+            .size(px(size))
+            .rounded(px(radius))
+            .child(content)
             .tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone())).into());
-        let mut button = pressable(button, self.pressed, theme);
+        if !self.enabled {
+            let button = if self.pressed {
+                button.sunken(theme)
+            } else if self.quiet {
+                button
+            } else {
+                button.raised(theme)
+            };
+            return button.opacity(0.4).into_any_element();
+        }
+        let button = button.cursor_pointer();
+        let mut button = if self.quiet {
+            quiet(button, self.pressed, theme)
+        } else {
+            pressable(button, self.pressed, theme)
+        };
         if let Some(on_click) = self.on_click {
             button = button.on_click(on_click);
         }
         button.into_any_element()
+    }
+}
+
+impl gpui::RenderOnce for ToolbarButton {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = theme::theme(cx);
+        ToolbarButton::render(self, &theme)
     }
 }
 
@@ -269,7 +390,10 @@ pub fn inset_group(theme: &Theme, rows: impl IntoIterator<Item = AnyElement>) ->
         .flex_col()
         .bg(c.card)
         .rounded(px(theme.layout().radius_group))
-        .shadow(vec![shadow(0., 0., 0., 1., c.hair, false)])
+        // A border, not a ring shadow outside the box: a scrolling column
+        // the group touches would clip a ring at its edges.
+        .border_1()
+        .border_color(c.hair)
         .overflow_hidden();
     for (i, row) in rows.into_iter().enumerate() {
         if i > 0 {
@@ -406,7 +530,7 @@ pub enum ButtonKind {
     Primary,
     /// Raised off its panel: everything else.
     Secondary,
-    /// Text only until hovered.
+    /// Text only until hovered, when it rises like the others.
     Ghost,
     /// Filled red: a step that can't be taken back.
     Destructive,
@@ -473,13 +597,7 @@ pub fn button(
             .hover(move |s| s.bg(hover))
             .active(|s| s.shadow(vec![shadow(0., 1., 2., 0., mix(black(), 30.), true)])),
         None if kind == ButtonKind::Secondary => pressable(b, false, theme),
-        None => {
-            let (fill, well_shade) = (c.fill, c.well_shade);
-            b.hover(move |s| s.bg(fill)).active(move |s| {
-                s.bg(fill)
-                    .shadow(vec![shadow(0., 1., 2., 0., well_shade, true)])
-            })
-        }
+        None => quiet(b, false, theme),
     }
 }
 

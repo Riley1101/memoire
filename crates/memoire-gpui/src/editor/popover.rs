@@ -12,7 +12,7 @@ use gpui::{
 use super::{EditorView, Popover};
 use crate::icons::{IconName, icon};
 use crate::theme::{self, Theme};
-use crate::ui::{Chrome, Tooltip, mix, shadow};
+use crate::ui::{ButtonKind, Chrome, Tooltip, mix, shadow, tb_btn};
 
 /// `--radius-group`: the corners of a floating group.
 const GROUP_RADIUS: f32 = 12.;
@@ -171,24 +171,9 @@ impl EditorView {
         let c = theme.colors();
         let active = self.editor.active_marks();
         let button = |id: &'static str, glyph: IconName, tip: String, mark: MarkSet| {
-            let on = active.contains(mark);
-            let tip = SharedString::from(tip);
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(32.))
-                .rounded(px(theme.layout().radius_field))
-                .text_color(if on { c.foreground } else { c.muted_foreground })
-                .when(on, |b| b.bg(c.fill))
-                .hover(|b| b.bg(c.fill).text_color(c.foreground))
-                .child(icon(glyph, 16., 1.75).text_color(if on {
-                    c.foreground
-                } else {
-                    c.muted_foreground
-                }))
-                .tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone())).into())
+            tb_btn(id, glyph, tip)
+                .quiet()
+                .pressed(active.contains(mark))
                 .on_click(cx.listener(move |view, _, _, cx| view.toggle_mark(mark, cx)))
         };
         let shadows: Vec<BoxShadow> = vec![
@@ -221,22 +206,15 @@ impl EditorView {
                 MarkSet::ITALIC,
             ))
             .child(
-                div()
-                    .id("link")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(32.))
-                    .rounded(px(theme.layout().radius_field))
-                    .hover(|b| b.bg(c.fill))
-                    .child(icon(IconName::Link, 16., 1.75).text_color(c.muted_foreground))
-                    .tooltip(move |_, cx| {
-                        let tip = crate::keymap::with_hint("Link", &super::EditLink, cx);
-                        cx.new(|_| Tooltip(tip.into())).into()
-                    })
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.edit_link(false, window, cx);
-                    })),
+                tb_btn(
+                    "link",
+                    IconName::Link,
+                    crate::keymap::with_hint("Link", &super::EditLink, cx),
+                )
+                .quiet()
+                .on_click(cx.listener(|view, _, window, cx| {
+                    view.edit_link(false, window, cx);
+                })),
             )
             .into_any_element()
     }
@@ -272,17 +250,7 @@ impl EditorView {
             "Only web, mail and writing links open from here".into()
         };
         let square = |id: &'static str, glyph: IconName, tip: &'static str| {
-            div()
-                .id(id)
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(px(28.))
-                .rounded(px(6.))
-                .hover(|b| b.bg(c.fill))
-                .child(icon(glyph, 14., 2.).text_color(c.muted_foreground))
-                .tooltip(move |_, cx| cx.new(|_| Tooltip(tip.into())).into())
+            tb_btn(id, glyph, tip).small().quiet()
         };
         let href = link.href.clone();
         div()
@@ -296,8 +264,8 @@ impl EditorView {
             .rounded(px(GROUP_RADIUS))
             .glass(theme)
             .font_family(theme::system_ui())
-            .child(
-                div()
+            .child({
+                let open = div()
                     .id("open")
                     .flex()
                     .min_w_0()
@@ -307,30 +275,32 @@ impl EditorView {
                     .px(px(8.))
                     .rounded(px(6.))
                     .text_size(px(12.))
-                    .text_color(c.muted_foreground)
-                    .when(openable, |b| {
-                        b.hover(|b| b.bg(c.fill).text_color(c.foreground))
-                    })
-                    .child(
-                        icon(
-                            if doc {
-                                IconName::FileText
-                            } else if openable {
-                                IconName::ExternalLink
-                            } else {
-                                IconName::Link
-                            },
-                            14.,
-                            2.,
-                        )
-                        .text_color(c.muted_foreground),
+                    .text_color(c.muted_foreground);
+                if openable {
+                    crate::ui::quiet(open.cursor_pointer(), false, theme)
+                } else {
+                    open
+                }
+                .child(
+                    icon(
+                        if doc {
+                            IconName::FileText
+                        } else if openable {
+                            IconName::ExternalLink
+                        } else {
+                            IconName::Link
+                        },
+                        14.,
+                        2.,
                     )
-                    .child(div().min_w_0().truncate().child(label))
-                    .tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone())).into())
-                    .when(openable, |b| {
-                        b.on_click(cx.listener(move |view, _, _, cx| view.open_link(&href, cx)))
-                    }),
-            )
+                    .text_color(c.muted_foreground),
+                )
+                .child(div().min_w_0().truncate().child(label))
+                .tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone())).into())
+                .when(openable, |b| {
+                    b.on_click(cx.listener(move |view, _, _, cx| view.open_link(&href, cx)))
+                })
+            })
             .child(
                 square("edit", IconName::Pencil, "Edit link").on_click(cx.listener(
                     |view, _, window, cx| {
@@ -356,20 +326,7 @@ impl EditorView {
     ) -> AnyElement {
         let c = theme.colors();
         let button = |id: &'static str, glyph: IconName, label: &'static str| {
-            div()
-                .id(id)
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(6.))
-                .h(px(28.))
-                .px(px(8.))
-                .rounded(px(6.))
-                .text_size(px(12.))
-                .text_color(c.muted_foreground)
-                .hover(|b| b.bg(c.fill).text_color(c.foreground))
-                .child(icon(glyph, 14., 2.).text_color(c.muted_foreground))
-                .child(label)
+            crate::ui::button(id, Some(glyph), label, ButtonKind::Ghost, true, theme).px(px(8.))
         };
         div()
             .id("image-bar")
@@ -424,26 +381,11 @@ impl EditorView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let c = theme.colors();
         let current = self.figure_in(block).and_then(|image| image.width);
-        div()
-            .flex()
-            .items_center()
-            .gap(px(2.))
+        crate::ui::segmented(theme)
             .children(super::figure::SIZES.iter().map(|&(label, width)| {
-                let on = current == width;
-                div()
-                    .id(label)
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(px(28.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .text_size(px(12.))
-                    .when(on, |b| b.bg(c.fill).text_color(c.foreground))
-                    .when(!on, |b| b.text_color(c.muted_foreground))
-                    .hover(|b| b.bg(c.fill).text_color(c.foreground))
+                crate::ui::seg_button(label, current == width, theme)
+                    .px(px(10.))
                     .child(label)
                     .on_click(
                         cx.listener(move |view, _, _, cx| view.set_image_width(block, width, cx)),

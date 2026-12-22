@@ -355,9 +355,12 @@ impl ScenePanel {
             .map(|(i, (entity, n))| {
                 let path = entity.path.clone();
                 let about: SharedString = entity.summary.trim().to_string().into();
-                chip(SharedString::from(format!("named-{i}")))
-                    .bg(c.fill)
-                    .hover(|r| r.bg(c.selection).text_color(c.foreground))
+                crate::ui::chip(SharedString::from(format!("named-{i}")), false, theme)
+                    .flex_shrink(1.)
+                    .min_w_0()
+                    .max_w_full()
+                    .h(px(l.control_height - 4.))
+                    .px(px(l.control_pad_x))
                     .child(div().truncate().child(entity.name.clone()))
                     .child(div().text_color(c.placeholder).child(n.to_string()))
                     .when(!about.is_empty(), |chip| {
@@ -657,34 +660,23 @@ impl ScenePanel {
         let status = self.editor.read(cx).meta().get("status").to_string();
         let custom = (!status.is_empty() && !STATUS_PRESETS.contains(&status.as_str()))
             .then(|| status.clone());
+        // Sunk when it's the status, its colour's dot beside it; raised when not.
         let chip = |id: SharedString, text: String, on: bool| {
             let tone = scene::status_colour(&text, c);
             let toned = tone.a >= 1.;
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .h(px(24.))
+            crate::ui::chip(id, on, theme)
                 .px(px(9.))
-                .rounded_full()
-                .text_size(px(12.))
-                .border_1()
                 .map(|chip| {
                     if on {
-                        chip.bg(if toned {
-                            tone.opacity(0.15)
-                        } else {
-                            c.fill.into()
-                        })
-                        .border_color(gpui::transparent_black())
-                        .text_color(if toned { tone } else { c.foreground.into() })
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(div().flex_none().size(px(6.)).rounded_full().bg(tone))
+                        chip.text_color(c.foreground)
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(div().flex_none().size(px(6.)).rounded_full().bg(if toned {
+                                tone
+                            } else {
+                                c.muted_foreground.into()
+                            }))
                     } else {
-                        chip.border_color(c.hair)
-                            .text_color(c.muted_foreground)
-                            .hover(|r| r.bg(c.fill).text_color(c.foreground))
+                        chip.text_color(c.muted_foreground)
                     }
                 })
                 .child(text)
@@ -785,18 +777,13 @@ impl ScenePanel {
                 .children(links.iter().enumerate().map(|(i, link)| {
                     let name = link.name.clone();
                     let folder = (!link.folder.is_empty()).then(|| format!("{} / ", link.folder));
-                    div()
-                        .id(("backlink", i))
-                        .flex()
-                        .items_center()
+                    crate::ui::chip(("backlink", i), false, theme)
+                        .flex_shrink(1.)
+                        .min_w_0()
                         .max_w_full()
                         .h(px(l.control_height - 4.))
                         .px(px(l.control_pad_x))
-                        .rounded_full()
-                        .bg(c.fill)
-                        .text_size(px(12.))
                         .text_color(c.muted_foreground)
-                        .hover(|r| r.bg(c.selection).text_color(c.foreground))
                         .child(
                             div()
                                 .truncate()

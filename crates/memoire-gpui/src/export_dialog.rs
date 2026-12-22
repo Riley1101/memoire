@@ -790,12 +790,13 @@ impl ExportDialog {
             .flex()
             .items_center()
             .gap(px(4.))
-            .h(px(26.))
+            .h(px(theme.layout().field_height))
             .max_w(px(260.))
-            .pl(px(8.))
-            .pr(px(6.))
-            .rounded(px(6.))
-            .bg(c.fill)
+            .pl(px(10.))
+            .pr(px(8.))
+            .rounded(px(theme.layout().radius_field))
+            // The search field's well, as Import's destination is.
+            .sunken(theme)
             .cursor_pointer()
             .text_size(px(13.))
             .child(div().min_w_0().truncate().child(label))
@@ -1215,7 +1216,8 @@ impl ExportDialog {
             .p(px(12.))
             .rounded(px(theme.layout().radius_group))
             .bg(c.card)
-            .shadow(vec![shadow(0., 0., 0., 1., c.hair, false)])
+            .border_1()
+            .border_color(c.hair)
             .child(tabs)
             .child(body)
             .into_any_element()
@@ -1238,20 +1240,12 @@ impl ExportDialog {
             for (key, label, count) in statuses {
                 let on = self.exclude_statuses.contains(&key);
                 chips = chips.child(
-                    div()
-                        .id(SharedString::from(format!("status-{key}")))
-                        .flex()
-                        .gap(px(4.))
-                        .h(px(24.))
-                        .items_center()
-                        .px(px(10.))
-                        .rounded_full()
-                        .cursor_pointer()
-                        .text_size(px(12.))
+                    crate::ui::chip(SharedString::from(format!("status-{key}")), on, theme)
                         .when(on, |chip| {
-                            chip.bg(c.primary).text_color(c.primary_foreground)
+                            chip.font_weight(FontWeight::MEDIUM)
+                                .child(div().flex_none().size(px(6.)).rounded_full().bg(c.primary))
                         })
-                        .when(!on, |chip| chip.bg(c.fill))
+                        .when(!on, |chip| chip.text_color(c.muted_foreground))
                         .child(label)
                         .child(div().opacity(0.6).child(count.to_string()))
                         .on_click(cx.listener(move |d, _, _, cx| {
@@ -1530,7 +1524,7 @@ impl Render for ExportDialog {
                             "show",
                             None,
                             "Show in folder",
-                            ButtonKind::Ghost,
+                            ButtonKind::Secondary,
                             true,
                             &theme,
                         )
@@ -1563,8 +1557,15 @@ impl Render for ExportDialog {
                     .gap(px(8.))
                     .child(div().flex_1().min_w_0().children(message))
                     .child(
-                        button("cancel", None, "Cancel", ButtonKind::Ghost, !busy, &theme)
-                            .on_click(cx.listener(|d, _, _, cx| d.close(cx))),
+                        button(
+                            "cancel",
+                            None,
+                            "Cancel",
+                            ButtonKind::Secondary,
+                            !busy,
+                            &theme,
+                        )
+                        .on_click(cx.listener(|d, _, _, cx| d.close(cx))),
                     )
                     .child(
                         button(

@@ -508,8 +508,15 @@ impl Render for ImportDialog {
                         .justify_end()
                         .gap(px(8.))
                         .child(
-                            button("cancel", None, "Cancel", ButtonKind::Ghost, !busy, &theme)
-                                .on_click(cx.listener(|d, _, _, cx| d.close(cx))),
+                            button(
+                                "cancel",
+                                None,
+                                "Cancel",
+                                ButtonKind::Secondary,
+                                !busy,
+                                &theme,
+                            )
+                            .on_click(cx.listener(|d, _, _, cx| d.close(cx))),
                         )
                         .child(
                             button(

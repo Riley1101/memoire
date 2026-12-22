@@ -489,56 +489,54 @@ impl Render for WritingScreen {
                     .rounded_full()
                     .meta(&theme)
                     .child(
-                        div()
-                            .id("word-count")
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .h(px(32.))
-                            .px(px(12.))
-                            .rounded_full()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c.fill).text_color(c.foreground))
-                            .when(self.stats.is_some(), |b| {
-                                b.bg(c.fill).text_color(c.foreground)
-                            })
-                            .children(
-                                goal.as_ref().map(|(_, value, goal)| {
-                                    crate::stats::ring(*value, *goal, &theme)
-                                }),
+                        crate::ui::quiet(
+                            div()
+                                .id("word-count")
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .h(px(32.))
+                                .px(px(12.))
+                                .rounded_full()
+                                .cursor_pointer(),
+                            self.stats.is_some(),
+                            &theme,
+                        )
+                        .when(self.stats.is_some(), |b| b.text_color(c.foreground))
+                        .children(
+                            goal.as_ref()
+                                .map(|(_, value, goal)| crate::stats::ring(*value, *goal, &theme)),
+                        )
+                        .child(if selected > 0 {
+                            format!(
+                                "{} of {} words",
+                                crate::stats::grouped(selected),
+                                crate::stats::grouped(words)
                             )
-                            .child(if selected > 0 {
-                                format!(
-                                    "{} of {} words",
-                                    crate::stats::grouped(selected),
-                                    crate::stats::grouped(words)
-                                )
-                            } else {
-                                format!(
-                                    "{} {}",
-                                    crate::stats::grouped(words),
-                                    if words == 1 { "word" } else { "words" }
-                                )
-                            })
-                            .when_some(goal, |b, (label, value, goal)| {
-                                let tip = format!(
-                                    "{label}: {} of {} words",
-                                    crate::stats::grouped(value),
-                                    crate::stats::grouped(goal)
-                                );
-                                b.tooltip(move |_, cx| {
-                                    cx.new(|_| Tooltip(tip.clone().into())).into()
-                                })
-                            })
-                            .on_mouse_down(
-                                gpui::MouseButton::Left,
-                                cx.listener(|screen, event: &gpui::MouseDownEvent, window, cx| {
-                                    if screen.stats_closed_at.take() == Some(event.position) {
-                                        return;
-                                    }
-                                    screen.toggle_stats(window, cx)
-                                }),
-                            ),
+                        } else {
+                            format!(
+                                "{} {}",
+                                crate::stats::grouped(words),
+                                if words == 1 { "word" } else { "words" }
+                            )
+                        })
+                        .when_some(goal, |b, (label, value, goal)| {
+                            let tip = format!(
+                                "{label}: {} of {} words",
+                                crate::stats::grouped(value),
+                                crate::stats::grouped(goal)
+                            );
+                            b.tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone().into())).into())
+                        })
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|screen, event: &gpui::MouseDownEvent, window, cx| {
+                                if screen.stats_closed_at.take() == Some(event.position) {
+                                    return;
+                                }
+                                screen.toggle_stats(window, cx)
+                            }),
+                        ),
                     )
                     .child(
                         div()
@@ -551,9 +549,9 @@ impl Render for WritingScreen {
                             .h(px(32.))
                             .px(px(12.))
                             .rounded_full()
-                            .bg(gpui::Hsla::from(c.foreground).opacity(0.06))
+                            .cursor_pointer()
                             .text_color(c.foreground)
-                            .hover(|s| s.bg(c.fill))
+                            .raised(&theme)
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(Box::new(crate::shell::OpenPalette), cx)
                             })

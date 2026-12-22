@@ -760,7 +760,7 @@ impl SettingsScreen {
                                     "gh-copy",
                                     Some(IconName::Copy),
                                     "Copy",
-                                    ButtonKind::Ghost,
+                                    ButtonKind::Secondary,
                                     true,
                                     theme,
                                 )
@@ -778,11 +778,20 @@ impl SettingsScreen {
                             .items_center()
                             .child(div().flex_1().meta(theme).child("Waiting for approval…"))
                             .child(
-                                button("gh-cancel", None, "Cancel", ButtonKind::Ghost, true, theme)
-                                    .on_click(cx.listener(|screen, _, _, cx| {
+                                button(
+                                    "gh-cancel",
+                                    None,
+                                    "Cancel",
+                                    ButtonKind::Secondary,
+                                    true,
+                                    theme,
+                                )
+                                .on_click(cx.listener(
+                                    |screen, _, _, cx| {
                                         screen
                                             .with_sync(cx, |sync, cx| sync.github_cancel_login(cx))
-                                    })),
+                                    },
+                                )),
                             ),
                     )
                     .into_any_element(),
@@ -958,48 +967,51 @@ impl SettingsScreen {
             .map(|f| (f.path.clone(), f.status.replace('_', " ")))
             .collect();
 
-        let mut rows: Vec<AnyElement> = if checking {
-            vec![waiting_row(theme, "Checking session…")]
-        } else if let Some(account) = &account {
-            vec![
-                inset_row(theme)
-                    .child(avatar(&account.name, theme))
-                    .child(account_lines(
-                        account.name.clone(),
-                        account.email.clone(),
-                        theme,
-                    ))
-                    .child(
-                        button(
-                            "db-logout",
-                            None,
-                            "Sign out",
-                            ButtonKind::Secondary,
-                            true,
+        let mut rows: Vec<AnyElement> =
+            if checking {
+                vec![waiting_row(theme, "Checking session…")]
+            } else if let Some(account) = &account {
+                vec![
+                    inset_row(theme)
+                        .child(avatar(&account.name, theme))
+                        .child(account_lines(
+                            account.name.clone(),
+                            account.email.clone(),
                             theme,
+                        ))
+                        .child(
+                            button(
+                                "db-logout",
+                                None,
+                                "Sign out",
+                                ButtonKind::Secondary,
+                                true,
+                                theme,
+                            )
+                            .on_click(cx.listener(
+                                |screen, _, _, cx| {
+                                    screen.with_sync(cx, |sync, cx| sync.dropbox_logout(cx))
+                                },
+                            )),
                         )
-                        .on_click(cx.listener(|screen, _, _, cx| {
-                            screen.with_sync(cx, |sync, cx| sync.dropbox_logout(cx))
-                        })),
-                    )
-                    .into_any_element(),
-                inset_row(theme)
-                    .child(row_label(
-                        theme,
-                        "Auto-push on exit",
-                        Some("Push what's changed when you close Memoire."),
-                    ))
-                    .child(switch("db-auto", auto_push, theme).on_click(cx.listener(
-                        move |screen, _, _, cx| {
-                            screen.with_sync(cx, |sync, cx| {
-                                sync.set_dropbox_auto_push(!auto_push, cx)
-                            })
-                        },
-                    )))
-                    .into_any_element(),
-            ]
-        } else if connecting {
-            vec![
+                        .into_any_element(),
+                    inset_row(theme)
+                        .child(row_label(
+                            theme,
+                            "Auto-push on exit",
+                            Some("Push what's changed when you close Memoire."),
+                        ))
+                        .child(switch("db-auto", auto_push, theme).on_click(cx.listener(
+                            move |screen, _, _, cx| {
+                                screen.with_sync(cx, |sync, cx| {
+                                    sync.set_dropbox_auto_push(!auto_push, cx)
+                                })
+                            },
+                        )))
+                        .into_any_element(),
+                ]
+            } else if connecting {
+                vec![
                 inset_row(theme)
                     .child(
                         div()
@@ -1011,33 +1023,35 @@ impl SettingsScreen {
                             .child(div().mt(px(2.)).meta(theme).child("Waiting for approval…")),
                     )
                     .child(
-                        button("db-cancel", None, "Cancel", ButtonKind::Ghost, true, theme)
+                        button("db-cancel", None, "Cancel", ButtonKind::Secondary, true, theme)
                             .on_click(cx.listener(|screen, _, _, cx| {
                                 screen.with_sync(cx, |sync, cx| sync.dropbox_cancel_login(cx))
                             })),
                     )
                     .into_any_element(),
             ]
-        } else {
-            vec![
-                inset_row(theme)
-                    .child(row_label(theme, "Not signed in", None))
-                    .child(
-                        button(
-                            "db-login",
-                            Some(IconName::Box),
-                            "Sign in",
-                            ButtonKind::Primary,
-                            true,
-                            theme,
+            } else {
+                vec![
+                    inset_row(theme)
+                        .child(row_label(theme, "Not signed in", None))
+                        .child(
+                            button(
+                                "db-login",
+                                Some(IconName::Box),
+                                "Sign in",
+                                ButtonKind::Primary,
+                                true,
+                                theme,
+                            )
+                            .on_click(cx.listener(
+                                |screen, _, _, cx| {
+                                    screen.with_sync(cx, |sync, cx| sync.dropbox_login(cx))
+                                },
+                            )),
                         )
-                        .on_click(cx.listener(|screen, _, _, cx| {
-                            screen.with_sync(cx, |sync, cx| sync.dropbox_login(cx))
-                        })),
-                    )
-                    .into_any_element(),
-            ]
-        };
+                        .into_any_element(),
+                ]
+            };
         let session_error = sync.read(cx).dropbox.session_error.clone();
         rows.insert(0, head);
         let mut out: Vec<AnyElement> = notice(session_error, theme).into_iter().collect();
@@ -1164,11 +1178,18 @@ impl SettingsScreen {
             .items_end()
             .child(group_head(theme, "Changes").flex_1())
             .child(
-                button("refresh", None, "Refresh", ButtonKind::Ghost, true, theme)
-                    .mb(px(4.))
-                    .on_click(cx.listener(move |screen, _, _, cx| {
-                        screen.with_sync(cx, |sync, cx| refresh(sync, cx))
-                    })),
+                button(
+                    "refresh",
+                    None,
+                    "Refresh",
+                    ButtonKind::Secondary,
+                    true,
+                    theme,
+                )
+                .mb(px(4.))
+                .on_click(cx.listener(move |screen, _, _, cx| {
+                    screen.with_sync(cx, |sync, cx| refresh(sync, cx))
+                })),
             )
             .into_any_element()
     }

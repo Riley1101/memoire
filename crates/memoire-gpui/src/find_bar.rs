@@ -3,16 +3,16 @@
 //! matches, their highlights and the replacing are the editor's.
 
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement, ParentElement,
-    Render, SharedString, Styled, Subscription, Window, actions, div, prelude::*, px,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement, Render,
+    SharedString, Styled, Subscription, Window, actions, div, prelude::*, px,
 };
 use memoire_core::search::{SearchOptions, build_regex};
 
 use crate::editor::{self, EditorView};
-use crate::icons::{IconName, icon};
+use crate::icons::IconName;
 use crate::theme::{self, Theme};
 use crate::ui::field::{FieldEvent, TextField};
-use crate::ui::{Chrome, Tooltip};
+use crate::ui::{ButtonKind, Chrome, Tooltip, tb_btn, tb_text};
 
 actions!(
     find,
@@ -221,40 +221,6 @@ fn field_box(theme: &Theme, field: &Entity<TextField>, error: bool) -> gpui::Div
         .child(div().flex_1().min_w_0().child(field.clone()))
 }
 
-/// A small square button: an option that stays pressed, or an arrow.
-fn square(
-    theme: &Theme,
-    id: &'static str,
-    tip: String,
-    pressed: bool,
-    enabled: bool,
-    content: impl IntoElement,
-) -> gpui::Stateful<gpui::Div> {
-    let c = theme.colors();
-    let tip = SharedString::from(tip);
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(24.))
-        .rounded(px(6.))
-        .text_size(px(12.))
-        .font_family(theme::MONO)
-        .text_color(if pressed {
-            c.foreground
-        } else {
-            c.muted_foreground
-        })
-        .when(pressed, |b| b.bg(c.selection))
-        .when(enabled, |b| {
-            b.hover(|b| b.bg(c.fill).text_color(c.foreground))
-        })
-        .when(!enabled, |b| b.opacity(0.4))
-        .child(content)
-        .tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone())).into())
-}
-
 /// A labelled push button, for Replace and All.
 fn push(
     theme: &Theme,
@@ -263,21 +229,9 @@ fn push(
     tip: String,
     enabled: bool,
 ) -> gpui::Stateful<gpui::Div> {
-    let c = theme.colors();
     let tip = SharedString::from(tip);
-    div()
-        .id(id)
-        .flex()
-        .items_center()
+    crate::ui::button(id, None, label, ButtonKind::Secondary, enabled, theme)
         .h(px(26.))
-        .px(px(10.))
-        .rounded(px(6.))
-        .bg(c.fill)
-        .text_size(px(12.))
-        .text_color(c.foreground)
-        .when(enabled, |b| b.hover(|b| b.opacity(0.85)))
-        .when(!enabled, |b| b.opacity(0.4))
-        .child(label)
         .tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone())).into())
 }
 
@@ -292,8 +246,6 @@ impl Render for FindBar {
             .find_count()
             .map_or(0, |count| count.total);
         let has_matches = total > 0 && self.error.is_none();
-        let muted: Hsla = c.muted_foreground.into();
-        let arrow = |name| icon(name, 14., 1.5).text_color(muted);
         let alt = if cfg!(target_os = "macos") {
             "⌥"
         } else {
@@ -305,22 +257,21 @@ impl Render for FindBar {
             .items_center()
             .gap(px(2.))
             .child(
-                square(
-                    &theme,
+                tb_btn(
                     "find-expand",
                     if self.show_replace {
-                        "Hide replace".into()
-                    } else {
-                        "Replace".into()
-                    },
-                    false,
-                    true,
-                    arrow(if self.show_replace {
                         IconName::ChevronDown
                     } else {
                         IconName::ChevronRight
-                    }),
+                    },
+                    if self.show_replace {
+                        "Hide replace"
+                    } else {
+                        "Replace"
+                    },
                 )
+                .small()
+                .quiet()
                 .on_click(cx.listener(|bar, _, window, cx| {
                     bar.show_replace = !bar.show_replace;
                     let field = if bar.show_replace {
@@ -347,71 +298,51 @@ impl Render for FindBar {
             )
             .child(div().w(px(4.)))
             .child(
-                square(
-                    &theme,
-                    "find-case",
-                    format!("Match case ({alt}C)"),
-                    self.options.case_sensitive,
-                    true,
-                    "Aa",
-                )
-                .on_click(cx.listener(|bar, _, _, cx| bar.toggle(|o| &mut o.case_sensitive, cx))),
+                tb_text("find-case", "Aa", format!("Match case ({alt}C)"))
+                    .small()
+                    .pressed(self.options.case_sensitive)
+                    .on_click(
+                        cx.listener(|bar, _, _, cx| bar.toggle(|o| &mut o.case_sensitive, cx)),
+                    ),
             )
             .child(
-                square(
-                    &theme,
-                    "find-word",
-                    format!("Whole word ({alt}W)"),
-                    self.options.whole_word,
-                    true,
-                    "ab",
-                )
-                .on_click(cx.listener(|bar, _, _, cx| bar.toggle(|o| &mut o.whole_word, cx))),
+                tb_text("find-word", "ab", format!("Whole word ({alt}W)"))
+                    .small()
+                    .pressed(self.options.whole_word)
+                    .on_click(cx.listener(|bar, _, _, cx| bar.toggle(|o| &mut o.whole_word, cx))),
             )
             .child(
-                square(
-                    &theme,
-                    "find-regex",
-                    format!("Regular expression ({alt}R)"),
-                    self.options.regex,
-                    true,
-                    ".*",
-                )
-                .on_click(cx.listener(|bar, _, _, cx| bar.toggle(|o| &mut o.regex, cx))),
+                tb_text("find-regex", ".*", format!("Regular expression ({alt}R)"))
+                    .small()
+                    .pressed(self.options.regex)
+                    .on_click(cx.listener(|bar, _, _, cx| bar.toggle(|o| &mut o.regex, cx))),
             )
             .child(div().w(px(4.)))
             .child(
-                square(
-                    &theme,
+                tb_btn(
                     "find-previous",
+                    IconName::ArrowUp,
                     crate::keymap::with_hint("Previous", &FindPrevious, cx),
-                    false,
-                    has_matches,
-                    arrow(IconName::ArrowUp),
                 )
+                .small()
+                .enabled(has_matches)
                 .on_click(cx.listener(|bar, _, _, cx| bar.step(false, cx))),
             )
             .child(
-                square(
-                    &theme,
+                tb_btn(
                     "find-next",
+                    IconName::ArrowDown,
                     crate::keymap::with_hint("Next", &FindNext, cx),
-                    false,
-                    has_matches,
-                    arrow(IconName::ArrowDown),
                 )
+                .small()
+                .enabled(has_matches)
                 .on_click(cx.listener(|bar, _, _, cx| bar.step(true, cx))),
             )
             .child(
-                square(
-                    &theme,
-                    "find-close",
-                    "Close (Esc)".into(),
-                    false,
-                    true,
-                    arrow(IconName::X),
-                )
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(FindBarEvent::Close))),
+                tb_btn("find-close", IconName::X, "Close (Esc)")
+                    .small()
+                    .quiet()
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(FindBarEvent::Close))),
             );
 
         let replace_row = self.show_replace.then(|| {

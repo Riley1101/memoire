@@ -21,13 +21,10 @@ impl CodexScreen {
     pub(super) fn page_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let l = theme.layout();
         let new = self.opens(
-            crate::ui::button(
-                "codex-new-entry",
-                Some(IconName::Plus),
-                "New entry",
-                ButtonKind::Ghost,
-                true,
-                theme,
+            div().id("codex-new-entry").child(
+                crate::ui::tb_btn("codex-new-entry-button", IconName::SquarePen, "New entry")
+                    .accent(true)
+                    .pressed(self.menu.is_some_and(|(m, _)| m == Menu::New)),
             ),
             Menu::New,
             cx,
@@ -180,11 +177,18 @@ impl CodexScreen {
                         .on_click(cx.listener(move |screen, _, _, cx| screen.ignore(&skip, cx))),
                     )
                     .child(
-                        crate::ui::button("look-add", None, "Add", ButtonKind::Ghost, true, theme)
-                            .text_color(c.primary)
-                            .on_click(cx.listener(move |screen, _, window, cx| {
-                                screen.add_name(&add, kind, window, cx)
-                            })),
+                        crate::ui::button(
+                            "look-add",
+                            None,
+                            "Add",
+                            ButtonKind::Secondary,
+                            true,
+                            theme,
+                        )
+                        .text_color(c.primary)
+                        .on_click(cx.listener(
+                            move |screen, _, window, cx| screen.add_name(&add, kind, window, cx),
+                        )),
                     )
                     .into_any_element(),
             );

@@ -732,26 +732,19 @@ impl HomeScreen {
             )
             // The ⋯ button, on the tile the pointer is over.
             .when(lit, |d| {
-                let (fill, well_shade) = (c.fill, c.well_shade);
-                let lifted = Hsla::from(c.riser).blend(crate::ui::mix(c.foreground.into(), 4.));
                 d.child(
                     div()
-                        .id(SharedString::from(format!("more-{index}")))
                         .absolute()
                         .top(px(8.))
                         .right(px(8.))
-                        .size(px(24.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(7.))
-                        .raised(theme)
-                        .hover(move |s| s.bg(lifted))
-                        .active(move |s| {
-                            s.bg(fill)
-                                .shadow(vec![crate::ui::shadow(0., 1., 2., 0., well_shade, true)])
-                        })
-                        .child(icon(IconName::Ellipsis, 14., 2.).text_color(c.muted_foreground))
+                        .child(
+                            crate::ui::tb_btn(
+                                SharedString::from(format!("more-{index}")),
+                                IconName::Ellipsis,
+                                "More",
+                            )
+                            .small(),
+                        )
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, event: &MouseDownEvent, _, cx| {
