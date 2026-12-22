@@ -21,7 +21,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// A version is stored in full at least this often along any branch.
@@ -350,13 +350,7 @@ impl History {
 /// Writes via a temp file + rename, so a crash mid-write can't leave a
 /// truncated file behind.
 fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    {
-        let mut writer = io::BufWriter::new(fs::File::create(&tmp)?);
-        serde_json::to_writer(&mut writer, value).map_err(io::Error::other)?;
-        writer.flush()?;
-    }
-    fs::rename(&tmp, path)
+    crate::fs::write_atomic(path, serde_json::to_vec(value).map_err(io::Error::other)?)
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> io::Result<T> {

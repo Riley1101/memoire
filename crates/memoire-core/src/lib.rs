@@ -75,26 +75,32 @@ pub struct Startup {
     manifest: PathBuf,
 }
 
-/// Loads the config, version history and note database. Returns a message fit
-/// to show the user rather than panicking: a corrupt config or database used
-/// to kill the process with no window and no explanation.
-pub async fn load_startup() -> Result<Startup, String> {
+/// Reads `~/.memorie/config.yaml`, writing the default one first if there
+/// isn't one yet (a first launch), and makes the library and history folders
+/// it names. The error is a message fit to show the user.
+pub fn load_config() -> Result<AppConfig, String> {
     let app_dir = utils::get_app_dir()
         .map_err(|e| format!("Could not find your application data folder: {e}"))?;
     let config_path = app_dir.join("config.yaml");
-
     let config_path_str = config_path.to_str().ok_or_else(|| {
         format!(
             "The config path {} is not valid UTF-8.",
             config_path.display()
         )
     })?;
-
     AppConfig::init_default_config(config_path_str)
         .map_err(|e| format!("Could not create {}: {e}", config_path.display()))?;
+    AppConfig::load(config_path_str)
+        .map_err(|e| format!("Could not read {}: {e}", config_path.display()))
+}
 
-    let config = AppConfig::load(config_path_str)
-        .map_err(|e| format!("Could not read {}: {e}", config_path.display()))?;
+/// Loads the config, version history and note database. Returns a message fit
+/// to show the user rather than panicking: a corrupt config or database used
+/// to kill the process with no window and no explanation.
+pub async fn load_startup() -> Result<Startup, String> {
+    let config = load_config()?;
+    let app_dir = utils::get_app_dir()
+        .map_err(|e| format!("Could not find your application data folder: {e}"))?;
 
     let memory = Memory::new()
         .await

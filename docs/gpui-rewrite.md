@@ -42,7 +42,7 @@ Run: `cargo run -p memoire-gpui -- path/to/writing.md` (the binary is `memoire`)
 | 5 | **Overlays**: ⌘K, project search, shortcuts, import and export dialogs, toasts, the closing screen | |
 | 6 | **Other screens**: settings, binders, codex | |
 | 7 | **AI**: assistant, chat, Revise, grammar, all on OpenRouter | |
-| 8 | **Cutover**: packaging, updater, macOS frame and menus, Windows settings import (WebView2), then the last Tauri update ships this app and Tauri and Svelte go | packaging and updater done (below); the rest to come |
+| 8 | **Cutover**: packaging, updater, macOS frame and menus, Windows settings import (WebView2), then the last Tauri update ships this app and Tauri and Svelte go | packaging, updater, menus and the Windows settings import done; the macOS frame to come |
 
 Each screen is ported against screenshots of the Tauri app side by side, in
 every flavour, light and dark. A screen is done when the two can't be told
@@ -231,7 +231,21 @@ last writing, export settings. `store.rs` keeps the same keys with the same
 JSON values in `~/.memorie/ui-state.json`, so each ported screen reads what its
 Svelte counterpart read. It imports WebKit's database whenever that is newer,
 so while both apps are in use whichever ran last wins. Linux (WebKitGTK) and
-macOS paths are covered; Windows (WebView2 keeps LevelDB) is a cutover task.
+macOS read WebKit's SQLite file; Windows reads WebView2's LevelDB folder
+(`%LOCALAPPDATA%\com.memoire.app\EBWebView\Default\Local Storage\leveldb`)
+with `rusty-leveldb`, from a copy, as the Tauri app may hold its lock. The
+reader is tested against a database written the way Chromium writes one; not
+yet against a real WebView2 profile.
+
+**First launch, saving, the log and the menu bar.** With no
+`~/.memorie/config.yaml` the app writes the default one, as the Tauri app
+did, so a first install has a library to write in. Writings, the config, the
+settings and the version history are saved through `fs::write_atomic`: a
+hidden file beside the real one, flushed, then renamed over it. Started from
+anywhere but a terminal, what the app reports goes to
+`~/.memorie/logs/memoire.log` (Settings › Storage shows it), panics with
+their backtrace. macOS gets a menu bar (Memoire, File, Edit, View, Help) and
+⌘Q, which saves first as closing the window does; Ctrl+Q quits elsewhere.
 
 **Fonts.** GPUI ignores a variable font's weight axis, so weights are static
 instances (`fonttools varLib.instancer`) with their name tables set to the

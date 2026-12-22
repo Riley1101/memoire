@@ -16,7 +16,7 @@ use notify_debouncer_mini::{new_debouncer, DebounceEventResult, Debouncer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -86,13 +86,7 @@ impl Manifest {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let tmp = path.with_extension("tmp");
-        {
-            let mut writer = io::BufWriter::new(std::fs::File::create(&tmp)?);
-            serde_json::to_writer(&mut writer, self).map_err(io::Error::other)?;
-            writer.flush()?;
-        }
-        std::fs::rename(&tmp, path)
+        crate::fs::write_atomic(path, serde_json::to_vec(self).map_err(io::Error::other)?)
     }
 }
 

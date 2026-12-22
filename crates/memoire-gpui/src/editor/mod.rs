@@ -2000,7 +2000,7 @@ impl EditorView {
         let text = format!("{}{body}", self.front.to_text());
         // `save_writing`: the file, then a version of it, as the Tauri app
         // saves. Its reads prefer the version history over the file.
-        match std::fs::write(path, &text) {
+        match memoire_core::fs::write_atomic(path, &text) {
             Ok(()) => {
                 self.saved_revision = self.editor.revision();
                 self.save_error = None;

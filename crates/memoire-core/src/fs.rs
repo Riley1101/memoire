@@ -207,6 +207,36 @@ pub fn discover_files(directory: &Path) -> Result<Vec<File>, FileError> {
     Ok(files)
 }
 
+/// Writes `contents` to `path` so a crash or power cut leaves either the old
+/// file or the new one, never half of either: into a hidden file beside it
+/// (hidden, so watchers and the library pass over it), flushed to disk, then
+/// renamed over it.
+pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+    use std::io::Write;
+    // Through a symlink to the file it names, or the rename would put a
+    // plain file where the link was.
+    let resolved = fs::canonicalize(path).ok();
+    let path = resolved.as_deref().unwrap_or(path);
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
+    let name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("no file name to write to"))?;
+    let mut tmp_name = std::ffi::OsString::from(".");
+    tmp_name.push(name);
+    tmp_name.push(format!(".{}.tmp", std::process::id()));
+    let tmp = dir.map_or_else(|| PathBuf::from(&tmp_name), |d| d.join(&tmp_name));
+    let written = (|| {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(contents.as_ref())?;
+        file.sync_all()?;
+        fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
 /// `relative_dir` is the full chain of directory names (binder, then any nested
 /// chapter/scene folders) the file lives in, e.g. `["Novel", "Chapter 1"]`.
 pub fn create_file(
@@ -341,7 +371,7 @@ pub fn delete_folder(directory: &Path, relative_path: &str) -> Result<(), FileEr
 }
 
 pub fn update_file(file: &File, content: &str) -> Result<File, FileError> {
-    fs::write(&file.path, content)?;
+    write_atomic(&file.path, content)?;
     Ok(file.clone())
 }
 
@@ -723,5 +753,35 @@ mod fs_tests {
         assert_eq!(recent_files[0].name, "c.md");
         assert_eq!(recent_files[1].name, "b.md");
         assert_eq!(recent_files[2].name, "a.md");
+    }
+
+    #[test]
+    fn write_atomic_replaces_the_file_and_leaves_nothing_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.md");
+        write_atomic(&path, "first").unwrap();
+        write_atomic(&path, "second").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "second");
+        let names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["a.md"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_writes_through_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("real.md");
+        let link = dir.path().join("link.md");
+        fs::write(&target, "old").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        write_atomic(&link, "new").unwrap();
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
     }
 }

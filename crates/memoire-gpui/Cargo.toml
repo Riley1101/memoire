@@ -31,7 +31,17 @@ image = { version = "0.25", default-features = false }
 cargo-packager-updater = "0.2.3"
 interprocess = { version = "2.4.11", default-features = false }
 
+# The log: pointing the error stream at its file.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Foundation"] }
+# The Tauri app's settings on Windows: WebView2 keeps localStorage in LevelDB.
+rusty-leveldb = "4.0.2"
+
 [dev-dependencies]
+rusty-leveldb = "4.0.2"
 gpui = { version = "0.3", features = ["test-support"] }
 tempfile = "3"
 

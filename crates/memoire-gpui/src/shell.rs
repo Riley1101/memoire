@@ -893,7 +893,7 @@ impl Shell {
         }
         front.meta.set(key, value);
         let text = format!("{}{body}", front.to_text());
-        std::fs::write(&path, &text)?;
+        memoire_core::fs::write_atomic(&path, &text)?;
         cx.update_global::<Versions, _>(|versions, _| versions.record(name, &text));
         Ok(true)
     }
@@ -1766,7 +1766,7 @@ fn relink_images(root: &Path, from: &str, to: &str, folder: bool, cx: &mut App) 
         let Some(fresh) = memoire_core::images::relink(root, &old, &new, (from, to), &text) else {
             continue;
         };
-        match std::fs::write(&path, &fresh) {
+        match memoire_core::fs::write_atomic(&path, &fresh) {
             Ok(()) => cx.update_global::<Versions, _>(|versions, _| versions.record(&new, &fresh)),
             Err(error) => eprintln!("memoire-gpui: can't relink pictures in {new}: {error}"),
         }

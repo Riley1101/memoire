@@ -30,7 +30,7 @@ impl Store {
             return Self::default();
         };
         let path = home.join(".memorie/ui-state.json");
-        let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        let modified = |p: &Path| newest_change(p);
         let tauri = tauri_local_storage_path();
         let tauri_newer = match (tauri.as_deref().and_then(modified), modified(&path)) {
             (Some(theirs), Some(ours)) => theirs > ours,
@@ -102,10 +102,7 @@ impl Store {
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            // Written aside and renamed, so a crash can't leave half a file.
-            let tmp = path.with_extension("json.tmp");
-            std::fs::write(&tmp, serde_json::to_vec_pretty(&self.values)?)?;
-            std::fs::rename(&tmp, path)
+            memoire_core::fs::write_atomic(path, serde_json::to_vec_pretty(&self.values)?)
         };
         if let Err(e) = write() {
             eprintln!("Couldn't save {}: {e}", path.display());
@@ -113,15 +110,96 @@ impl Store {
     }
 }
 
-/// The Tauri app's `localStorage`, read from WebKit's database.
+/// When `path` last changed: a file's own time, or for a folder (WebView2's
+/// LevelDB), its newest file's, as a database appends to files in place.
+fn newest_change(path: &Path) -> Option<std::time::SystemTime> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_dir() {
+        return meta.modified().ok();
+    }
+    std::fs::read_dir(path)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| entry.metadata().ok()?.modified().ok())
+        .max()
+}
+
+/// The Tauri app's `localStorage`: WebKit's database, or on Windows
+/// WebView2's LevelDB folder.
 fn read_tauri(db: &Path) -> Option<BTreeMap<String, String>> {
-    read_local_storage(db)
-        .map_err(|e| eprintln!("Couldn't import settings from {}: {e}", db.display()))
+    #[cfg(windows)]
+    let read = read_chromium_local_storage(db);
+    #[cfg(not(windows))]
+    let read = read_local_storage(db).map_err(|e| e.to_string());
+    read.map_err(|e| eprintln!("Couldn't import settings from {}: {e}", db.display()))
         .ok()
 }
 
+/// Chromium's `localStorage` (WebView2's, on Windows): a LevelDB whose keys
+/// are `_`, the origin, a NUL, then the key; keys and values each start with
+/// a byte saying how the rest is written, 0 for UTF-16, 1 for Latin-1. Only
+/// the Tauri app's origin is read.
+#[cfg(any(windows, test))]
+fn read_chromium_local_storage(dir: &Path) -> Result<BTreeMap<String, String>, String> {
+    use rusty_leveldb::{DB, LdbIterator, Options};
+    // Read from a copy: the Tauri app may be running and hold the lock, and
+    // opening a database writes to it.
+    let copy = std::env::temp_dir().join(format!("memoire-webview2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&copy);
+    std::fs::create_dir_all(&copy).map_err(|e| e.to_string())?;
+    let read = (|| {
+        for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
+            if entry.file_name() != "LOCK" && entry.path().is_file() {
+                std::fs::copy(entry.path(), copy.join(entry.file_name()))
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        let options = Options {
+            create_if_missing: false,
+            ..Options::default()
+        };
+        let mut db = DB::open(&copy, options).map_err(|e| e.to_string())?;
+        let mut iter = db.new_iter().map_err(|e| e.to_string())?;
+        let mut values = BTreeMap::new();
+        while let Some((key, value)) = iter.next() {
+            let Some(rest) = key.strip_prefix(b"_") else {
+                continue;
+            };
+            let Some(nul) = rest.iter().position(|&b| b == 0) else {
+                continue;
+            };
+            let (origin, key) = (&rest[..nul], &rest[nul + 1..]);
+            if !String::from_utf8_lossy(origin).contains("tauri.localhost") {
+                continue;
+            }
+            if let (Some(key), Some(value)) = (chromium_string(key), chromium_string(&value)) {
+                values.insert(key, value);
+            }
+        }
+        Ok(values)
+    })();
+    let _ = std::fs::remove_dir_all(&copy);
+    read
+}
+
+/// One of Chromium's `localStorage` strings: a format byte, then the text.
+#[cfg(any(windows, test))]
+fn chromium_string(bytes: &[u8]) -> Option<String> {
+    match bytes.split_first()? {
+        (0, text) => Some(utf16(text)),
+        (1, text) => Some(text.iter().map(|&b| char::from(b)).collect()),
+        _ => None,
+    }
+}
+
 fn tauri_local_storage_path() -> Option<PathBuf> {
-    if cfg!(target_os = "macos") {
+    if cfg!(windows) {
+        // WebView2, under the app's folder in local app data.
+        let path = dirs::data_local_dir()?
+            .join(TAURI_IDENTIFIER)
+            .join("EBWebView/Default/Local Storage/leveldb");
+        path.exists().then_some(path)
+    } else if cfg!(target_os = "macos") {
         // WebKit nests it under per-origin salted directories.
         let root = dirs::home_dir()?
             .join("Library/WebKit")
@@ -157,6 +235,7 @@ fn find_file(dir: &Path, matches: &dyn Fn(&str) -> bool) -> Option<PathBuf> {
 }
 
 /// WebKit's `ItemTable`: one row per key, the value as UTF-16.
+#[cfg_attr(windows, allow(dead_code))]
 fn read_local_storage(db: &Path) -> rusqlite::Result<BTreeMap<String, String>> {
     let conn =
         rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -209,5 +288,45 @@ mod tests {
         let values = read_local_storage(&db).unwrap();
         assert_eq!(values["writing"], "{\"spellcheck\":true,\"café\":\"✓\"}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reads_webview2_local_storage() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db =
+            rusty_leveldb::DB::open(dir.path(), rusty_leveldb::Options::default()).unwrap();
+        let utf16 = |text: &str| -> Vec<u8> {
+            std::iter::once(0)
+                .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+                .collect()
+        };
+        let latin1 = |text: &str| -> Vec<u8> { std::iter::once(1).chain(text.bytes()).collect() };
+        let key = |origin: &str, key: Vec<u8>| -> Vec<u8> {
+            [b"_", origin.as_bytes(), b"\0", &key].concat()
+        };
+        db.put(b"META:http://tauri.localhost", b"\x08\x01").unwrap();
+        db.put(
+            &key("http://tauri.localhost", latin1("writing")),
+            &utf16("{\"spellcheck\":true,\"café\":\"✓\"}"),
+        )
+        .unwrap();
+        db.put(
+            &key("http://tauri.localhost", latin1("theme")),
+            &latin1("dark"),
+        )
+        .unwrap();
+        db.put(
+            &key("https://example.com", latin1("theme")),
+            &latin1("light"),
+        )
+        .unwrap();
+        db.flush().unwrap();
+        db.close().unwrap();
+        drop(db);
+
+        let values = read_chromium_local_storage(dir.path()).unwrap();
+        assert_eq!(values.len(), 2);
+        assert_eq!(values["writing"], "{\"spellcheck\":true,\"café\":\"✓\"}");
+        assert_eq!(values["theme"], "dark");
     }
 }

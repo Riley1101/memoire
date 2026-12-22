@@ -216,6 +216,15 @@ pub fn bind(cx: &mut App) {
         ("down", "down", field::LineDown),
     );
 
+    // Wherever the focus is, or with none.
+    if MAC {
+        keys.push(KeyBinding::new("cmd-q", crate::menu::Quit, None));
+        keys.push(KeyBinding::new("cmd-h", crate::menu::Hide, None));
+        keys.push(KeyBinding::new("cmd-alt-h", crate::menu::HideOthers, None));
+    } else {
+        keys.push(KeyBinding::new("ctrl-q", crate::menu::Quit, None));
+    }
+
     cx.bind_keys(keys);
 }
 

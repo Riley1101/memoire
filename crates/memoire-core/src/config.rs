@@ -84,7 +84,7 @@ impl AppConfig {
 
         let yaml_str = serde_yaml::to_string(&default_config)?;
 
-        fs::write(config_path, yaml_str)?;
+        crate::fs::write_atomic(config_path, yaml_str)?;
 
         Ok(())
     }
@@ -117,7 +117,7 @@ impl AppConfig {
     /// Save config to the given path (e.g. config.yaml).
     pub fn save(&self, path: &str) -> Result<(), ConfigurationError> {
         let yaml_str = serde_yaml::to_string(self)?;
-        fs::write(path, yaml_str)?;
+        crate::fs::write_atomic(Path::new(path), yaml_str)?;
         Ok(())
     }
 }

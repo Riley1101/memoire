@@ -559,6 +559,7 @@ impl SettingsScreen {
     fn storage_pane(&self, theme: &Theme) -> Vec<AnyElement> {
         let c = theme.colors();
         let place = |title: &'static str, hint: &'static str, path: &Option<PathBuf>| {
+            let shown = path.clone();
             inset_row(theme)
                 .items_start()
                 .child(
@@ -585,8 +586,29 @@ impl SettingsScreen {
                                 )),
                         ),
                 )
+                .child(
+                    button(
+                        gpui::SharedString::from(format!("show-{title}")),
+                        None,
+                        "Show",
+                        ButtonKind::Secondary,
+                        shown.is_some(),
+                        theme,
+                    )
+                    .when_some(shown, |b, path| {
+                        b.on_click(move |_, _, cx| {
+                            // The log may not be written yet: its folder, then.
+                            if path.exists() {
+                                cx.reveal_path(&path)
+                            } else {
+                                cx.reveal_path(path.parent().unwrap_or(&path))
+                            }
+                        })
+                    }),
+                )
                 .into_any_element()
         };
+        let log = crate::log::file();
         vec![
             group_head(theme, "On this machine").into_any_element(),
             inset_group(
@@ -601,6 +623,11 @@ impl SettingsScreen {
                         "History directory",
                         "Where version history for each writing is kept.",
                         &self.history_dir,
+                    ),
+                    place(
+                        "Log",
+                        "What went wrong, if anything did. Worth attaching to a bug report.",
+                        &log,
                     ),
                 ],
             )

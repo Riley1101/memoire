@@ -21,7 +21,9 @@ mod icons;
 mod import_dialog;
 mod keymap;
 mod library;
+mod log;
 mod manuscript;
+mod menu;
 mod open_with;
 mod palette;
 mod scene;
@@ -43,7 +45,7 @@ mod updater;
 mod versions;
 mod writing;
 
-use gpui::{App, AppContext, Bounds, TaskExt, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 use gpui_platform::application;
 use std::borrow::Cow;
 
@@ -78,6 +80,7 @@ fn load_fonts(cx: &App) {
 }
 
 fn main() {
+    log::init();
     // Files to open straight away ("Open with", or the command line). With
     // the app already running they go to it, and this copy is done.
     let Some(open_with::Inbox {
@@ -88,9 +91,15 @@ fn main() {
         return;
     };
     // The library's root, and where its version history is kept.
-    let config = memoire_core::utils::get_app_dir().ok().and_then(|dir| {
-        memoire_core::config::AppConfig::load(dir.join("config.yaml").to_str()?).ok()
-    });
+    // A first launch writes the default config, and so has a library to
+    // write in; one that can't be read is said once the window is up.
+    let (config, config_error) = match memoire_core::load_config() {
+        Ok(config) => (Some(config), None),
+        Err(error) => {
+            eprintln!("memoire-gpui: {error}");
+            (None, Some(error))
+        }
+    };
     let content_dir = config.as_ref().map(|c| c.content_directory.clone());
     let history_dir = config.map(|c| c.undotree_dir);
     let mut versions = versions::Versions::load(history_dir.as_deref());
@@ -129,6 +138,7 @@ fn main() {
         theme::refresh(cx);
         cx.set_global(versions);
         keymap::bind(cx);
+        menu::init(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -136,7 +146,7 @@ fn main() {
         })
         .detach();
         let bounds = Bounds::centered(None, size(px(1100.), px(760.)), cx);
-        cx.open_window(
+        let window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(gpui::TitlebarOptions {
@@ -182,8 +192,30 @@ fn main() {
                 });
                 shell
             },
-        )
-        .detach_and_log_err(cx);
+        );
+        // Quitting saves first, as closing the window does.
+        cx.spawn(async move |cx| match window.await {
+            Ok(window) => {
+                cx.update(|cx| {
+                    cx.on_action(move |_: &menu::Quit, cx| {
+                        let saved = window
+                            .update(cx, |shell, _, cx| shell.leave_writing(cx).is_ok())
+                            .unwrap_or(true);
+                        if saved && !sync::hold_close_for_push(cx) {
+                            cx.quit();
+                        }
+                    });
+                });
+            }
+            Err(error) => eprintln!("memoire-gpui: can't open the window: {error:#}"),
+        })
+        .detach();
+        if let Some(error) = config_error {
+            toast::show(
+                toast::Toast::error("Couldn't open your library").description(error),
+                cx,
+            );
+        }
         cx.activate(true);
         updater::init(cx);
     });
