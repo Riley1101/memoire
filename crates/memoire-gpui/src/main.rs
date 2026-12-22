@@ -16,6 +16,7 @@ mod goals;
 mod history;
 mod home;
 mod icons;
+mod import_dialog;
 mod keymap;
 mod library;
 mod manuscript;

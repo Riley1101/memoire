@@ -14,6 +14,7 @@ use crate::editor::{EditorView, OpenCodexEntry, OpenWriting, Saved};
 use crate::export_dialog::{ExportDialog, ExportEvent};
 use crate::history::{HistoryEvent, HistoryPanel};
 use crate::home::HomeScreen;
+use crate::import_dialog::{ImportDialog, ImportEvent};
 use crate::library::{self, Library, Place};
 use crate::palette::{Choice, Mode, Palette, PaletteEvent};
 use crate::scene_panel::ScenePanel;
@@ -39,6 +40,8 @@ actions!(
         Escape,
         ToggleFocusMode,
         Export,
+        /// Writing from elsewhere: Word, Scrivener, RTF, Markdown, text.
+        Import,
         LargerText,
         SmallerText,
         /// The writing's text back to its usual size.
@@ -77,6 +80,8 @@ pub struct Shell {
     codex: Option<(Entity<CodexScreen>, Subscription)>,
     /// The export dialog, while it's open.
     export: Option<(Entity<ExportDialog>, Subscription)>,
+    /// The import dialog, while it's open.
+    import: Option<(Entity<ImportDialog>, Subscription)>,
     /// The keyboard shortcuts, while they show.
     shortcuts: Option<(Entity<Shortcuts>, Subscription)>,
     /// Settings, in place of home and the library while it shows.
@@ -123,6 +128,7 @@ impl Shell {
             codex: None,
             settings: None,
             export: None,
+            import: None,
             shortcuts: None,
             toasts,
             focus_mode: false,
@@ -671,6 +677,7 @@ impl Shell {
             Choice::Settings => self.open_settings(window, cx),
             Choice::Shortcuts => self.open_shortcuts(window, cx),
             Choice::Export => self.open_export(window, cx),
+            Choice::Import => self.open_import(Vec::new(), window, cx),
             Choice::Publish => {
                 if let Some(sync) = crate::sync::sync(cx) {
                     sync.update(cx, |sync, cx| sync.publish(cx));
@@ -1049,10 +1056,7 @@ impl Shell {
             }
         }
         let writing = self.open_name.clone();
-        let dir = match &writing {
-            Some(name) => name.rsplit_once('/').map_or("", |(dir, _)| dir).to_string(),
-            None => self.home.read(cx).dir().unwrap_or_default().to_string(),
-        };
+        let dir = self.current_dir(cx);
         let library = self.library.clone();
         let dialog =
             cx.new(|cx| ExportDialog::new(root, writing.as_deref(), &dir, library, window, cx));
@@ -1071,6 +1075,86 @@ impl Shell {
             self.reload_library(cx);
             self.focus(window, cx);
             cx.notify();
+        }
+    }
+
+    // ----- import ---------------------------------------------------------
+
+    /// The folder new things go in: the open writing's, or home's.
+    fn current_dir(&self, cx: &App) -> String {
+        match &self.open_name {
+            Some(name) => name.rsplit_once('/').map_or("", |(dir, _)| dir).to_string(),
+            None => self.home.read(cx).dir().unwrap_or_default().to_string(),
+        }
+    }
+
+    /// Import, over whatever is showing, with `sources` already listed (from
+    /// a drop, or "Open with"). Open already, they join its list.
+    pub fn open_import(
+        &mut self,
+        sources: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.content_dir.clone() else {
+            toast::show(
+                Toast::error("Choose where your library lives first")
+                    .description("Settings → Library, then import again."),
+                cx,
+            );
+            return;
+        };
+        self.close_palette(window, cx);
+        if let Some((dialog, _)) = &self.import {
+            dialog.update(cx, |dialog, cx| dialog.add_sources(sources, cx));
+            dialog.focus_handle(cx).focus(window, cx);
+            return;
+        }
+        let destination = self.current_dir(cx);
+        let library = self.library.clone();
+        let dialog = cx.new(|cx| ImportDialog::new(root, &destination, &library, sources, cx));
+        let subscription =
+            cx.subscribe_in(&dialog, window, |shell, _, event, window, cx| match event {
+                ImportEvent::Close => shell.close_import(window, cx),
+                ImportEvent::Imported {
+                    report,
+                    destination,
+                } => {
+                    shell.close_import(window, cx);
+                    shell.reload_library(cx);
+                    shell.show_imported(report, destination, window, cx);
+                }
+            });
+        dialog.focus_handle(cx).focus(window, cx);
+        self.import = Some((dialog, subscription));
+        cx.notify();
+    }
+
+    fn close_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.import.take().is_some() {
+            self.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// One writing opens; more show in the folder they went into.
+    fn show_imported(
+        &mut self,
+        report: &memoire_core::import::ImportReport,
+        destination: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match (report.created.as_slice(), &self.content_dir) {
+            ([name], Some(root)) if report.folders.is_empty() => {
+                let path = root.join(name);
+                self.open(path, name.clone(), window, cx);
+            }
+            ([], _) => {}
+            _ => {
+                let dir = (!destination.is_empty()).then(|| destination.to_string());
+                self.go_home(dir, window, cx);
+            }
         }
     }
 
@@ -1413,15 +1497,7 @@ impl Render for Shell {
         });
 
         let export = self.export.as_ref().map(|(dialog, _)| {
-            div()
-                .id("export-scrim")
-                .absolute()
-                .inset_0()
-                .flex()
-                .justify_center()
-                .items_center()
-                .p(px(24.))
-                .bg(crate::ui::mix(gpui::black(), 18.))
+            scrim("export-scrim")
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|shell, _, window, cx| {
@@ -1437,20 +1513,22 @@ impl Render for Shell {
         });
 
         let shortcuts = self.shortcuts.as_ref().map(|(sheet, _)| {
-            div()
-                .id("shortcuts-scrim")
-                .absolute()
-                .inset_0()
-                .flex()
-                .justify_center()
-                .items_center()
-                .p(px(24.))
-                .bg(crate::ui::mix(gpui::black(), 18.))
+            scrim("shortcuts-scrim")
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|shell, _, window, cx| shell.close_shortcuts(window, cx)),
                 )
                 .child(sheet.clone())
+        });
+
+        let import = self.import.as_ref().map(|(dialog, _)| {
+            let dialog = dialog.clone();
+            scrim("import-scrim")
+                .on_mouse_down(MouseButton::Left, {
+                    let dialog = dialog.clone();
+                    move |_, _, cx| dialog.update(cx, |d, cx| d.dismiss(cx))
+                })
+                .child(dialog)
         });
 
         // Panels and paper laid on the desk with one gutter.
@@ -1496,6 +1574,9 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &Export, window, cx| {
                 shell.close_palette(window, cx);
                 shell.open_export(window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &Import, window, cx| {
+                shell.open_import(Vec::new(), window, cx)
             }))
             .on_action(|_: &LargerText, _, cx| theme::step_font_size(2., cx))
             .on_action(|_: &SmallerText, _, cx| theme::step_font_size(-2., cx))
@@ -1556,6 +1637,7 @@ impl Render for Shell {
             .children(sheet)
             .children(palette)
             .children(export)
+            .children(import)
             .children(shortcuts)
             .child(self.toasts.clone())
     }
@@ -1667,4 +1749,18 @@ mod tests {
             "Novel/Part 2/Arrival.md"
         );
     }
+}
+
+/// The dimmed layer a dialog sits on, centred; the caller adds what a press
+/// on it does.
+fn scrim(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .flex()
+        .justify_center()
+        .items_center()
+        .p(px(24.))
+        .bg(crate::ui::mix(gpui::black(), 18.))
 }

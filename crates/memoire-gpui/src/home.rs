@@ -576,6 +576,13 @@ impl HomeScreen {
         }
 
         let in_dir = self.dir.clone();
+        let import = tb_btn(
+            "import",
+            IconName::FileInput,
+            crate::keymap::with_hint("Import…", &crate::shell::Import, cx),
+        )
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::shell::Import), cx))
+        .render(theme);
         let export = self.dir.is_some().then(|| {
             tb_btn("export", IconName::Share, "Export…")
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -618,6 +625,7 @@ impl HomeScreen {
             .pr(px(l.toolbar_pad_right))
             .text_size(px(13.))
             .child(crumbs.flex_1())
+            .child(import)
             .children(export)
             .child(new_folder)
             .child(new_writing)
@@ -1221,7 +1229,21 @@ impl Render for HomeScreen {
             .on_action(cx.listener(Self::parent_folder))
             .on_action(cx.listener(Self::escape))
             .on_action(cx.listener(Self::new_folder))
+            // Files and folders dropped here open import, ready to go in
+            // where home is showing.
+            .on_drop(
+                cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                    let paths = paths.paths().to_vec();
+                    this.with_shell(window, cx, move |shell, window, cx| {
+                        shell.open_import(paths, window, cx)
+                    });
+                }),
+            )
             .lifted(&theme)
+            .drag_over::<gpui::ExternalPaths>({
+                let lit = Hsla::from(c.page).blend(crate::ui::mix(c.primary.into(), 8.));
+                move |s, _, _, _| s.bg(lit)
+            })
             .h_full()
             .flex_1()
             .min_w_0()

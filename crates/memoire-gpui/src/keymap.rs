@@ -53,6 +53,7 @@ pub fn bind(cx: &mut App) {
         ("cmd-shift-o", "ctrl-shift-o", shell::ToggleScene),
         ("cmd-.", "ctrl-.", shell::ToggleFocusMode),
         ("cmd-shift-e", "ctrl-shift-e", shell::Export),
+        ("cmd-shift-i", "ctrl-shift-i", shell::Import),
         // ⌘= is ⌘+ without Shift, as browsers take it.
         ("cmd-+", "ctrl-+", shell::LargerText),
         ("cmd-=", "ctrl-=", shell::LargerText),

@@ -32,6 +32,7 @@ cargo-packager-updater = "0.2.3"
 
 [dev-dependencies]
 gpui = { version = "0.3", features = ["test-support"] }
+tempfile = "3"
 
 # Installers, made with `cargo packager --release` (cargo-packager 0.11.8;
 # see .github/workflows/release.yml). The name, identifier and binary match

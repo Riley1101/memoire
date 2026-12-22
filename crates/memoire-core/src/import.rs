@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportReport {
     /// Content-relative names of the writings created.
@@ -982,6 +982,20 @@ fn import_single_text(
 // Entry point
 // ---------------------------------------------------------------------------
 
+/// A Scrivener project's `.scrivx` stands for the project around it: on
+/// Windows and Linux a `.scriv` is a plain folder, so "Open with" hands over
+/// the file inside it.
+fn project_of(source: &Path) -> &Path {
+    match source.parent() {
+        Some(project)
+            if has_extension(source, &["scrivx"]) && has_extension(project, &["scriv"]) =>
+        {
+            project
+        }
+        _ => source,
+    }
+}
+
 /// Imports each source into `target_dir` (content-relative, "" for the top
 /// level). A source that fails is reported as a warning; the rest still import.
 pub fn import_sources(
@@ -1002,6 +1016,7 @@ pub fn import_sources(
 
     let mut report = ImportReport::default();
     for source in sources {
+        let source = project_of(source);
         // Refuse to import the library into itself.
         if content_dir.starts_with(source) || source.starts_with(content_dir) {
             report.warnings.push(format!(
@@ -1178,7 +1193,7 @@ mod tests {
         )
         .unwrap();
 
-        let report = import_sources(&[scriv], "", false, content.path()).unwrap();
+        let report = import_sources(&[scriv.clone()], "", false, content.path()).unwrap();
         assert_eq!(
             report.created,
             vec![
@@ -1196,6 +1211,12 @@ mod tests {
         assert_eq!(zebra, "---\nsynopsis: \"Everything ends.\"\nstatus: \"First Draft\"\n---\n\nThe *end* of it.\n");
         assert!(content.path().join("Novel/Research").is_dir());
         assert!(!content.path().join("Novel/Trash").exists());
+
+        // Its .scrivx brings in the whole project again, beside the first.
+        let report =
+            import_sources(&[scriv.join("Novel.scrivx")], "", false, content.path()).unwrap();
+        assert_eq!(report.folders, vec!["Novel 2"]);
+        assert_eq!(report.created.len(), 2);
     }
 
     #[test]

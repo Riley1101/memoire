@@ -61,6 +61,8 @@ pub enum Choice {
     Shortcuts,
     /// The export dialog.
     Export,
+    /// The import dialog.
+    Import,
     /// Publish to the preferred cloud storage.
     Publish,
     /// Move the writing (or folder) `name` into `to`; "" is the top level.
@@ -513,6 +515,18 @@ impl Palette {
                 detail: crate::keymap::hint(&crate::shell::Export, cx),
                 dot: None,
                 choice: Choice::Export,
+            });
+        }
+        if !query.is_empty()
+            && matches("import word docx scrivener scriv rtf markdown text obsidian vault")
+        {
+            rows.push(Row {
+                group: "Library",
+                icon: IconName::FileInput,
+                label: "Import…".into(),
+                detail: crate::keymap::hint(&crate::shell::Import, cx),
+                dot: None,
+                choice: Choice::Import,
             });
         }
         if !query.is_empty() && matches("publish sync push upload backup cloud github dropbox") {

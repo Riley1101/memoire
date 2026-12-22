@@ -62,6 +62,7 @@ fn columns() -> [Vec<(&'static str, Vec<(&'static str, Keys)>)>; 3] {
                     act("Home", shell::GoHome),
                     act("Show or hide the library", shell::ToggleLibrary),
                     act("Export", shell::Export),
+                    act("Import", shell::Import),
                     act("Focus mode", shell::ToggleFocusMode),
                 ],
             ),
