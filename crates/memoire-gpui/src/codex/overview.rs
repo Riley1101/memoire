@@ -157,9 +157,10 @@ impl CodexScreen {
             .iter()
             .find(|n| !ignored.contains(&n.name))
         {
-            let (add, skip) = (name.name.clone(), name.name.clone());
+            let (add, skip, kind) = (name.name.clone(), name.name.clone(), name.kind);
             let hint = format!(
-                "Named {} in {}, no entry yet",
+                "{}? Named {} in {}, no entry yet",
+                super::kind_info(kind).0,
                 times(name.count),
                 plural(name.writings, "chapter")
             );
@@ -182,7 +183,7 @@ impl CodexScreen {
                         crate::ui::button("look-add", None, "Add", ButtonKind::Ghost, true, theme)
                             .text_color(c.primary)
                             .on_click(cx.listener(move |screen, _, window, cx| {
-                                screen.add_name(&add, EntityKind::Character, window, cx)
+                                screen.add_name(&add, kind, window, cx)
                             })),
                     )
                     .into_any_element(),

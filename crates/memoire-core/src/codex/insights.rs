@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
-use super::{split_front_matter, Entity, MatchMode, Matcher};
+use super::{split_front_matter, Entity, EntityKind, MatchMode, Matcher};
 
 /// Capitalised for reasons other than being a name: they don't start one.
 const NOT_NAMES: &[&str] = &[
@@ -254,6 +254,207 @@ pub struct NameCandidate {
     pub count: usize,
     /// In how many writings.
     pub writings: usize,
+    /// What it most likely names, read off the words around it: "in
+    /// Varrow" is a place, "Brennan said" a person. A character when
+    /// nothing says otherwise.
+    pub kind: EntityKind,
+}
+
+/// Before a name, a place: "in Varrow", "across the Reach". "At", "to" and
+/// "from" are left out, as people are looked at, talked to and heard from.
+const PLACE_BEFORE: &[&str] = &[
+    "in", "into", "inside", "outside", "near", "across", "through", "toward", "towards", "beyond",
+    "within", "reached", "visited",
+];
+
+/// After a name, a person: "Brennan said".
+const PERSON_AFTER: &[&str] = &[
+    "said",
+    "says",
+    "asked",
+    "asks",
+    "replied",
+    "answered",
+    "whispered",
+    "shouted",
+    "murmured",
+    "smiled",
+    "grinned",
+    "laughed",
+    "nodded",
+    "shrugged",
+    "sighed",
+    "frowned",
+    "looked",
+    "turned",
+    "thought",
+    "knew",
+    "felt",
+    "wanted",
+    "himself",
+    "herself",
+    "themself",
+];
+
+/// Starting a name, a person: "Captain Dace", "Lady Vell".
+const TITLES: &[&str] = &[
+    "mr",
+    "mrs",
+    "ms",
+    "miss",
+    "dr",
+    "doctor",
+    "lady",
+    "lord",
+    "sir",
+    "dame",
+    "captain",
+    "commander",
+    "general",
+    "king",
+    "queen",
+    "prince",
+    "princess",
+    "father",
+    "mother",
+    "brother",
+    "sister",
+    "aunt",
+    "uncle",
+    "master",
+    "mistress",
+];
+
+/// Ending a name, a place: "Varrow Bay", "the Salt Road".
+const PLACE_NOUNS: &[&str] = &[
+    "city",
+    "town",
+    "village",
+    "river",
+    "sea",
+    "lake",
+    "mountain",
+    "mountains",
+    "forest",
+    "wood",
+    "woods",
+    "street",
+    "road",
+    "lane",
+    "castle",
+    "keep",
+    "tower",
+    "hall",
+    "bay",
+    "island",
+    "isle",
+    "valley",
+    "hills",
+    "bridge",
+    "gate",
+    "harbour",
+    "harbor",
+    "port",
+    "kingdom",
+    "empire",
+    "marsh",
+    "coast",
+    "falls",
+    "pass",
+    "square",
+    "market",
+    "temple",
+    "abbey",
+    "inn",
+    "tavern",
+];
+
+/// Ending a name, a group: "the Tide Guild".
+const GROUP_NOUNS: &[&str] = &[
+    "guild",
+    "order",
+    "council",
+    "clan",
+    "company",
+    "brotherhood",
+    "sisterhood",
+    "church",
+    "army",
+    "legion",
+    "court",
+    "society",
+    "league",
+    "circle",
+    "house",
+    "watch",
+    "guard",
+    "crew",
+    "band",
+    "syndicate",
+    "cult",
+    "faith",
+];
+
+fn one_of(word: &str, list: &[&str]) -> bool {
+    list.contains(&word.to_lowercase().as_str())
+}
+
+/// The kind the words around one use of a name point to, if any: `run` is
+/// the name's words, `before` the word just ahead of it (past an article),
+/// `after` the word just after, each only if a single space away.
+fn kind_cue(
+    paragraph: &str,
+    run: &[Word],
+    before: Option<&Word>,
+    after: Option<&Word>,
+) -> Option<EntityKind> {
+    let (first, last) = (run.first()?, run.last()?);
+    if one_of(last.text, GROUP_NOUNS) && run.len() > 1 {
+        return Some(EntityKind::Faction);
+    }
+    if one_of(last.text, PLACE_NOUNS) && run.len() > 1 {
+        return Some(EntityKind::Location);
+    }
+    if one_of(first.text, TITLES) && run.len() > 1 {
+        return Some(EntityKind::Character);
+    }
+    if after.is_some_and(|w| one_of(w.text, PERSON_AFTER)) {
+        return Some(EntityKind::Character);
+    }
+    // "in Brennan's hand" is about Brennan, not a place.
+    let possessive = ["'s", "’s"]
+        .iter()
+        .any(|s| paragraph[last.end..].starts_with(s));
+    if !possessive && before.is_some_and(|w| one_of(w.text, PLACE_BEFORE)) {
+        return Some(EntityKind::Location);
+    }
+    None
+}
+
+/// The kind most uses point to; a character when none do.
+fn likeliest(votes: &[usize; 4]) -> EntityKind {
+    const KINDS: [EntityKind; 4] = [
+        EntityKind::Character,
+        EntityKind::Location,
+        EntityKind::Faction,
+        EntityKind::Item,
+    ];
+    let mut best = 0;
+    for k in 1..KINDS.len() {
+        if votes[k] > votes[best] {
+            best = k;
+        }
+    }
+    KINDS[best]
+}
+
+fn vote_slot(kind: EntityKind) -> usize {
+    match kind {
+        EntityKind::Character => 0,
+        EntityKind::Location => 1,
+        EntityKind::Faction => 2,
+        EntityKind::Item => 3,
+    }
 }
 
 /// Names used at least `min_count` times in `writings` that none of
@@ -283,6 +484,7 @@ pub fn unknown_names(
         count: usize,
         inside: bool,
         writings: HashSet<usize>,
+        votes: [usize; 4],
     }
     let mut seen: HashMap<String, Seen> = HashMap::new();
     let mut lower: HashMap<String, usize> = HashMap::new();
@@ -312,6 +514,7 @@ pub fn unknown_names(
                     j += 1;
                 }
                 let mut run = &words[i..j];
+                let after = words.get(j).filter(|w| w.joined);
                 i = j;
                 // "Oh Brennan", "The Tide Guild": a leading common word isn't the name.
                 while let Some((first, rest)) = run.split_first() {
@@ -331,7 +534,23 @@ pub fn unknown_names(
                 if name.chars().count() < 2 {
                     continue;
                 }
+                // The word ahead, past "the" or "a": "into the Reach".
+                let mut at = j - run.len();
+                let mut before = None;
+                while at > 0 && words[at].joined {
+                    let word = &words[at - 1];
+                    if one_of(word.text, &["the", "a", "an"]) {
+                        at -= 1;
+                        continue;
+                    }
+                    before = Some(word);
+                    break;
+                }
+                let cue = kind_cue(paragraph, run, before, after);
                 let entry = seen.entry(name.to_string()).or_default();
+                if let Some(kind) = cue {
+                    entry.votes[vote_slot(kind)] += 1;
+                }
                 entry.count += 1;
                 entry.inside |= !first.starts_sentence;
                 entry.writings.insert(w);
@@ -352,6 +571,7 @@ pub fn unknown_names(
             name,
             count: s.count,
             writings: s.writings.len(),
+            kind: likeliest(&s.votes),
         })
         .collect();
     // A run that only ever appears inside a longer one ("Tide" in "Tide
@@ -574,6 +794,25 @@ mod tests {
         assert_eq!(found[0].writings, 2);
         // Once only, and sentence starters, aren't offered.
         assert!(!names.contains(&"Captain Dace") && !names.contains(&"Tonight"));
+    }
+
+    #[test]
+    fn unknown_names_guess_their_kind_from_the_words_around_them() {
+        let writings = [writing(
+            "One",
+            "She rode into Varrow at dusk. Later Brennan said nothing, and she slept in \
+             Varrow again. The Tide Guild met; she joined the Tide Guild. Brennan nodded. \
+             They crossed Saltmere Bay at noon and left Saltmere Bay. She put it in Brennan's \
+             hand. Next day, Ilse came, and Ilse left.",
+        )];
+        let found = unknown_names(&[], &writings, 2);
+        let kind = |name: &str| found.iter().find(|c| c.name == name).map(|c| c.kind);
+        assert_eq!(kind("Varrow"), Some(EntityKind::Location));
+        assert_eq!(kind("Brennan"), Some(EntityKind::Character));
+        assert_eq!(kind("Tide Guild"), Some(EntityKind::Faction));
+        assert_eq!(kind("Saltmere Bay"), Some(EntityKind::Location));
+        // Nothing to go on: a character.
+        assert_eq!(kind("Ilse"), Some(EntityKind::Character));
     }
 
     #[test]

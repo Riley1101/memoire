@@ -227,10 +227,17 @@ impl ScenePanel {
                 _ => {}
             });
         field.focus_handle(cx).focus(window, cx);
+        // The kind the writing points to, to change if it's wrong.
+        let kind = self
+            .unknown
+            .iter()
+            .flatten()
+            .find(|n| n.name == name)
+            .map_or(EntityKind::Character, |n| n.kind);
         self.adding = Some(Adding {
             found: name.to_string(),
             name: field,
-            kind: EntityKind::Character,
+            kind,
             _subscription: subscription,
         });
         cx.notify();

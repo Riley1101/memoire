@@ -166,12 +166,31 @@ struct Renamed {
     example: Option<String>,
 }
 
-/// A suggestion for an empty part of an entry: the summary (no key), or a
-/// field.
+/// A suggestion for an entry: a kind other than the one it's filed as, or
+/// an empty part to fill.
 #[derive(Clone)]
 struct Suggestion {
-    key: Option<String>,
+    target: Target,
+    /// What's shown, and for the summary or a field, what's put in.
     value: String,
+}
+
+#[derive(Clone)]
+enum Target {
+    Kind(EntityKind),
+    Summary,
+    Field(String),
+}
+
+impl Suggestion {
+    /// What it's for, above it.
+    fn label(&self) -> String {
+        match &self.target {
+            Target::Kind(_) => "kind".into(),
+            Target::Summary => "summary".into(),
+            Target::Field(key) => key.clone(),
+        }
+    }
 }
 
 /// The assistant drafting an entry's empty fields from its mentions.
@@ -839,6 +858,22 @@ impl CodexScreen {
         cx.notify();
     }
 
+    /// Adds a field named `key` to the open sheet: its value's editor.
+    fn push_field(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextField> {
+        let (k, a) = self.sheet_field("Field", key, None, window, cx);
+        let (v, b) = self.sheet_field("Not written yet", "", Some(1), window, cx);
+        if let Some(sheet) = &mut self.sheet {
+            sheet.fields.push((k, v.clone()));
+            sheet._subscriptions.extend([a, b]);
+        }
+        v
+    }
+
     fn add_row(&mut self, relationship: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (first, second) = if relationship {
             ("Who or what", "rival, mentor, born in…")
@@ -870,6 +905,7 @@ impl CodexScreen {
             return;
         };
         let entry = sheet.draft(cx).entry(&path);
+        let filed = sheet.kind;
         let keys = sheet.empty_fields(cx);
         let want_summary = entry.summary.is_empty();
         let chapters = self.chapters();
@@ -906,9 +942,20 @@ impl CodexScreen {
                     Ok(draft) => {
                         let draft = draft.keep_only(&keys, want_summary);
                         let mut suggestions = Vec::new();
+                        // First, as it changes which fields the sheet has.
+                        if let Some(kind) = draft.other_kind(filed) {
+                            suggestions.push(Suggestion {
+                                target: Target::Kind(kind),
+                                value: format!(
+                                    "{}, not {}: the writing reads it as one",
+                                    kind_info(kind).0,
+                                    kind_info(filed).0.to_lowercase()
+                                ),
+                            });
+                        }
                         if !draft.summary.is_empty() {
                             suggestions.push(Suggestion {
-                                key: None,
+                                target: Target::Summary,
                                 value: draft.summary,
                             });
                         }
@@ -920,7 +967,7 @@ impl CodexScreen {
                                 .find(|(k, _)| k.eq_ignore_ascii_case(key))
                             {
                                 suggestions.push(Suggestion {
-                                    key: Some(key.clone()),
+                                    target: Target::Field(key.clone()),
                                     value: value.clone(),
                                 });
                             }
@@ -959,7 +1006,7 @@ impl CodexScreen {
 
     /// Puts a suggestion into the sheet (unsaved, like typing it), or drops
     /// it; the draft closes with its last suggestion.
-    fn settle(&mut self, index: usize, keep: bool, cx: &mut Context<Self>) {
+    fn settle(&mut self, index: usize, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(suggestion) = self
             .drafting
             .as_mut()
@@ -969,14 +1016,24 @@ impl CodexScreen {
         else {
             return;
         };
-        if keep && let Some(sheet) = &self.sheet {
-            let target = match &suggestion.key {
-                None => Some(sheet.summary.clone()),
-                Some(key) => sheet
-                    .fields
-                    .iter()
-                    .find(|(k, _)| k.read(cx).text().trim().eq_ignore_ascii_case(key))
-                    .map(|(_, v)| v.clone()),
+        if keep && self.sheet.is_some() {
+            let target = match &suggestion.target {
+                Target::Kind(kind) => {
+                    self.set_kind(*kind, window, cx);
+                    None
+                }
+                Target::Summary => self.sheet.as_ref().map(|sheet| sheet.summary.clone()),
+                Target::Field(key) => {
+                    let row = self.sheet.as_ref().and_then(|sheet| {
+                        sheet
+                            .fields
+                            .iter()
+                            .find(|(k, _)| k.read(cx).text().trim().eq_ignore_ascii_case(key))
+                            .map(|(_, v)| v.clone())
+                    });
+                    // A new kind took its row away: the writer kept it all the same.
+                    Some(row.unwrap_or_else(|| self.push_field(key, window, cx)))
+                }
             };
             if let Some(field) = target {
                 field.update(cx, |f, cx| f.set_text(&suggestion.value, cx));
@@ -993,14 +1050,14 @@ impl CodexScreen {
         cx.notify();
     }
 
-    fn settle_all(&mut self, keep: bool, cx: &mut Context<Self>) {
+    fn settle_all(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
         while self
             .drafting
             .as_ref()
             .and_then(|d| d.suggestions.as_ref())
             .is_some_and(|s| !s.is_empty())
         {
-            self.settle(0, keep, cx);
+            self.settle(0, keep, window, cx);
         }
         self.drafting = None;
         cx.notify();

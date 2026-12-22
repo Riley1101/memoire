@@ -610,7 +610,7 @@ impl CodexScreen {
                                             .flex_1()
                                             .text_size(px(12.))
                                             .text_color(c.muted_foreground)
-                                            .child(s.key.clone().unwrap_or("summary".into())),
+                                            .child(s.label()),
                                     )
                                     .child(
                                         crate::ui::button(
@@ -622,8 +622,8 @@ impl CodexScreen {
                                             theme,
                                         )
                                         .on_click(
-                                            cx.listener(move |screen, _, _, cx| {
-                                                screen.settle(i, true, cx)
+                                            cx.listener(move |screen, _, window, cx| {
+                                                screen.settle(i, true, window, cx)
                                             }),
                                         ),
                                     )
@@ -637,8 +637,8 @@ impl CodexScreen {
                                             theme,
                                         )
                                         .on_click(
-                                            cx.listener(move |screen, _, _, cx| {
-                                                screen.settle(i, false, cx)
+                                            cx.listener(move |screen, _, window, cx| {
+                                                screen.settle(i, false, window, cx)
                                             }),
                                         ),
                                     ),
@@ -672,7 +672,7 @@ impl CodexScreen {
                             )
                             .child(
                                 crate::ui::button("discard-all", None, "Discard all", ButtonKind::Ghost, true, theme)
-                                    .on_click(cx.listener(|screen, _, _, cx| screen.settle_all(false, cx))),
+                                    .on_click(cx.listener(|screen, _, window, cx| screen.settle_all(false, window, cx))),
                             )
                             .child(
                                 crate::ui::button(
@@ -683,7 +683,7 @@ impl CodexScreen {
                                     true,
                                     theme,
                                 )
-                                .on_click(cx.listener(|screen, _, _, cx| screen.settle_all(true, cx))),
+                                .on_click(cx.listener(|screen, _, window, cx| screen.settle_all(true, window, cx))),
                             ),
                     )
                     .children(rows)

@@ -1106,9 +1106,13 @@ pub fn gather_passages(
     passages
 }
 
-/// What the model suggests for an entry's empty fields.
+/// What the model suggests for an entry's empty fields, and what it reads
+/// the entry as: a name filed as a character may turn out to be a place.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SheetDraft {
+    /// "character", "location", "faction" or "item".
+    #[serde(default)]
+    pub kind: String,
     #[serde(default)]
     pub summary: String,
     #[serde(default)]
@@ -1131,6 +1135,18 @@ impl SheetDraft {
             String::new()
         };
         self
+    }
+
+    /// The kind the model reads the entry as, when that isn't `filed`.
+    pub fn other_kind(&self, filed: EntityKind) -> Option<EntityKind> {
+        let kind = match self.kind.trim().to_lowercase().as_str() {
+            "place" | "places" | "setting" => EntityKind::Location,
+            "group" | "groups" | "organisation" | "organization" => EntityKind::Faction,
+            "object" | "objects" | "thing" | "things" | "artifact" | "artefact" => EntityKind::Item,
+            "person" | "people" => EntityKind::Character,
+            other => EntityKind::parse(other)?,
+        };
+        (kind != filed).then_some(kind)
     }
 }
 
@@ -1157,7 +1173,8 @@ pub fn draft_message(entity: &Entity, keys: &[String], passages: &[Passage]) -> 
         .collect::<Vec<_>>()
         .join("\n\n");
     format!(
-        "<sheet>\n{sheet}\n</sheet>\n\nFill in: {}\n\n<passages>\n{excerpts}\n</passages>",
+        "<sheet>\n{sheet}\n</sheet>\n\nFiled as: {}\nFill in: {}\n\n<passages>\n{excerpts}\n</passages>",
+        entity.kind.as_str(),
         asked.join(", ")
     )
 }
@@ -1824,6 +1841,7 @@ mod tests {
     #[test]
     fn drafts_keep_only_what_was_asked_for() {
         let draft = SheetDraft {
+            kind: "character".into(),
             summary: " A swordswoman. ".into(),
             fields: HashMap::from([
                 ("Appearance".to_string(), "Grey eyes".to_string()),
@@ -1833,6 +1851,16 @@ mod tests {
         }
         .keep_only(&["appearance".to_string(), "arc".to_string()], true);
         assert_eq!(draft.summary, "A swordswoman.");
+        assert_eq!(draft.other_kind(EntityKind::Character), None);
+        let place = SheetDraft {
+            kind: " Place".into(),
+            ..SheetDraft::default()
+        };
+        assert_eq!(
+            place.other_kind(EntityKind::Character),
+            Some(EntityKind::Location)
+        );
+        assert_eq!(SheetDraft::default().other_kind(EntityKind::Item), None);
         assert_eq!(
             draft.fields,
             HashMap::from([("Appearance".to_string(), "Grey eyes".to_string())])
