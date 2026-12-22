@@ -457,9 +457,12 @@ paper's right; whether it's open is remembered across writings (`outlineOpen`).
 It holds the scene's status as a row of chips (a click sets a preset, a second
 clears it; + asks for one of the writer's own, which shows as a chip of its
 own) and the synopsis as plain serif text, edited in place, both written to
-the writing's front matter (`scene.rs` keeps every other field as it was); the
-contents, two levels deep, with a hairline at the heading in view; and the
-writings that link here, found on a background thread. Notes and "In this scene" wait for the
+the writing's front matter (`scene.rs` keeps every other field as it was); and
+the writings that link here, found on a background thread. The headings are
+on the contents rail instead (`toc_rail.rs`): a dash for each down the
+paper's right edge, two levels deep, the one being read in the accent; it
+opens into their titles when the pointer reaches it, and the closed rail
+draws at most 22 dashes, round the one being read. Notes and "In this scene" wait for the
 features behind them.
 
 ## Trash

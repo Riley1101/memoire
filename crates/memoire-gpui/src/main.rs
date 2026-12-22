@@ -36,6 +36,7 @@ mod sync;
 mod theme;
 mod tiles;
 mod toast;
+mod toc_rail;
 mod trash;
 mod ui;
 mod updater;

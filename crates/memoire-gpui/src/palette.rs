@@ -432,7 +432,7 @@ impl Palette {
                 (
                     IconName::PanelRight,
                     "Show or hide the scene panel",
-                    "scene panel outline contents toc synopsis status",
+                    "scene panel outline synopsis status backlinks",
                     crate::keymap::hint(&crate::shell::ToggleScene, cx),
                     Choice::ToggleScene,
                 ),

@@ -809,15 +809,18 @@ impl EditorView {
     pub fn heading_in_view(&self, headings: &[Heading]) -> Option<usize> {
         let view = self.list.viewport_bounds();
         let threshold = view.top() + view.size.height * 0.25;
-        let first_drawn = self.drawn.get().map(|(first, _)| first);
+        // From the scroll position, not from what was drawn: views reading
+        // this (the contents rail) render before the list lays out the frame.
+        let first_shown = self.list.logical_scroll_top().item_ix;
         let mut active = None;
         for (i, heading) in headings.iter().enumerate() {
             let item = heading.item;
-            let above = match self.list.bounds_for_item(item) {
-                Some(bounds) => bounds.top() <= threshold,
-                // Not laid out: above the page if before what was drawn.
-                None => first_drawn.is_some_and(|first| item < first),
-            };
+            let above = item < first_shown
+                || self
+                    .list
+                    .bounds_for_item(item)
+                    // Not measured yet: below the page.
+                    .is_some_and(|bounds| bounds.top() <= threshold);
             if !above {
                 break;
             }
@@ -3572,5 +3575,26 @@ mod tests {
         assert_eq!(check(cx), 3);
         apply(EditorCommand::Redo, cx);
         check(cx);
+    }
+
+    /// The contents rail asks before the list has laid the frame out, when
+    /// nothing has been drawn yet: the scroll position alone must tell.
+    #[gpui::test]
+    fn the_heading_in_view_follows_the_scroll_before_drawing(cx: &mut gpui::TestAppContext) {
+        let section = "A line of the writing.\n\n".repeat(60);
+        let markdown = format!("# One\n\n{section}# Two\n\n{section}# Three\n\n{section}");
+        let document = editor_core::parse("t.md", &markdown);
+        let (view, cx) = cx.add_window_view(|_, cx| super::EditorView::new(document, None, cx));
+        view.update(cx, |view, _| {
+            let headings = view.headings();
+            assert_eq!(headings.len(), 3);
+            // Scrolled to just past "Two", with nothing drawn since.
+            view.list.scroll_to(gpui::ListOffset {
+                item_ix: headings[1].item + 1,
+                offset_in_item: gpui::px(0.),
+            });
+            view.drawn.set(None);
+            assert_eq!(view.heading_in_view(&headings), Some(1));
+        });
     }
 }

@@ -1,6 +1,7 @@
 //! The scene panel (`[lexical]/+page.svelte`'s inspector): the open writing's
-//! status and synopsis, its contents, the codex entries it names and the
-//! names it uses that have no entry yet, and the writings that link to it.
+//! status and synopsis, the codex entries it names and the names it uses that
+//! have no entry yet, and the writings that link to it. Its headings are on
+//! the contents rail (`toc_rail.rs`), down the paper's edge.
 //! Margin notes wait for that feature.
 
 use gpui::{
@@ -762,60 +763,6 @@ impl ScenePanel {
             .into_any_element()
     }
 
-    /// The writing's headings, two levels deep; the one in view is marked
-    /// by a hairline.
-    fn render_contents(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let c = theme.colors();
-        let editor = self.editor.read(cx);
-        let headings = editor.headings();
-        if headings.is_empty() {
-            return empty("No headings yet", theme);
-        }
-        let in_view = editor.heading_in_view(&headings);
-        let top = headings.iter().map(|h| h.level).min().unwrap_or(1);
-        // The heading in view, or the shown one it falls under.
-        let active = in_view.and_then(|i| (0..=i).rev().find(|&j| headings[j].level <= top + 1));
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .px(px(16.))
-            .pb(px(24.))
-            .children(
-                headings
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(_, heading)| heading.level <= top + 1)
-                    .map(|(i, heading)| {
-                        let id = heading.id;
-                        let on = Some(i) == active;
-                        div()
-                            .id(("heading", i))
-                            .truncate()
-                            .rounded_r(px(4.))
-                            .py(px(4.))
-                            .pr(px(8.))
-                            .pl(px(10. + (heading.level - top) as f32 * 12.))
-                            .border_l_2()
-                            .border_color(if on {
-                                c.primary.into()
-                            } else {
-                                gpui::transparent_black()
-                            })
-                            .text_size(px(14.))
-                            .text_color(if on { c.foreground } else { c.muted_foreground })
-                            .hover(|r| r.bg(c.fill).text_color(c.foreground))
-                            .child(heading.text)
-                            .on_click(cx.listener(move |panel, _, window, cx| {
-                                panel
-                                    .editor
-                                    .update(cx, |editor, cx| editor.reveal_heading(id, window, cx));
-                            }))
-                    }),
-            )
-            .into_any_element()
-    }
-
     fn render_backlinks(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let c = theme.colors();
         let l = theme.layout();
@@ -909,8 +856,6 @@ impl Render for ScenePanel {
                     .child(self.render_status(&theme, cx))
                     .child(self.render_synopsis(&theme, window, cx)),
             )
-            .child(heading("Contents", &theme))
-            .child(self.render_contents(&theme, cx))
             .children(self.render_codex(&theme, cx))
             .child(heading("Referenced by", &theme))
             .child(self.render_backlinks(&theme, cx))

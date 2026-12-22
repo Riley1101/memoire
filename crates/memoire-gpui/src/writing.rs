@@ -46,6 +46,8 @@ pub fn byline(path: &Path, content_dir: Option<&Path>) -> String {
 
 pub struct WritingScreen {
     editor: Entity<EditorView>,
+    /// The headings as dashes down the paper's right edge.
+    toc: Entity<crate::toc_rail::TocRail>,
     /// The history panel is open beside the paper.
     history_open: bool,
     /// Redraws now and then, so "Saved 2 min ago" stays true.
@@ -97,8 +99,10 @@ impl WritingScreen {
                 }
             }
         });
+        let toc = cx.new(|cx| crate::toc_rail::TocRail::new(editor.clone(), cx));
         Self {
             editor,
+            toc,
             history_open: false,
             _tick: tick,
             focus_mode: false,
@@ -604,6 +608,17 @@ impl Render for WritingScreen {
                     .flex_1()
                     .min_h_0()
                     .child(self.editor.clone())
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right(px(12.))
+                            .flex()
+                            .items_center()
+                            .when(fade, |rail| rail.opacity(0.).hover(|rail| rail.opacity(1.)))
+                            .child(self.toc.clone()),
+                    )
                     .child(command_bar)
                     .children(
                         self.find
