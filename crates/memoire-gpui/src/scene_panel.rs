@@ -132,7 +132,7 @@ impl ScenePanel {
                     let texts: Vec<(String, String)> = files
                         .into_iter()
                         .filter_map(|(name, path)| {
-                            Some((name, std::fs::read_to_string(path).ok()?))
+                            Some((name, memoire_core::disk::read_to_string(path).ok()?))
                         })
                         .collect();
                     let binder_texts: Vec<(String, String)> = texts
@@ -558,7 +558,7 @@ impl ScenePanel {
             )
             .await
             .and_then(|reply| {
-                memoire_core::providers::parse_json_reply::<codex::Continuity>(&reply).map_err(
+                memoire_core::responses::parse_json_reply::<codex::Continuity>(&reply).map_err(
                     |_| {
                         "The model's answer couldn't be read. Try again, or use a larger model."
                             .to_string()

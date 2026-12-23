@@ -34,6 +34,8 @@ serde_json = "1"
 serde_yaml = "0.9.34"
 surrealdb = { version = "3.3.4", features = ["kv-mem", "kv-surrealkv"], optional = true }
 thiserror = "2.0.16"
+# The clock: `std`'s own on the desktop, the browser's on the web.
+web-time = "1"
 tokio = { version = "1.47.1", features = ["full"], optional = true }
 tokio-util = { version = "0.7.16", optional = true }
 uuid = { version = "1", features = ["v4", "serde"] }
@@ -67,6 +69,8 @@ notify-debouncer-mini = { version = "0.7.0", optional = true }
 # In a browser, version ids take their randomness from `crypto.getRandomValues`.
 [target.'cfg(target_family = "wasm")'.dependencies]
 uuid = { version = "1", features = ["js"] }
+# The clock, read from the browser: EPUB's zip stamps its files with it.
+time = { version = "0.3", features = ["wasm-bindgen"] }
 
 [dev-dependencies]
 tempfile = "3.23.0"

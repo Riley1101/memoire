@@ -615,7 +615,7 @@ impl CodexScreen {
                     let found = writings
                         .into_iter()
                         .filter_map(|(name, path)| {
-                            let text = std::fs::read_to_string(&path).ok()?;
+                            let text = memoire_core::disk::read_to_string(&path).ok()?;
                             let n = codex::rename_mentions(&text, &search, "", mode).1;
                             if n > 0 && example.is_none() {
                                 example = first_sentence(&search, mode, &name, &text);
@@ -663,7 +663,7 @@ impl CodexScreen {
             if n == 0 {
                 continue;
             }
-            match std::fs::write(path, &fresh) {
+            match memoire_core::disk::write(path, &fresh) {
                 Ok(()) => {
                     cx.update_global::<crate::versions::Versions, _>(|versions, _| {
                         versions.record(name, &fresh)
@@ -897,7 +897,7 @@ impl CodexScreen {
                 )),
             };
             let draft = reply.and_then(|reply| {
-                memoire_core::providers::parse_json_reply::<SheetDraft>(&reply).map_err(|_| {
+                memoire_core::responses::parse_json_reply::<SheetDraft>(&reply).map_err(|_| {
                     "The model's answer couldn't be read. Try again, or use a larger model."
                         .to_string()
                 })
@@ -1324,7 +1324,7 @@ pub(crate) fn ignore(word: &str, cx: &mut App) {
 fn read_all(writings: Vec<(String, PathBuf)>) -> Vec<(String, String)> {
     writings
         .into_iter()
-        .filter_map(|(name, path)| Some((name, std::fs::read_to_string(path).ok()?)))
+        .filter_map(|(name, path)| Some((name, memoire_core::disk::read_to_string(path).ok()?)))
         .collect()
 }
 

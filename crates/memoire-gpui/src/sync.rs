@@ -130,17 +130,7 @@ pub struct Sync {
     pub closing: bool,
 }
 
-/// Where Publish goes, and how it stands.
-#[derive(Clone)]
-pub struct Target {
-    pub provider: SyncProvider,
-    pub label: &'static str,
-    /// Signed in, with a repository or folder chosen.
-    pub ready: bool,
-    /// Files a publish would send.
-    pub pending: usize,
-    pub busy: bool,
-}
+pub use crate::library::SyncTarget as Target;
 
 struct Host(Entity<Sync>);
 impl Global for Host {}

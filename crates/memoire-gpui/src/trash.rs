@@ -230,7 +230,7 @@ impl TrashScreen {
         let selected = ix == self.selected;
         let lit = selected || self.hovered == Some(ix);
         let deleted = chrono::DateTime::from_timestamp(entry.deleted_at as i64, 0)
-            .map(|t| crate::home::when(t.into()))
+            .map(|t| crate::home::when(crate::time::system(t)))
             .unwrap_or_default();
         let place = entry
             .original_path
@@ -585,14 +585,19 @@ impl Render for TrashScreen {
 
 /// Once something has left the trash for good: removes, off the main thread,
 /// the pictures no writing or version uses any more
-/// (`memoire_core::images::remove_unused` says which).
+/// (`memoire_core::images::remove_unused` says which). A browser has the
+/// one thread, and its disk is in memory: there it's done straight away.
 pub fn tidy_pictures(content_dir: &std::path::Path, history: Option<std::path::PathBuf>) {
     let content_dir = content_dir.to_path_buf();
-    std::thread::spawn(move || {
+    let tidy = move || {
         if let Err(error) = memoire_core::images::remove_unused(&content_dir, history.as_deref()) {
             eprintln!("memoire-gpui: can't tidy unused pictures: {error}");
         }
-    });
+    };
+    #[cfg(not(target_family = "wasm"))]
+    std::thread::spawn(tidy);
+    #[cfg(target_family = "wasm")]
+    tidy();
 }
 
 #[cfg(test)]

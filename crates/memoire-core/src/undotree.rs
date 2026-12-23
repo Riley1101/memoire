@@ -18,9 +18,9 @@
 //! JSON file at `undotree_dir`. `UndoTree::load` migrates that file once and
 //! keeps it as `<undotree_dir>.v1.json`.
 
+use crate::disk as fs;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -62,8 +62,8 @@ pub struct Node {
 
 /// Milliseconds since the Unix epoch, for stamping a new version.
 fn now_millis() -> Option<i64> {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .ok()
         .map(|d| d.as_millis() as i64)
 }
@@ -372,10 +372,10 @@ pub struct UndoTree {
     /// When each file was last read or written here. One that has changed
     /// since was saved by another process (the other app, open at the same
     /// time) and is read again before this one builds on it.
-    seen: HashMap<PathBuf, std::time::SystemTime>,
+    seen: HashMap<PathBuf, web_time::SystemTime>,
 }
 
-fn modified(path: &Path) -> Option<std::time::SystemTime> {
+fn modified(path: &Path) -> Option<web_time::SystemTime> {
     fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
@@ -388,7 +388,7 @@ impl UndoTree {
     /// format if that is what is there.
     pub fn load(path: &Path) -> io::Result<Self> {
         let backup = path.with_extension("v1.json");
-        if path.is_file() {
+        if crate::disk::is_file(path) {
             // Move the old file aside first: the directory takes its name,
             // and the data stays safe if the migration below fails midway.
             fs::rename(path, &backup)?;
@@ -396,7 +396,7 @@ impl UndoTree {
         fs::create_dir_all(path)?;
 
         let index_path = path.join(INDEX_FILE);
-        if index_path.exists() {
+        if crate::disk::exists(&index_path) {
             let mut tree = Self {
                 dir: Some(path.to_path_buf()),
                 index: read_json(&index_path)?,
@@ -410,7 +410,7 @@ impl UndoTree {
             dir: Some(path.to_path_buf()),
             ..Self::default()
         };
-        if backup.is_file() {
+        if crate::disk::is_file(&backup) {
             let old: legacy::UndoTree = read_json(&backup)?;
             for (name, history) in old.entries {
                 let id = tree.id_for(&name);
@@ -508,7 +508,7 @@ impl UndoTree {
         if !self.loaded.contains_key(id) {
             let file = self.dir.as_ref().map(|dir| dir.join(format!("{id}.json")));
             let from_disk = match &file {
-                Some(file) if file.exists() => read_json(file)
+                Some(file) if crate::disk::exists(file) => read_json(file)
                     .inspect_err(|e| eprintln!("Could not read history {}: {e}", file.display()))
                     .unwrap_or_default(),
                 _ => History::default(),

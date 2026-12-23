@@ -25,6 +25,10 @@ pub fn system_ui() -> &'static str {
         if cfg!(target_os = "macos") {
             return ".SystemUIFont".into();
         }
+        // A page has only the faces it was given.
+        if cfg!(target_family = "wasm") {
+            return SANS.into();
+        }
         std::process::Command::new("fc-match")
             .args(["-f", "%{family[0]}", "system-ui"])
             .output()

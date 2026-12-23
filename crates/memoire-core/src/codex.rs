@@ -521,7 +521,7 @@ pub fn list_entities(content_dir: &Path, binder: Option<&str>) -> Result<Vec<Ent
     let mut entities = Vec::new();
     for root in roots {
         let dir = content_dir.join(&root);
-        if !dir.is_dir() {
+        if !crate::disk::is_dir(&dir) {
             continue;
         }
         for file in fs::discover_files(&dir).map_err(|e| e.to_string())? {
@@ -559,26 +559,26 @@ pub fn save_entity(
         }
     }
     let existing = match original {
-        Some(original) => std::fs::read_to_string(content_dir.join(original)).ok(),
+        Some(original) => crate::disk::read_to_string(content_dir.join(original)).ok(),
         None => None,
     };
 
     let moving = original.is_some_and(|o| o != target);
     let case_only =
         original.is_some_and(|o| o != target && o.to_lowercase() == target.to_lowercase());
-    if (original.is_none() || moving) && target_path.exists() && !case_only {
+    if (original.is_none() || moving) && crate::disk::exists(&target_path) && !case_only {
         return Err(format!("\"{}\" is already in the codex", input.name.trim()));
     }
 
     let content = render_entity(input, existing.as_deref());
     if let Some(parent) = target_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        crate::disk::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     if let (true, Some(original)) = (moving, original) {
-        std::fs::rename(content_dir.join(original), &target_path).map_err(|e| e.to_string())?;
+        crate::disk::rename(content_dir.join(original), &target_path).map_err(|e| e.to_string())?;
         prune_empty_dirs(content_dir, original);
     }
-    std::fs::write(&target_path, &content).map_err(|e| e.to_string())?;
+    crate::disk::write(&target_path, &content).map_err(|e| e.to_string())?;
     Ok(parse_entity(&target, &content))
 }
 
@@ -587,7 +587,7 @@ pub fn delete_entity(content_dir: &Path, path: &str) -> Result<(), String> {
     if !is_codex_name(path) {
         return Err(format!("\"{path}\" is not a codex entry"));
     }
-    std::fs::remove_file(content_dir.join(path)).map_err(|e| e.to_string())?;
+    crate::disk::remove_file(content_dir.join(path)).map_err(|e| e.to_string())?;
     prune_empty_dirs(content_dir, path);
     Ok(())
 }
@@ -602,10 +602,10 @@ fn prune_empty_dirs(content_dir: &Path, path: &str) {
     };
     for end in (codex_at + 1..segments.len()).rev() {
         let dir = content_dir.join(segments[..end].join("/"));
-        let empty = std::fs::read_dir(&dir)
+        let empty = crate::disk::read_dir(&dir)
             .map(|mut d| d.next().is_none())
             .unwrap_or(false);
-        if !empty || std::fs::remove_dir(&dir).is_err() {
+        if !empty || crate::disk::remove_dir(&dir).is_err() {
             break;
         }
     }

@@ -1,11 +1,11 @@
+use crate::disk as fs;
 use crate::error::FileError;
 #[cfg(feature = "desktop")]
 use futures_util::{stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use web_time::SystemTime;
 
 pub const DEFAULT_EXTENSION: &str = "md";
 const MAX_READ_BYTES: u64 = 10 * 1024 * 1024; // 10 MB
@@ -133,7 +133,9 @@ fn scan_dir_recursive(
         let path = entry.path();
         let metadata = entry.metadata()?;
 
-        if path.is_file() && path.extension().and_then(OsStr::to_str) == Some(DEFAULT_EXTENSION) {
+        if crate::disk::is_file(&path)
+            && path.extension().and_then(OsStr::to_str) == Some(DEFAULT_EXTENSION)
+        {
             let modified = metadata.modified()?;
             found.push((path, modified, relative_dir.clone()));
         } else if metadata.is_dir() {
@@ -225,29 +227,7 @@ pub fn pretty_title(name: &str) -> String {
 /// (hidden, so watchers and the library pass over it), flushed to disk, then
 /// renamed over it.
 pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
-    use std::io::Write;
-    // Through a symlink to the file it names, or the rename would put a
-    // plain file where the link was.
-    let resolved = fs::canonicalize(path).ok();
-    let path = resolved.as_deref().unwrap_or(path);
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
-    let name = path
-        .file_name()
-        .ok_or_else(|| std::io::Error::other("no file name to write to"))?;
-    let mut tmp_name = std::ffi::OsString::from(".");
-    tmp_name.push(name);
-    tmp_name.push(format!(".{}.tmp", std::process::id()));
-    let tmp = dir.map_or_else(|| PathBuf::from(&tmp_name), |d| d.join(&tmp_name));
-    let written = (|| {
-        let mut file = fs::File::create(&tmp)?;
-        file.write_all(contents.as_ref())?;
-        file.sync_all()?;
-        fs::rename(&tmp, path)
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    written
+    crate::disk::write_atomic(path, contents)
 }
 
 /// `relative_dir` is the full chain of directory names (binder, then any nested
@@ -324,7 +304,7 @@ pub fn list_binders(directory: &Path) -> Result<Vec<String>, FileError> {
         let entry = entry?;
         let path = entry.path();
 
-        if path.is_dir() {
+        if crate::disk::is_dir(&path) {
             if let Some(name) = path.file_name().and_then(OsStr::to_str) {
                 // A top-level `Codex` folder is the shared codex, and a
                 // top-level `Images` the loose writings' pictures: neither is
@@ -404,7 +384,7 @@ pub fn move_file(directory: &Path, old_name: &str, new_name: &str) -> Result<Fil
     // A case-only change ("scene.md" -> "Scene.md") resolves to the same file on
     // case-insensitive filesystems (macOS, Windows), so it is not a clash.
     let case_only = old_name != new_name && old_name.to_lowercase() == new_name.to_lowercase();
-    if new_path.exists() && !case_only {
+    if crate::disk::exists(&new_path) && !case_only {
         return Err(FileError::AlreadyExists(new_name.to_string()));
     }
     if let Some(parent) = new_path.parent() {
@@ -791,7 +771,7 @@ mod fs_tests {
         fs::write(&target, "old").unwrap();
         std::os::unix::fs::symlink(&target, &link).unwrap();
         write_atomic(&link, "new").unwrap();
-        assert!(fs::symlink_metadata(&link)
+        assert!(std::fs::symlink_metadata(&link)
             .unwrap()
             .file_type()
             .is_symlink());

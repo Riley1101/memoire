@@ -96,12 +96,15 @@ impl ImportDialog {
     /// The system's picker, for files or for folders. Scrivener projects are
     /// files on macOS and folders elsewhere.
     fn pick(&mut self, directories: bool, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: !directories,
-            directories,
-            multiple: true,
-            prompt: Some("Choose".into()),
-        });
+        let chosen = crate::files::pick(
+            PathPromptOptions {
+                files: !directories,
+                directories,
+                multiple: true,
+                prompt: Some("Choose".into()),
+            },
+            cx,
+        );
         cx.spawn(async move |dialog, cx| {
             let paths = match chosen.await {
                 Ok(Ok(Some(paths))) => paths,
@@ -225,24 +228,28 @@ impl ImportDialog {
                     b.on_click(cx.listener(|dialog, _, _, cx| dialog.pick(false, cx)))
                 }),
             )
-            .child(
-                button(
-                    "pick-folder",
-                    Some(IconName::Folder),
-                    "Choose folder…",
-                    ButtonKind::Secondary,
-                    !busy,
-                    theme,
+            .when(crate::files::CAN_PICK_FOLDERS, |row| {
+                row.child(
+                    button(
+                        "pick-folder",
+                        Some(IconName::Folder),
+                        "Choose folder…",
+                        ButtonKind::Secondary,
+                        !busy,
+                        theme,
+                    )
+                    .flex_1()
+                    .when(!busy, |b| {
+                        b.on_click(cx.listener(|dialog, _, _, cx| dialog.pick(true, cx)))
+                    }),
                 )
-                .flex_1()
-                .when(!busy, |b| {
-                    b.on_click(cx.listener(|dialog, _, _, cx| dialog.pick(true, cx)))
-                }),
-            );
+            });
         let list: AnyElement = if self.sources.is_empty() {
             div()
                 .meta(theme)
-                .child(if cfg!(target_os = "macos") {
+                .child(if !crate::files::CAN_PICK_FOLDERS {
+                    "Or drop them on the page."
+                } else if cfg!(target_os = "macos") {
                     "Or drop them here. Scrivener projects are chosen with “Choose files…”."
                 } else {
                     "Or drop them here. Scrivener projects are folders: choose them with “Choose folder…”."
@@ -611,7 +618,7 @@ fn describe(path: &Path) -> &'static str {
         "Rich text"
     } else if ext("md") || ext("markdown") || ext("txt") {
         "Text"
-    } else if path.is_dir() {
+    } else if memoire_core::disk::is_dir(path) {
         "Folder"
     } else {
         "Not supported"

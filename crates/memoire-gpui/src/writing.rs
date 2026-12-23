@@ -11,7 +11,6 @@ use std::path::Path;
 use crate::editor::{EditorView, SaveStatus};
 use crate::find_bar::{FindBar, FindBarEvent, FindNext, FindPrevious, OpenFind, OpenReplace};
 use crate::icons::IconName;
-use crate::library;
 use crate::stats::{StatsEvent, StatsPopover};
 use crate::store::Store;
 use crate::theme;
@@ -20,9 +19,9 @@ use crate::ui::{Chrome, Tooltip, tb_btn};
 /// Paper's byline, as md-editor builds it: the folder, then when the writing
 /// was last modified (`Dec 15, 12:48 PM`).
 pub fn byline(path: &Path, content_dir: Option<&Path>) -> String {
-    let modified = std::fs::metadata(path)
+    let modified = memoire_core::disk::metadata(path)
         .and_then(|m| m.modified())
-        .map(chrono::DateTime::<chrono::Local>::from)
+        .map(crate::time::local)
         .unwrap_or_else(|_| chrono::Local::now());
     let when = format!(
         "{}, {}",
@@ -42,6 +41,17 @@ pub fn byline(path: &Path, content_dir: Option<&Path>) -> String {
         Some(folder) => format!("{folder} · {when}"),
         None => when,
     }
+}
+
+/// How wide the window must be for the library to dock beside the screen;
+/// narrower, it opens over it as a sheet.
+pub const DOCK_WIDTH: f32 = 1024.;
+
+/// Whether the library panel docks beside a writing: the writer opened it
+/// (`libraryOpen`), and the window is wide enough. Home always docks it when
+/// there's room.
+pub fn docked_beside_writing(store: &Store, window: &gpui::Window) -> bool {
+    store.get("libraryOpen") == Some("true") && window.viewport_size().width >= px(DOCK_WIDTH)
 }
 
 pub struct WritingScreen {
@@ -233,15 +243,16 @@ impl WritingScreen {
                             .child(item(
                                 "history",
                                 "History",
-                                crate::keymap::hint(&crate::shell::ToggleHistory, cx)
+                                crate::keymap::hint(&crate::actions::ToggleHistory, cx)
                                     .unwrap_or_default(),
-                                || Box::new(crate::shell::ToggleHistory),
+                                || Box::new(crate::actions::ToggleHistory),
                             ))
                             .child(item(
                                 "export",
                                 "Export…",
-                                crate::keymap::hint(&crate::shell::Export, cx).unwrap_or_default(),
-                                || Box::new(crate::shell::Export),
+                                crate::keymap::hint(&crate::actions::Export, cx)
+                                    .unwrap_or_default(),
+                                || Box::new(crate::actions::Export),
                             )),
                     ),
                 )
@@ -268,7 +279,7 @@ impl Render for WritingScreen {
         let l = theme.layout();
         let store = cx.global::<Store>();
         let outline_open = store.get("outlineOpen") == Some("true");
-        let docked = library::docked_beside_writing(store, window);
+        let docked = docked_beside_writing(store, window);
         let library_open = store.get("libraryOpen") == Some("true") && !self.history_open;
         let (name, words, selected, status, library_name) = {
             let editor = self.editor.read(cx);
@@ -311,7 +322,7 @@ impl Render for WritingScreen {
                 let (colour, tip): (gpui::Hsla, SharedString) = match &status {
                     SaveStatus::Saved(at) => (
                         gpui::Hsla::from(c.success).opacity(0.7),
-                        format!("Saved {}", crate::home::when(*at)).into(),
+                        format!("Saved {}", crate::time::when(*at)).into(),
                     ),
                     _ => (c.placeholder.into(), "Editing…".into()),
                 };
@@ -365,12 +376,12 @@ impl Render for WritingScreen {
                             IconName::ArrowLeft,
                             crate::keymap::with_hint(
                                 &format!("Back to {back}"),
-                                &crate::shell::GoBack,
+                                &crate::actions::GoBack,
                                 cx,
                             ),
                         )
                         .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(crate::shell::GoBack), cx)
+                            window.dispatch_action(Box::new(crate::actions::GoBack), cx)
                         })
                         .render(&theme),
                     )
@@ -378,12 +389,12 @@ impl Render for WritingScreen {
                         tb_btn(
                             "library",
                             IconName::PanelLeft,
-                            crate::keymap::with_hint("Library", &crate::shell::ToggleLibrary, cx),
+                            crate::keymap::with_hint("Library", &crate::actions::ToggleLibrary, cx),
                         )
                         // Docked beside the paper, or open over it as a sheet.
                         .pressed(library_open)
                         .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(crate::shell::ToggleLibrary), cx)
+                            window.dispatch_action(Box::new(crate::actions::ToggleLibrary), cx)
                         })
                         .render(&theme),
                     ),
@@ -423,11 +434,15 @@ impl Render for WritingScreen {
                         tb_btn(
                             "scene",
                             IconName::PanelRight,
-                            crate::keymap::with_hint("Scene panel", &crate::shell::ToggleScene, cx),
+                            crate::keymap::with_hint(
+                                "Scene panel",
+                                &crate::actions::ToggleScene,
+                                cx,
+                            ),
                         )
                         .pressed(outline_open)
                         .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(crate::shell::ToggleScene), cx)
+                            window.dispatch_action(Box::new(crate::actions::ToggleScene), cx)
                         })
                         .render(&theme),
                     )
@@ -553,10 +568,10 @@ impl Render for WritingScreen {
                             .text_color(c.foreground)
                             .raised(&theme)
                             .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(crate::shell::OpenPalette), cx)
+                                window.dispatch_action(Box::new(crate::actions::OpenPalette), cx)
                             })
                             .child(
-                                crate::keymap::hint(&crate::shell::OpenPalette, cx)
+                                crate::keymap::hint(&crate::actions::OpenPalette, cx)
                                     .unwrap_or_default(),
                             ),
                     ),

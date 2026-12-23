@@ -529,7 +529,11 @@ impl Palette {
                 choice: Choice::Import,
             });
         }
-        if !query.is_empty() && matches("publish sync push upload backup cloud github dropbox") {
+        // Cloud sync is the desktop's.
+        if cfg!(feature = "desktop")
+            && !query.is_empty()
+            && matches("publish sync push upload backup cloud github dropbox")
+        {
             rows.push(Row {
                 group: "Library",
                 icon: IconName::UploadCloud,
@@ -835,7 +839,7 @@ fn search(query: &str, files: Vec<(String, PathBuf)>) -> Vec<Hit> {
     };
     let mut contents: Vec<(String, String)> = files
         .into_iter()
-        .filter_map(|(name, path)| Some((name, std::fs::read_to_string(path).ok()?)))
+        .filter_map(|(name, path)| Some((name, memoire_core::disk::read_to_string(path).ok()?)))
         .collect();
     contents.sort_by(|a, b| a.0.cmp(&b.0));
     search_contents(&regex, contents)

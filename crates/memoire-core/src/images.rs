@@ -42,7 +42,7 @@ pub fn is_image_name(name: &str) -> bool {
 /// and path. What Dropbox sync carries besides writings.
 pub fn list(root: &Path) -> io::Result<Vec<(String, PathBuf)>> {
     let mut folders = vec![IMAGES_DIR.to_string()];
-    for entry in std::fs::read_dir(root)? {
+    for entry in crate::disk::read_dir(root)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if entry.file_type()?.is_dir() && !name.starts_with('.') && name != IMAGES_DIR {
@@ -51,7 +51,7 @@ pub fn list(root: &Path) -> io::Result<Vec<(String, PathBuf)>> {
     }
     let mut found = Vec::new();
     for folder in folders {
-        let Ok(entries) = std::fs::read_dir(root.join(&folder)) else {
+        let Ok(entries) = crate::disk::read_dir(root.join(&folder)) else {
             continue;
         };
         for entry in entries {
@@ -88,13 +88,13 @@ pub fn save(root: &Path, writing: &str, bytes: &[u8], hint: &str) -> io::Result<
     let name = format!("{}-{}.{extension}", slug(hint), &digest[..6]);
     let dir = images_dir_for(writing);
     let folder = root.join(&dir);
-    std::fs::create_dir_all(&folder)?;
+    crate::disk::create_dir_all(&folder)?;
     let path = folder.join(&name);
-    if !path.exists() {
+    if !crate::disk::exists(&path) {
         // Written aside and renamed, so a picture is never half there.
         let partial = folder.join(format!(".{name}.partial"));
-        std::fs::write(&partial, bytes)?;
-        std::fs::rename(&partial, &path)?;
+        crate::disk::write(&partial, bytes)?;
+        crate::disk::rename(&partial, &path)?;
     }
     Ok(link(dir_of(writing), &format!("{dir}/{name}")))
 }
@@ -109,7 +109,7 @@ pub fn save(root: &Path, writing: &str, bytes: &[u8], hint: &str) -> io::Result<
 /// (which can be restored), or in any version in the history at `history`.
 /// Matched by file name, which the hash makes unique.
 pub fn remove_unused(root: &Path, history: Option<&Path>) -> io::Result<Vec<(String, PathBuf)>> {
-    let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 60 * 60);
+    let day_ago = web_time::SystemTime::now() - web_time::Duration::from_secs(24 * 60 * 60);
     let mut unused: Vec<(String, PathBuf)> = list(root)?
         .into_iter()
         .filter(|(_, path)| {
@@ -118,7 +118,7 @@ pub fn remove_unused(root: &Path, history: Option<&Path>) -> io::Result<Vec<(Str
                 .is_some_and(is_saved_name)
         })
         .filter(|(_, path)| {
-            std::fs::metadata(path)
+            crate::disk::metadata(path)
                 .and_then(|m| m.modified())
                 .is_ok_and(|modified| modified < day_ago)
         })
@@ -137,7 +137,7 @@ pub fn remove_unused(root: &Path, history: Option<&Path>) -> io::Result<Vec<(Str
     let mut writings = Vec::new();
     markdown_files(root, &mut writings);
     for path in writings {
-        if let Ok(text) = std::fs::read_to_string(&path) {
+        if let Ok(text) = crate::disk::read_to_string(&path) {
             keep_used(&mut unused, &text);
         }
     }
@@ -155,7 +155,7 @@ pub fn remove_unused(root: &Path, history: Option<&Path>) -> io::Result<Vec<(Str
         }
     }
     for (_, path) in &unused {
-        std::fs::remove_file(path)?;
+        crate::disk::remove_file(path)?;
     }
     Ok(unused)
 }
@@ -174,14 +174,14 @@ fn is_saved_name(name: &str) -> bool {
 /// Every Markdown file under `dir`, the trash's included; other hidden
 /// folders (`.git`) are skipped.
 fn markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = crate::disk::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if path.is_dir() {
+        if crate::disk::is_dir(&path) {
             if !name.starts_with('.') || name == crate::trash::TRASH_DIR {
                 markdown_files(&path, out);
             }
@@ -306,9 +306,9 @@ pub fn relink(
             .map(|(_, file)| file.to_string());
         if let Some(file) = elsewhere {
             let home = format!("{}/{file}", images_dir_for(new_name));
-            let copied = root.join(&home).exists()
-                || std::fs::create_dir_all(root.join(images_dir_for(new_name)))
-                    .and_then(|()| std::fs::copy(root.join(&target), root.join(&home)))
+            let copied = crate::disk::exists(root.join(&home))
+                || crate::disk::create_dir_all(root.join(images_dir_for(new_name)))
+                    .and_then(|()| crate::disk::copy(root.join(&target), root.join(&home)))
                     .is_ok();
             if copied {
                 target = home;
@@ -323,7 +323,7 @@ pub fn relink(
 /// joined into one. Links to files that aren't there are left alone.
 pub fn absolutize(writing_dir: &Path, markdown: &str) -> String {
     let fresh = rewrite_images(markdown, |dest| {
-        let file = resolve(writing_dir, dest).filter(|file| file.is_file())?;
+        let file = resolve(writing_dir, dest).filter(|file| crate::disk::is_file(file))?;
         // Forward slashes: a backslash would escape the next character.
         let file = file.to_string_lossy().replace('\\', "/");
         Some(if file.contains([' ', '(', ')']) {

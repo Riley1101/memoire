@@ -6542,6 +6542,7 @@ dependencies = [
  "surrealdb",
  "tempfile",
  "thiserror 2.0.20",
+ "time",
  "tokio",
  "tokio-util",
  "typst",
@@ -6549,6 +6550,7 @@ dependencies = [
  "typst-layout",
  "typst-pdf",
  "uuid",
+ "web-time",
  "zip 9.7.0",
 ]
 
@@ -6556,15 +6558,18 @@ dependencies = [
 name = "memoire-gpui"
 version = "0.4.0"
 dependencies = [
+ "anyhow",
  "arboard",
  "cargo-packager-updater",
  "chrono",
  "dirs 6.0.0",
  "editor-core",
+ "futures-channel",
  "gpui",
  "gpui_platform",
  "image",
  "interprocess",
+ "js-sys",
  "libc",
  "memoire-core",
  "regex",
@@ -6576,8 +6581,28 @@ dependencies = [
  "tempfile",
  "tokio",
  "unicode-segmentation",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "web-time",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "memoire-web"
+version = "0.4.0"
+dependencies = [
+ "futures-channel",
+ "gpui",
+ "gpui_platform",
+ "gpui_platform_web",
+ "js-sys",
+ "memoire-core",
+ "memoire-gpui",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -12283,6 +12308,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cdb87b95ec50ddfa440816d227a17b2ccbdda963a316a727fda0fc4334f7d134"
 dependencies = [
  "deranged",
+ "js-sys",
  "libc",
  "num-conv",
  "num_threads",

@@ -1,7 +1,7 @@
 use super::error::ConfigurationError;
 use super::utils;
+use crate::disk as fs;
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Where writing is synced to. Only one backend is active at a time — the
@@ -70,12 +70,12 @@ impl AppConfig {
     pub fn init_default_config(path: &str) -> Result<(), ConfigurationError> {
         let config_path = Path::new(path);
 
-        if config_path.exists() {
+        if crate::disk::exists(config_path) {
             return Ok(());
         }
 
         if let Some(parent) = config_path.parent() {
-            if !parent.exists() {
+            if !crate::disk::exists(parent) {
                 fs::create_dir_all(parent)?;
             }
         }
@@ -101,12 +101,12 @@ impl AppConfig {
             config.sync_provider = SyncProvider::Github;
         }
 
-        if !config.content_directory.exists() {
+        if !crate::disk::exists(&config.content_directory) {
             fs::create_dir_all(&config.content_directory)?;
         }
 
         if let Some(parent) = config.undotree_dir.parent() {
-            if !parent.exists() {
+            if !crate::disk::exists(parent) {
                 fs::create_dir_all(parent)?;
             }
         }

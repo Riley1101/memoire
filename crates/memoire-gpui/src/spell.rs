@@ -135,8 +135,8 @@ fn system_dictionary() -> Option<Dictionary> {
     ]
     .iter()
     .find_map(|dir| {
-        let aff = std::fs::read_to_string(format!("{dir}/{locale}.aff")).ok()?;
-        let dic = std::fs::read_to_string(format!("{dir}/{locale}.dic")).ok()?;
+        let aff = memoire_core::disk::read_to_string(format!("{dir}/{locale}.aff")).ok()?;
+        let dic = memoire_core::disk::read_to_string(format!("{dir}/{locale}.dic")).ok()?;
         Dictionary::new(&aff, &dic).ok()
     })
 }

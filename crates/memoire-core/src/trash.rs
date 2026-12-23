@@ -18,11 +18,11 @@
 //! The id keeps two writings of the same name, deleted at different times,
 //! from colliding.
 
+use crate::disk as fs;
 use crate::error::FileError;
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 /// Directory, relative to the content directory, that holds deleted items.
 /// The leading dot is what keeps it out of every listing and every scan.
@@ -71,7 +71,7 @@ fn new_id(trash_root: &Path) -> String {
         .unwrap_or(0);
     let mut id = stamp.to_string();
     let mut n = 1;
-    while trash_root.join(&id).exists() {
+    while crate::disk::exists(trash_root.join(&id)) {
         id = format!("{stamp}-{n}");
         n += 1;
     }
@@ -96,7 +96,7 @@ fn payload_path(entry_dir: &Path, original_path: &str) -> PathBuf {
 }
 
 fn count_markdown(path: &Path) -> usize {
-    if path.is_file() {
+    if crate::disk::is_file(path) {
         return 1;
     }
     let Ok(entries) = fs::read_dir(path) else {
@@ -106,7 +106,7 @@ fn count_markdown(path: &Path) -> usize {
         .filter_map(Result::ok)
         .map(|e| {
             let p = e.path();
-            if p.is_dir() {
+            if crate::disk::is_dir(&p) {
                 count_markdown(&p)
             } else if p.extension().and_then(|x| x.to_str()) == Some(crate::fs::DEFAULT_EXTENSION) {
                 1
@@ -125,7 +125,7 @@ pub fn send_to_trash(
     kind: TrashKind,
 ) -> Result<TrashEntry, FileError> {
     let source = crate::fs::resolve_in(content_dir, relative)?;
-    if !source.exists() {
+    if !crate::disk::exists(&source) {
         return Err(FileError::InvalidPath(relative.to_string()));
     }
 
@@ -145,7 +145,7 @@ pub fn send_to_trash(
     // filesystems it fails, so fall back to copy-then-remove.
     if fs::rename(&source, &target).is_err() {
         copy_recursive(&source, &target)?;
-        if source.is_dir() {
+        if crate::disk::is_dir(&source) {
             fs::remove_dir_all(&source)?;
         } else {
             fs::remove_file(&source)?;
@@ -176,7 +176,7 @@ fn read_meta(entry_dir: &Path) -> Option<TrashEntry> {
 }
 
 fn copy_recursive(from: &Path, to: &Path) -> Result<(), FileError> {
-    if from.is_dir() {
+    if crate::disk::is_dir(from) {
         fs::create_dir_all(to)?;
         for entry in fs::read_dir(from)? {
             let entry = entry?;
@@ -194,12 +194,12 @@ fn copy_recursive(from: &Path, to: &Path) -> Result<(), FileError> {
 /// Everything in the trash, most recently deleted first.
 pub fn list(content_dir: &Path) -> Result<Vec<TrashEntry>, FileError> {
     let root = trash_root(content_dir);
-    if !root.exists() {
+    if !crate::disk::exists(&root) {
         return Ok(Vec::new());
     }
     let mut entries: Vec<TrashEntry> = fs::read_dir(&root)?
         .filter_map(Result::ok)
-        .filter(|e| e.path().is_dir())
+        .filter(|e| crate::disk::is_dir(e.path()))
         .filter_map(|e| read_meta(&e.path()))
         .collect();
     entries.sort_by(|a, b| b.deleted_at.cmp(&a.deleted_at));
@@ -209,7 +209,7 @@ pub fn list(content_dir: &Path) -> Result<Vec<TrashEntry>, FileError> {
 /// Where a restore would put `entry`, avoiding a name already in use. Returns
 /// the content-relative path.
 fn free_restore_path(content_dir: &Path, original: &str) -> String {
-    if !content_dir.join(original).exists() {
+    if !crate::disk::exists(content_dir.join(original)) {
         return original.to_string();
     }
     let path = Path::new(original);
@@ -230,7 +230,7 @@ fn free_restore_path(content_dir: &Path, original: &str) -> String {
         } else {
             format!("{parent}/{base}")
         };
-        if !content_dir.join(&candidate).exists() {
+        if !crate::disk::exists(content_dir.join(&candidate)) {
             return candidate;
         }
     }
@@ -244,7 +244,7 @@ pub fn restore(content_dir: &Path, id: &str) -> Result<String, FileError> {
     let entry = read_meta(&entry_dir).ok_or_else(|| FileError::InvalidPath(id.to_string()))?;
 
     let source = payload_path(&entry_dir, &entry.original_path);
-    if !source.exists() {
+    if !crate::disk::exists(&source) {
         return Err(FileError::InvalidPath(entry.original_path.clone()));
     }
 
@@ -268,7 +268,7 @@ fn entry_dir_of(content_dir: &Path, id: &str) -> Result<PathBuf, FileError> {
         return Err(FileError::InvalidPath(id.to_string()));
     }
     let dir = trash_root(content_dir).join(id);
-    if !dir.is_dir() {
+    if !crate::disk::is_dir(&dir) {
         return Err(FileError::InvalidPath(id.to_string()));
     }
     Ok(dir)

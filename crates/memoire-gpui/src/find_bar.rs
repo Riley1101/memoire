@@ -246,7 +246,7 @@ impl Render for FindBar {
             .find_count()
             .map_or(0, |count| count.total);
         let has_matches = total > 0 && self.error.is_none();
-        let alt = if cfg!(target_os = "macos") {
+        let alt = if crate::keymap::is_mac() {
             "⌥"
         } else {
             "Alt+"

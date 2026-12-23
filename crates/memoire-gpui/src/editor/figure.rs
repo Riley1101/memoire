@@ -470,7 +470,7 @@ impl EditorView {
         let mut links = Vec::new();
         for path in paths {
             let hint = path.file_name().and_then(|n| n.to_str()).unwrap_or("image");
-            match std::fs::read(path) {
+            match memoire_core::disk::read(path) {
                 Ok(bytes) => links.extend(self.store_image(&bytes, hint, cx)),
                 Err(error) => toast::show(
                     Toast::error("Couldn't read that picture")
@@ -504,12 +504,15 @@ impl EditorView {
     /// Asks for pictures; with `replace`, one, to put in place of the
     /// figure in that block.
     fn choose_image(&mut self, multiple: bool, replace: Option<BlockId>, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple,
-            prompt: Some("Add".into()),
-        });
+        let chosen = crate::files::pick(
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple,
+                prompt: Some("Add".into()),
+            },
+            cx,
+        );
         cx.spawn(async move |editor, cx| {
             let paths = match chosen.await {
                 Ok(Ok(Some(paths))) => paths,
@@ -621,7 +624,7 @@ impl EditorView {
             return;
         };
         let hint = path.file_name().and_then(|n| n.to_str()).unwrap_or("image");
-        let bytes = match std::fs::read(path) {
+        let bytes = match memoire_core::disk::read(path) {
             Ok(bytes) => bytes,
             Err(error) => {
                 toast::show(
@@ -654,7 +657,9 @@ impl EditorView {
         if let Some(address) = memoire_core::images::web_address(&image.source) {
             return cx.open_url(address);
         }
-        let file = self.image_file(&image.source).filter(|file| file.exists());
+        let file = self
+            .image_file(&image.source)
+            .filter(|file| memoire_core::disk::exists(file));
         match file {
             Some(file) => cx.reveal_path(&file),
             None => toast::show(Toast::error("That picture's file isn't there"), cx),

@@ -22,7 +22,8 @@ crates/
   editor-core/          the engine, unchanged (moved from src-tauri/crates/)
   memoire-core/         backend with no Tauri in it: AppState, writings, history,
                         codex, search, export, sync, indexer, AI workers
-  memoire-gpui/         the new app
+  memoire-gpui/         the new app; without its `desktop` feature, the editor
+  web/                  the app in a web page (WebAssembly), for the website
 src-tauri/              Tauri shell: commands, editor wire format, window wiring
 src/                    Svelte UI, frozen as the behaviour reference
 ```
@@ -770,3 +771,43 @@ add one, and a continuity check: the assistant reads the scene against the
 sheets of the entries it names and lists each clash, which opens its sheet.
 
 Type to find is in ⌘K.
+
+## The web build
+
+`crates/web` puts the whole app in a web page, for the website's `/write`:
+home, the library sidebar, binders, the codex, settings, history, import and
+export, the same screens as the desktop's. `crates/web/build.sh` builds it
+with the `web` profile (size first) and `wasm-bindgen --target web` into
+`memoire-web/public/write/` beside this repo. GPUI draws into a canvas:
+WebGPU, else WebGL 2. One thread, so the site needs no COOP/COEP headers.
+
+- **The disk.** Code that runs in both reads and writes through
+  `memoire_core::disk`, never `std::fs`, and asks `disk::exists(&path)`, never
+  `path.exists()`. On the desktop it is `std::fs`. In a browser it is a tree
+  in memory (`disk/memory.rs`, with `std::fs`'s calls and errors): the web
+  crate fills it from IndexedDB before the app starts and writes back what
+  changed after each change (`take_changes`, `idb.js`). The library is at
+  `/library`, its history at `/history`. Clocks are `web_time`'s (`std`'s on
+  the desktop): `std`'s `SystemTime::now()` panics in a browser.
+- **What's desktop-only.** The `desktop` feature (default) keeps cloud sync
+  (git, Dropbox), AI (its key is in the keychain), the updater, "Open with",
+  the log, the macOS menu bar, the Tauri settings import and PDF (Typst).
+  Without it Settings has no Cloud sync pane, Storage says where the library
+  is kept, and export has no PDF.
+- **Files in and out** (`memoire-gpui/src/files.rs`). The browser's picker
+  hands over bytes: they go on the disk under `/uploads`, and their paths
+  there back to import or "Insert image…". It picks no folders. An export is
+  written under `/downloads`, downloaded, and removed. Files dropped on the
+  page go in the same way (`openFiles`), then to the shell as "Open with"
+  would send them. Nothing shows in a file manager.
+- **The bridge** is `start(mount)`, which resolves once the app shows, and
+  `openFiles(files)`. The page going out of sight saves the open writing at
+  once. Settings live in `localStorage` under `memoire:settings`.
+- Only the page's paste event can read the clipboard, so the web build binds
+  no paste keys: the browser's paste reaches the editor's input handler,
+  which pastes as ⌘V does (text read as Markdown; no HTML). Mac keys or not
+  is the visitor's (`keymap::is_mac`). Pictures from the web aren't fetched.
+- The ❧ and ✓ the desktop finds among system fonts come from a two-glyph cut
+  of Noto Sans Symbols 2 (`crates/web/assets/fonts`, OFL). CJK and emoji the
+  bundled fonts lack fall back to the browser's fonts.
+- Size: 15 MB, 4.8 MB gzipped, before `wasm-opt`.

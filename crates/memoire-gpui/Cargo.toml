@@ -41,6 +41,8 @@ desktop = [
 [dependencies]
 dirs = "6"
 editor-core = { path = "../editor-core" }
+# What the file picker answers with: GPUI's own channel.
+futures-channel = "0.3"
 memoire-core = { path = "../memoire-core", default-features = false }
 chrono = "0.4"
 gpui = "0.3"
@@ -59,9 +61,30 @@ arboard = { version = "3.7", default-features = false, features = ["wayland-data
 cargo-packager-updater = { version = "0.2.3", optional = true }
 interprocess = { version = "2.4.11", default-features = false, optional = true }
 
-# The local time (the day's word count), read from the browser's clock.
+# The local time (the day's word count), read from the browser's clock;
+# whether the visitor's keys are a Mac's; the browser's file picker, and its
+# downloads (`files.rs`).
 [target.'cfg(target_family = "wasm")'.dependencies]
+anyhow = "1"
 chrono = { version = "0.4", features = ["wasmbind"] }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "Blob",
+    "Document",
+    "Element",
+    "EventTarget",
+    "File",
+    "FileList",
+    "HtmlAnchorElement",
+    "HtmlElement",
+    "HtmlInputElement",
+    "Navigator",
+    "Url",
+    "Window",
+    "console",
+] }
 
 # The log: pointing the error stream at its file.
 [target.'cfg(unix)'.dependencies]

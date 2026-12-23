@@ -4,7 +4,7 @@
 
 use gpui::{
     App, AppContext, BorrowAppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, Styled, Subscription, Window, actions, div, px,
+    MouseButton, ParentElement, Render, Styled, Subscription, Window, div, px,
 };
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -27,36 +27,7 @@ use crate::trash::{TrashEvent, TrashScreen};
 use crate::versions::Versions;
 use crate::writing::{self, WritingScreen};
 
-actions!(
-    shell,
-    [
-        OpenPalette,
-        GoHome,
-        GoBack,
-        NewWriting,
-        ToggleHistory,
-        ToggleLibrary,
-        ToggleScene,
-        Escape,
-        ToggleFocusMode,
-        Export,
-        /// Writing from elsewhere: Word, Scrivener, RTF, Markdown, text.
-        Import,
-        LargerText,
-        SmallerText,
-        /// The writing's text back to its usual size.
-        ResetText,
-        /// Closes the open writing, back to the folder it's in.
-        CloseWriting,
-        OpenSettings,
-        /// The keyboard shortcuts, over whatever is showing.
-        ShowShortcuts,
-        /// The open writing's saved version before this one.
-        PreviousVersion,
-        /// The saved version after this one, on its newest branch.
-        NextVersion,
-    ]
-);
+pub use crate::actions::*;
 
 pub struct Shell {
     /// The library's root folder.
@@ -115,8 +86,11 @@ impl Shell {
         let home = cx.new(|cx| HomeScreen::new(library.clone(), shell, cx));
         let toasts = crate::toast::init(cx);
         // The sidebar's Publish row follows the sync state.
-        let sync = crate::sync::init(cx);
-        cx.observe(&sync, |_, _, cx| cx.notify()).detach();
+        #[cfg(feature = "desktop")]
+        {
+            let sync = crate::sync::init(cx);
+            cx.observe(&sync, |_, _, cx| cx.notify()).detach();
+        }
         Self {
             content_dir,
             history_dir,
@@ -534,6 +508,17 @@ impl Shell {
         self.go_home(folder, window, cx);
     }
 
+    /// Saves the open writing, if it has changes, and leaves it open: for a
+    /// browser's page going out of sight, which may be the last it's seen.
+    /// False if it couldn't be saved.
+    pub fn save_writing(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(screen) = &self.writing else {
+            return true;
+        };
+        let editor = screen.read(cx).editor().clone();
+        editor.update(cx, |editor, cx| editor.save_if_dirty(cx))
+    }
+
     /// Closes the open writing, saving it first: whether one was open. A
     /// writing that couldn't be saved stays open, its error showing, rather
     /// than go with its edits.
@@ -699,7 +684,9 @@ impl Shell {
             Choice::Shortcuts => self.open_shortcuts(window, cx),
             Choice::Export => self.open_export(window, cx),
             Choice::Import => self.open_import(Vec::new(), window, cx),
-            Choice::Publish => {
+            Choice::Publish =>
+            {
+                #[cfg(feature = "desktop")]
                 if let Some(sync) = crate::sync::sync(cx) {
                     sync.update(cx, |sync, cx| sync.publish(cx));
                 }
@@ -753,7 +740,7 @@ impl Shell {
                 .writings
                 .iter()
                 .any(|w| w.name.eq_ignore_ascii_case(name))
-                || root.join(name).exists()
+                || memoire_core::disk::exists(root.join(name))
         };
         let mut name = name_for(title);
         let mut n = 1;
@@ -764,15 +751,8 @@ impl Shell {
         let path = root.join(&name);
         let made = path
             .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|_| {
-                use std::io::Write;
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&path)?
-                    .write_all(text.as_bytes())
-            });
+            .map_or(Ok(()), memoire_core::disk::create_dir_all)
+            .and_then(|_| memoire_core::disk::write_new(&path, text));
         if let Err(error) = made {
             toast::show(
                 Toast::error("Couldn't make the writing").description(error.to_string()),
@@ -915,7 +895,7 @@ impl Shell {
         };
         let mut path = path_for(base);
         let mut n = 1;
-        while root.join(&path).exists() {
+        while memoire_core::disk::exists(root.join(&path)) {
             n += 1;
             path = path_for(&format!("{base} {n}"));
         }
@@ -1003,7 +983,7 @@ impl Shell {
             return false;
         }
         let moved = if folder {
-            if root.join(to).exists() && !from.eq_ignore_ascii_case(to) {
+            if memoire_core::disk::exists(root.join(to)) && !from.eq_ignore_ascii_case(to) {
                 Err(format!(
                     "There's already one called “{}”.",
                     to.rsplit('/').next().unwrap_or(to)
@@ -1163,7 +1143,8 @@ impl Shell {
     pub fn open_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         // Launch paths are canonical; the library's root may not be.
         let roots = self.content_dir.clone().map(|root| {
-            let canonical = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+            let canonical =
+                memoire_core::disk::canonicalize(&root).unwrap_or_else(|_| root.clone());
             (root, canonical)
         });
         let mut writing = None;
@@ -1174,7 +1155,7 @@ impl Shell {
                 .and_then(|(root, canonical)| Some(root.join(path.strip_prefix(canonical).ok()?)));
             match inside {
                 Some(path) => {
-                    if writing.is_none() && path.is_file() {
+                    if writing.is_none() && memoire_core::disk::is_file(&path) {
                         writing = Some(path);
                     }
                 }
@@ -1480,7 +1461,10 @@ impl Render for Shell {
             && !self.focus_mode
             && self.settings.is_none()
             && !codex_showing;
+        #[cfg(feature = "desktop")]
         let sync = crate::sync::sync(cx).map(|sync| sync.read(cx).target());
+        #[cfg(not(feature = "desktop"))]
+        let sync = None;
         let palette_key = crate::keymap::hint(&OpenPalette, cx).unwrap_or_default();
         let sidebar = docked.then(|| {
             library::sidebar(
@@ -1777,7 +1761,7 @@ fn relink_images(root: &Path, from: &str, to: &str, folder: bool, cx: &mut App) 
 /// the file.
 pub(crate) fn read_writing(name: &str, path: &Path, cx: &mut App) -> std::io::Result<String> {
     let version = cx.update_global::<Versions, _>(|versions, _| versions.current(name));
-    version.map_or_else(|| std::fs::read_to_string(path), Ok)
+    version.map_or_else(|| memoire_core::disk::read_to_string(path), Ok)
 }
 
 #[cfg(test)]

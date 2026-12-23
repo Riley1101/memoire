@@ -163,6 +163,8 @@ pub struct EditorView {
     editor: Editor,
     /// Where `Save` writes; `None` for a document that has no file.
     path: Option<PathBuf>,
+    /// What a writing with no file is called (the web page's), if anything.
+    untitled_name: Option<String>,
     focus: FocusHandle,
     composition: Option<Composition>,
     /// Each text block's layout from the last frame, for hit-testing. Filled
@@ -374,6 +376,7 @@ impl EditorView {
         Self {
             editor,
             path,
+            untitled_name: None,
             focus: cx.focus_handle(),
             composition: None,
             layouts: Rc::default(),
@@ -873,7 +876,14 @@ impl EditorView {
                 let n = n.to_string_lossy();
                 n.strip_suffix(".md").unwrap_or(&n).trim().to_string()
             })
+            .or_else(|| self.untitled_name.clone())
             .unwrap_or_default()
+    }
+
+    /// Names a writing that has no file, for its title.
+    pub fn set_name(&mut self, name: String, cx: &mut Context<Self>) {
+        self.untitled_name = Some(name.trim().to_string()).filter(|n| !n.is_empty());
+        cx.notify();
     }
 
     /// Words in the writing, counted once per revision.
@@ -1914,6 +1924,12 @@ impl EditorView {
     /// the main thread: when this app owns the clipboard, it has to answer.
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         let item = cx.read_from_clipboard();
+        self.paste_item(item, cx);
+    }
+
+    /// Pastes what was copied: a picture as a figure, text as Markdown (or
+    /// the system clipboard's HTML, converted, when it has some).
+    pub(super) fn paste_item(&mut self, item: Option<ClipboardItem>, cx: &mut Context<Self>) {
         // A picture with no text alongside: a screenshot, a copied image.
         let picture = item.as_ref().and_then(|item| {
             item.entries().iter().find_map(|entry| match entry {
@@ -1981,6 +1997,25 @@ impl EditorView {
         self.save_now(cx);
     }
 
+    /// The writing as its file holds it: the body as the engine writes it,
+    /// under the front matter as the scene panel last left it.
+    pub fn file_text(&self) -> String {
+        let document = self.editor.document();
+        let full = markdown::to_markdown(document);
+        let read = document
+            .metadata
+            .frontmatter
+            .as_ref()
+            .map_or("", |f| f.raw.as_str());
+        let body = full.strip_prefix(read).unwrap_or(&full);
+        format!("{}{body}", self.front.to_text())
+    }
+
+    /// Goes up with every change to the writing, and only then.
+    pub fn revision(&self) -> u64 {
+        self.editor.revision()
+    }
+
     /// Writes the writing out if it has changes, before it is closed.
     /// Whether it is safely on disk.
     pub fn save_if_dirty(&mut self, cx: &mut Context<Self>) -> bool {
@@ -1991,17 +2026,7 @@ impl EditorView {
     /// not, the error stays on show until a save does.
     fn save_now(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(path) = &self.path else { return true };
-        // The body as the engine writes it, under the front matter as the
-        // scene panel last left it.
-        let document = self.editor.document();
-        let full = markdown::to_markdown(document);
-        let read = document
-            .metadata
-            .frontmatter
-            .as_ref()
-            .map_or("", |f| f.raw.as_str());
-        let body = full.strip_prefix(read).unwrap_or(&full);
-        let text = format!("{}{body}", self.front.to_text());
+        let text = self.file_text();
         // `save_writing`: the file, then a version of it, as the Tauri app
         // saves. Its reads prefer the version history over the file.
         match memoire_core::fs::write_atomic(path, &text) {
@@ -2011,7 +2036,6 @@ impl EditorView {
                 self.autosave = None;
                 self.last_saved = Some(web_time::SystemTime::now());
                 self.front.saved();
-                #[cfg(feature = "desktop")]
                 if let Some(name) = &self.library_name {
                     use gpui::BorrowAppContext;
                     cx.update_global::<crate::versions::Versions, _>(|versions, _| {

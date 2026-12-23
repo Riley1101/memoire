@@ -10,13 +10,40 @@
 
 use gpui::{Action, App, KeyBinding, Modifiers};
 
+use crate::actions as shell;
 use crate::editor;
 use crate::find_bar;
 use crate::ui::field;
-#[cfg(feature = "desktop")]
-use crate::{home, shell, trash};
+use crate::{home, trash};
 
-const MAC: bool = cfg!(target_os = "macos");
+/// Whether the keys are a Mac's (⌘ rather than Ctrl): the build's platform,
+/// or in the browser the visitor's.
+pub fn is_mac() -> bool {
+    #[cfg(target_family = "wasm")]
+    {
+        thread_local! {
+            static MAC: bool = web_sys::window()
+                .and_then(|window| window.navigator().platform().ok())
+                .is_some_and(|platform| platform.starts_with("Mac") || platform.starts_with("iP"));
+        }
+        MAC.with(|mac| *mac)
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        cfg!(target_os = "macos")
+    }
+}
+/// The paste keys, mac and other; none in the browser (see `bind`).
+const PASTE: (&str, &str) = if cfg!(target_family = "wasm") {
+    ("", "")
+} else {
+    ("cmd-v", "ctrl-v")
+};
+const PASTE_PLAIN: (&str, &str) = if cfg!(target_family = "wasm") {
+    ("", "")
+} else {
+    ("cmd-alt-shift-v", "ctrl-shift-v")
+};
 const WINDOWS: bool = cfg!(target_os = "windows");
 
 /// Binds every key. Within a context the first binding of an action is the
@@ -29,9 +56,8 @@ pub fn bind(cx: &mut App) {
         };
     }
 
-    #[cfg(feature = "desktop")]
+    // Anywhere in the window.
     {
-        // Anywhere in the window.
         keys!("Shell";
             ("cmd-k", "ctrl-k", shell::OpenPalette),
             ("cmd-shift-p", "ctrl-shift-p", shell::OpenPalette),
@@ -62,8 +88,10 @@ pub fn bind(cx: &mut App) {
             ("cmd-0", "ctrl-0", shell::ResetText),
             ("escape", "escape", shell::Escape),
         );
+    }
 
-        // Home and the binders' folders and pages.
+    // Home and the binders' folders and pages.
+    {
         keys!("Home";
             ("left", "left", home::SelectLeft),
             ("right", "right", home::SelectRight),
@@ -143,8 +171,10 @@ pub fn bind(cx: &mut App) {
         ("", "ctrl-y", editor::Redo),
         ("cmd-c", "ctrl-c", editor::Copy),
         ("cmd-x", "ctrl-x", editor::Cut),
-        ("cmd-v", "ctrl-v", editor::Paste),
-        ("cmd-alt-shift-v", "ctrl-shift-v", editor::PastePlain),
+        // In the browser only its paste event reads the clipboard: these
+        // keys are left to it, and the event comes to the editor.
+        (PASTE.0, PASTE.1, editor::Paste),
+        (PASTE_PLAIN.0, PASTE_PLAIN.1, editor::PastePlain),
         ("cmd-s", "ctrl-s", editor::Save),
         // Formatting.
         ("cmd-b", "ctrl-b", editor::Bold),
@@ -167,7 +197,6 @@ pub fn bind(cx: &mut App) {
         ("cmd-s", "ctrl-s", editor::Save),
     );
 
-    #[cfg(feature = "desktop")]
     {
         // Recently deleted.
         keys!("Trash";
@@ -199,7 +228,7 @@ pub fn bind(cx: &mut App) {
             ("cmd-a", "ctrl-a", field::SelectAll),
             ("home", "home", field::Home),
             ("end", "end", field::End),
-            ("cmd-v", "ctrl-v", field::Paste),
+            (PASTE.0, PASTE.1, field::Paste),
             ("cmd-x", "ctrl-x", field::Cut),
             ("cmd-c", "ctrl-c", field::Copy),
             ("escape", "escape", field::Cancel),
@@ -224,7 +253,7 @@ pub fn bind(cx: &mut App) {
     #[cfg(feature = "desktop")]
     {
         // Wherever the focus is, or with none.
-        if MAC {
+        if is_mac() {
             keys.push(KeyBinding::new("cmd-q", crate::menu::Quit, None));
             keys.push(KeyBinding::new("cmd-h", crate::menu::Hide, None));
             keys.push(KeyBinding::new("cmd-alt-h", crate::menu::HideOthers, None));
@@ -244,7 +273,7 @@ fn key<A: Action>(
     action: A,
     context: &str,
 ) {
-    let keystrokes = if MAC { mac } else { other };
+    let keystrokes = if is_mac() { mac } else { other };
     if !keystrokes.is_empty() {
         keys.push(KeyBinding::new(keystrokes, action, Some(context)));
     }
@@ -276,7 +305,7 @@ pub fn with_hint(name: &str, action: &dyn Action, cx: &App) -> String {
 /// Mac, "Ctrl+Alt+Shift+" elsewhere.
 fn label(modifiers: &Modifiers, key: &str) -> String {
     let mut out = String::new();
-    let named = |mac: &'static str, other: &'static str| if MAC { mac } else { other };
+    let named = |mac: &'static str, other: &'static str| if is_mac() { mac } else { other };
     if modifiers.control {
         out.push_str(named("⌃", "Ctrl+"));
     }
@@ -320,18 +349,18 @@ mod tests {
     #[test]
     fn keystrokes_read_as_the_platform_writes_them() {
         let ctrl_shift = Modifiers {
-            control: !MAC,
-            platform: MAC,
+            control: !is_mac(),
+            platform: is_mac(),
             shift: true,
             ..Default::default()
         };
-        let expected = if MAC { "⇧⌘H" } else { "Ctrl+Shift+H" };
+        let expected = if is_mac() { "⇧⌘H" } else { "Ctrl+Shift+H" };
         assert_eq!(label(&ctrl_shift, "h"), expected);
         let alt = Modifiers {
             alt: true,
             ..Default::default()
         };
-        assert_eq!(label(&alt, "left"), if MAC { "⌥←" } else { "Alt+←" });
+        assert_eq!(label(&alt, "left"), if is_mac() { "⌥←" } else { "Alt+←" });
         assert_eq!(label(&Modifiers::default(), "f2"), "F2");
     }
 }

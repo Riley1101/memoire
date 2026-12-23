@@ -8,7 +8,7 @@ use gpui::{
 };
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use web_time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::icons::{IconName, icon};
 use crate::shell::Shell;
@@ -76,7 +76,7 @@ impl Library {
                     .get(&file.name)
                     .copied()
                     .unwrap_or(UNIX_EPOCH + Duration::from_secs(file.last_modified));
-                let text = std::fs::read_to_string(&file.path).unwrap_or_default();
+                let text = memoire_core::disk::read_to_string(&file.path).unwrap_or_default();
                 let matter = |key| memoire_core::export::front_matter_value(&text, key);
                 let body = memoire_core::export::strip_front_matter(&text);
                 Writing {
@@ -212,14 +212,15 @@ const OPENING: usize = 240;
 /// file is rewritten on every save, while the writing's own file is also
 /// touched by sync, which would make every writing look edited today.
 fn last_edits(history: &Path) -> HashMap<String, SystemTime> {
-    let index: HashMap<String, String> = std::fs::read_to_string(history.join("index.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default();
+    let index: HashMap<String, String> =
+        memoire_core::disk::read_to_string(history.join("index.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
     index
         .into_iter()
         .filter_map(|(name, id)| {
-            let modified = std::fs::metadata(history.join(format!("{id}.json")))
+            let modified = memoire_core::disk::metadata(history.join(format!("{id}.json")))
                 .and_then(|m| m.modified())
                 .ok()?;
             Some((name, modified))
@@ -301,16 +302,7 @@ pub(crate) fn row_icon(theme: &Theme, name: IconName) -> AnyElement {
         .into_any_element()
 }
 
-/// How wide the window must be for the library to dock beside the screen;
-/// narrower, it opens over it as a sheet.
-pub const DOCK_WIDTH: f32 = 1024.;
-
-/// Whether the library panel docks beside a writing: the writer opened it
-/// (`libraryOpen`), and the window is wide enough. Home always docks it when
-/// there's room.
-pub fn docked_beside_writing(store: &Store, window: &gpui::Window) -> bool {
-    store.get("libraryOpen") == Some("true") && window.viewport_size().width >= px(DOCK_WIDTH)
-}
+pub use crate::writing::{DOCK_WIDTH, docked_beside_writing};
 
 /// Where the window is, for the row that shows as current.
 #[derive(Clone, Copy, PartialEq)]
@@ -323,12 +315,24 @@ pub enum Place<'a> {
     Codex,
 }
 
+/// Where Publish goes, and how it stands: the sidebar's sync button.
+#[derive(Clone)]
+pub struct SyncTarget {
+    pub provider: memoire_core::config::SyncProvider,
+    pub label: &'static str,
+    /// Signed in, with a repository or folder chosen.
+    pub ready: bool,
+    /// Files a publish would send.
+    pub pending: usize,
+    pub busy: bool,
+}
+
 pub fn sidebar(
     library: &Library,
     theme: &Theme,
     store: &Store,
     place: Place,
-    sync: Option<crate::sync::Target>,
+    sync: Option<SyncTarget>,
     shell: WeakEntity<Shell>,
     // The command menu's key, shown on the search row.
     palette_key: &str,
@@ -555,6 +559,7 @@ pub fn sidebar(
                     crate::ui::tb_btn("sync", IconName::Cloud, tip)
                         .on_click(move |_, window, cx| {
                             if t.ready {
+                                #[cfg(feature = "desktop")]
                                 if let Some(sync) = crate::sync::sync(cx) {
                                     sync.update(cx, |sync, cx| sync.publish(cx));
                                 }

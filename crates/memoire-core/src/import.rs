@@ -95,7 +95,7 @@ fn clean_name(name: &str) -> String {
 /// since macOS and Windows file systems usually are).
 fn unique_child(dir: &Path, base: &str, ext: &str) -> PathBuf {
     let taken = |candidate: &str| -> bool {
-        std::fs::read_dir(dir)
+        crate::disk::read_dir(dir)
             .map(|entries| {
                 entries.flatten().any(|e| {
                     e.file_name()
@@ -171,10 +171,11 @@ fn relative(content_dir: &Path, path: &Path) -> String {
 
 fn write_new(path: &Path, content: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
+        crate::disk::create_dir_all(parent)
             .map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
     }
-    std::fs::write(path, content).map_err(|e| format!("Could not write {}: {e}", path.display()))
+    crate::disk::write(path, content)
+        .map_err(|e| format!("Could not write {}: {e}", path.display()))
 }
 
 // ---------------------------------------------------------------------------
@@ -416,16 +417,21 @@ fn render_docx_run(text: &str, bold: bool, italic: bool) -> String {
 }
 
 fn read_docx_blocks(path: &Path) -> Result<Vec<DocBlock>, String> {
-    let file =
-        std::fs::File::open(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|_| format!("{} is not a Word document", path.display()))?;
+    let bytes =
+        crate::disk::read(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?;
+    docx_blocks(std::io::Cursor::new(bytes), &path.display().to_string())
+}
+
+/// A Word document's paragraphs, from the document `name` (said in errors).
+fn docx_blocks(file: impl Read + std::io::Seek, name: &str) -> Result<Vec<DocBlock>, String> {
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|_| format!("{name} is not a Word document"))?;
     let mut xml = String::new();
     archive
         .by_name("word/document.xml")
-        .map_err(|_| format!("{} is not a Word document", path.display()))?
+        .map_err(|_| format!("{name} is not a Word document"))?
         .read_to_string(&mut xml)
-        .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+        .map_err(|e| format!("Could not read {name}: {e}"))?;
     parse_docx_blocks(&xml)
 }
 
@@ -496,7 +502,7 @@ fn import_docx(
     }
 
     let folder = unique_child(target, &stem, "");
-    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    crate::disk::create_dir_all(&folder).map_err(|e| e.to_string())?;
     report.folders.push(relative(content_dir, &folder));
     let names = ordered_names(&sections.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>());
     for ((_, members), name) in sections.iter().zip(names) {
@@ -634,13 +640,13 @@ fn scrivener_files(scriv: &Path, id: &str) -> (Option<PathBuf>, Option<PathBuf>)
     let v2 = scriv.join("Files").join("Docs");
     let content = [v3.join("content.rtf"), v2.join(format!("{id}.rtf"))]
         .into_iter()
-        .find(|p| p.exists());
+        .find(|p| crate::disk::exists(p));
     let synopsis = [
         v3.join("synopsis.txt"),
         v2.join(format!("{id}_synopsis.txt")),
     ]
     .into_iter()
-    .find(|p| p.exists());
+    .find(|p| crate::disk::exists(p));
     (content, synopsis)
 }
 
@@ -656,7 +662,7 @@ impl ScrivenerImport<'_> {
         let (_, synopsis_path) = scrivener_files(self.scriv, &item.id);
         let synopsis = match synopsis_path {
             Some(p) => Some(
-                std::fs::read_to_string(&p)
+                crate::disk::read_to_string(&p)
                     .map_err(|e| format!("Could not read {}: {e}", p.display()))?,
             ),
             None => None,
@@ -683,7 +689,7 @@ impl ScrivenerImport<'_> {
         dir: &Path,
         report: &mut ImportReport,
     ) -> Result<(), String> {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        crate::disk::create_dir_all(dir).map_err(|e| e.to_string())?;
         let titles: Vec<String> = items.iter().map(|i| clean_name(&i.title)).collect();
         for (item, name) in items.iter().zip(ordered_names(&titles)) {
             let is_folder = item.kind.ends_with("Folder");
@@ -696,7 +702,7 @@ impl ScrivenerImport<'_> {
             let (content_path, _) = scrivener_files(self.scriv, &item.id);
             let body = match content_path {
                 Some(p) => {
-                    let raw = std::fs::read(&p)
+                    let raw = crate::disk::read(&p)
                         .map_err(|e| format!("Could not read {}: {e}", p.display()))?;
                     rtf_to_markdown(&String::from_utf8_lossy(&raw))
                 }
@@ -735,7 +741,7 @@ fn import_scrivener(
     content_dir: &Path,
     report: &mut ImportReport,
 ) -> Result<(), String> {
-    let scrivx = std::fs::read_dir(scriv)
+    let scrivx = crate::disk::read_dir(scriv)
         .map_err(|e| format!("Could not open {}: {e}", scriv.display()))?
         .flatten()
         .map(|e| e.path())
@@ -749,7 +755,7 @@ fn import_scrivener(
                 scriv.display()
             )
         })?;
-    let xml = std::fs::read_to_string(&scrivx)
+    let xml = crate::disk::read_to_string(&scrivx)
         .map_err(|e| format!("Could not read {}: {e}", scrivx.display()))?;
     let project = parse_scrivx(&xml)?;
 
@@ -865,7 +871,7 @@ fn collect_text_files(
     found: &mut Vec<PathBuf>,
     skipped: &mut usize,
 ) -> Result<(), String> {
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+    let mut entries: Vec<PathBuf> = crate::disk::read_dir(dir)
         .map_err(|e| format!("Could not open {}: {e}", dir.display()))?
         .flatten()
         .map(|e| e.path())
@@ -878,7 +884,7 @@ fn collect_text_files(
         if hidden {
             continue;
         }
-        if path.is_dir() {
+        if crate::disk::is_dir(&path) {
             collect_text_files(&path, found, skipped)?;
         } else if has_extension(&path, TEXT_EXTENSIONS) {
             found.push(path);
@@ -920,7 +926,7 @@ fn import_markdown_folder(
                 dest_dir.push(clean_name(&part.as_os_str().to_string_lossy()));
             }
         }
-        std::fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
+        crate::disk::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
         let base = clean_name(&file.file_stem().unwrap_or_default().to_string_lossy());
         let mut dest = unique_child(&dest_dir, &base, ".md");
         // unique_child only sees the disk; also avoid names planned in this run.
@@ -944,7 +950,7 @@ fn import_markdown_folder(
     }
 
     for (source_file, dest) in plan {
-        let raw = std::fs::read(&source_file)
+        let raw = crate::disk::read(&source_file)
             .map_err(|e| format!("Could not read {}: {e}", source_file.display()))?;
         let text = String::from_utf8_lossy(&raw);
         write_new(&dest, &convert_wikilinks(&text, &lookup))?;
@@ -964,18 +970,41 @@ fn import_single_text(
     content_dir: &Path,
     report: &mut ImportReport,
 ) -> Result<(), String> {
-    let raw = std::fs::read(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
-    let text = String::from_utf8_lossy(&raw);
-    let body = if has_extension(path, &["rtf"]) {
-        rtf_to_markdown(&text)
-    } else {
-        text.into_owned()
-    };
+    let raw =
+        crate::disk::read(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    let body = text_to_markdown(path, &raw);
     let stem = clean_name(&path.file_stem().unwrap_or_default().to_string_lossy());
     let file = unique_child(target, &stem, ".md");
     write_new(&file, &body)?;
     report.created.push(relative(content_dir, &file));
     Ok(())
+}
+
+/// A text file's writing: RTF converted, Markdown and plain text as they are.
+fn text_to_markdown(path: &Path, raw: &[u8]) -> String {
+    let text = String::from_utf8_lossy(raw);
+    if has_extension(path, &["rtf"]) {
+        rtf_to_markdown(&text)
+    } else {
+        text.into_owned()
+    }
+}
+
+/// One file's writing, from its name and bytes: a Word document (whole, not
+/// split), RTF, Markdown or plain text. For a page with no library to put it
+/// in, as the web build is.
+pub fn file_to_markdown(name: &str, bytes: &[u8]) -> Result<String, String> {
+    let path = Path::new(name);
+    if has_extension(path, &["docx"]) {
+        Ok(blocks_to_markdown(&docx_blocks(
+            std::io::Cursor::new(bytes),
+            name,
+        )?))
+    } else if has_extension(path, &["md", "markdown", "txt", "rtf"]) {
+        Ok(text_to_markdown(path, bytes))
+    } else {
+        Err(format!("{name} isn't a format Memorie can import."))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1011,7 +1040,7 @@ pub fn import_sources(
         return Err(format!("Invalid destination: {target_dir}"));
     }
     let target = content_dir.join(target_dir);
-    std::fs::create_dir_all(&target)
+    crate::disk::create_dir_all(&target)
         .map_err(|e| format!("Could not create {}: {e}", target.display()))?;
 
     let mut report = ImportReport::default();
@@ -1025,9 +1054,9 @@ pub fn import_sources(
             ));
             continue;
         }
-        let result = if source.is_dir() && has_extension(source, &["scriv"]) {
+        let result = if crate::disk::is_dir(source) && has_extension(source, &["scriv"]) {
             import_scrivener(source, &target, content_dir, &mut report)
-        } else if source.is_dir() {
+        } else if crate::disk::is_dir(source) {
             import_markdown_folder(source, &target, content_dir, &mut report)
         } else if has_extension(source, &["docx"]) {
             import_docx(source, &target, content_dir, split_docx, &mut report)
@@ -1117,6 +1146,27 @@ mod tests {
         .unwrap();
         zip.write_all(document_xml.as_bytes()).unwrap();
         zip.finish().unwrap();
+    }
+
+    #[test]
+    fn a_file_without_a_library_becomes_its_writing() {
+        let dir = tempdir().unwrap();
+        let docx = dir.path().join("Draft.docx");
+        write_docx(
+            &docx,
+            r#"<w:document xmlns:w="x"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>It began.</w:t></w:r></w:p></w:body></w:document>"#,
+        );
+        let bytes = std::fs::read(&docx).unwrap();
+        assert_eq!(
+            file_to_markdown("Draft.DOCX", &bytes).unwrap(),
+            "# One\n\nIt began.\n"
+        );
+        assert_eq!(file_to_markdown("a.md", b"# Hi\n").unwrap(), "# Hi\n");
+        assert!(file_to_markdown("a.rtf", br"{\rtf1 Plain.}")
+            .unwrap()
+            .contains("Plain."));
+        assert!(file_to_markdown("a.md.docx", b"not a zip").is_err());
+        assert!(file_to_markdown("a.pdf", b"%PDF").is_err());
     }
 
     #[test]

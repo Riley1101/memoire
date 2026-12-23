@@ -9,45 +9,34 @@
 //! lets the web build (`crates/web`) reuse the editor and its screens: it
 //! builds without the `desktop` feature, which is everything else.
 
-#[cfg(feature = "desktop")]
+pub mod actions;
 mod ai;
-#[cfg(feature = "desktop")]
 mod codex;
 pub mod editor;
-#[cfg(feature = "desktop")]
 mod export_dialog;
+pub mod files;
 pub mod find_bar;
 pub mod fuzzy;
 pub mod goals;
-#[cfg(feature = "desktop")]
 mod history;
-#[cfg(feature = "desktop")]
 mod home;
 pub mod icons;
-#[cfg(feature = "desktop")]
 mod import_dialog;
 pub mod keymap;
 pub mod kinds;
-#[cfg(feature = "desktop")]
 mod library;
 #[cfg(feature = "desktop")]
 mod log;
-#[cfg(feature = "desktop")]
 mod manuscript;
 #[cfg(feature = "desktop")]
 mod menu;
 #[cfg(feature = "desktop")]
 mod open_with;
-#[cfg(feature = "desktop")]
 mod palette;
 pub mod scene;
-#[cfg(feature = "desktop")]
 mod scene_panel;
-#[cfg(feature = "desktop")]
 mod settings;
-#[cfg(feature = "desktop")]
 mod shell;
-#[cfg(feature = "desktop")]
 mod shortcuts;
 pub mod spell;
 pub mod stats;
@@ -55,19 +44,16 @@ pub mod store;
 #[cfg(feature = "desktop")]
 mod sync;
 pub mod theme;
-#[cfg(feature = "desktop")]
 mod tiles;
+pub mod time;
 pub mod toast;
 pub mod toc_rail;
-#[cfg(feature = "desktop")]
 mod trash;
 pub mod ui;
 #[cfg(feature = "desktop")]
 mod updater;
-#[cfg(feature = "desktop")]
 mod versions;
-#[cfg(feature = "desktop")]
-mod writing;
+pub mod writing;
 
 use gpui::App;
 use std::borrow::Cow;
@@ -102,6 +88,50 @@ pub fn load_fonts(cx: &App) {
     }
 }
 
+pub use shell::Shell;
+
+/// The app, before its window opens, on the desktop and in a browser: its
+/// fonts, settings, spelling, theme and keys, and the library's version
+/// history.
+pub fn init(
+    store: store::Store,
+    content_dir: Option<&std::path::Path>,
+    history_dir: Option<&std::path::Path>,
+    cx: &mut App,
+) {
+    load_fonts(cx);
+    cx.set_global(store);
+    spell::init(cx);
+    theme::refresh(cx);
+    cx.set_global(history(content_dir, history_dir));
+    keymap::bind(cx);
+}
+
+/// The version history, once anything deleted more than the retention
+/// period ago has gone for good, and its history with it.
+fn history(
+    content_dir: Option<&std::path::Path>,
+    history_dir: Option<&std::path::Path>,
+) -> versions::Versions {
+    let mut versions = versions::Versions::load(history_dir);
+    if let Some(dir) = content_dir {
+        match memoire_core::trash::purge_expired(dir) {
+            Ok(gone) => {
+                versions.update(|history| {
+                    for entry in &gone {
+                        memoire_core::trash::forget_history(&entry.id, history);
+                    }
+                });
+                if !gone.is_empty() {
+                    trash::tidy_pictures(dir, versions.dir());
+                }
+            }
+            Err(error) => eprintln!("memoire-gpui: can't tidy the trash: {error}"),
+        }
+    }
+    versions
+}
+
 /// Starts the desktop app: the window, the library, files to open.
 #[cfg(feature = "desktop")]
 pub fn run() {
@@ -130,24 +160,6 @@ pub fn run() {
     };
     let content_dir = config.as_ref().map(|c| c.content_directory.clone());
     let history_dir = config.map(|c| c.undotree_dir);
-    let mut versions = versions::Versions::load(history_dir.as_deref());
-    // Anything deleted more than the retention period ago goes for good,
-    // and its version history with it.
-    if let Some(dir) = &content_dir {
-        match memoire_core::trash::purge_expired(dir) {
-            Ok(gone) => {
-                versions.update(|history| {
-                    for entry in &gone {
-                        memoire_core::trash::forget_history(&entry.id, history);
-                    }
-                });
-                if !gone.is_empty() {
-                    trash::tidy_pictures(dir, versions.dir());
-                }
-            }
-            Err(error) => eprintln!("memoire-gpui: can't tidy the trash: {error}"),
-        }
-    }
 
     let app = application().with_assets(icons::Assets);
     // macOS hands files to the running app, at launch too.
@@ -160,12 +172,12 @@ pub fn run() {
     app.run(move |cx: &mut App| {
         // The identifier the installed app has had since the Tauri app.
         cx.set_app_identity("com.memoire.app", "Memoire");
-        load_fonts(cx);
-        cx.set_global(store::Store::load());
-        spell::init(cx);
-        theme::refresh(cx);
-        cx.set_global(versions);
-        keymap::bind(cx);
+        init(
+            store::Store::load(),
+            content_dir.as_deref(),
+            history_dir.as_deref(),
+            cx,
+        );
         menu::init(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

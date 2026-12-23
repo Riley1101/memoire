@@ -13,7 +13,7 @@ use gpui::{
     Subscription, WeakEntity, Window, anchored, deferred, div, prelude::*, px,
 };
 use std::rc::Rc;
-use std::time::SystemTime;
+use web_time::SystemTime;
 
 use crate::icons::{IconName, icon};
 use crate::library::{Library, Writing, binder_colour};
@@ -22,6 +22,7 @@ use crate::stats::words_label;
 use crate::store::Store;
 use crate::theme::{self, Theme};
 use crate::tiles;
+pub use crate::time::when;
 use crate::ui::field::{FieldEvent, TextField};
 use crate::ui::{Chrome, tb_btn};
 
@@ -1010,12 +1011,14 @@ impl HomeScreen {
                 |this, tile, window, cx| this.pick_status(tile, window, cx),
             ));
         }
-        items.push((
-            "Show in folder",
-            String::new(),
-            false,
-            |this, tile, window, cx| this.reveal(tile, window, cx),
-        ));
+        if crate::files::CAN_REVEAL {
+            items.push((
+                "Show in folder",
+                String::new(),
+                false,
+                |this, tile, window, cx| this.reveal(tile, window, cx),
+            ));
+        }
         items.push((
             "Move to trash",
             key(&MoveToTrash),
@@ -1117,7 +1120,7 @@ fn writings_label(count: usize) -> String {
 
 /// A folder's badge: "Edited 2h" today, else the day it was.
 fn edited_badge(time: SystemTime) -> String {
-    let then: DateTime<Local> = time.into();
+    let then: DateTime<Local> = crate::time::local(time);
     let now = Local::now();
     let minutes = (now - then).num_minutes().max(0);
     if now.date_naive() == then.date_naive() {
@@ -1132,26 +1135,6 @@ fn edited_badge(time: SystemTime) -> String {
         then.format("%a").to_string()
     } else {
         then.format("%b %-d").to_string()
-    }
-}
-
-/// When, as a person says it: "40 min ago", "yesterday", "Monday", "Dec 9".
-pub fn when(time: std::time::SystemTime) -> String {
-    let then: DateTime<Local> = time.into();
-    let now = Local::now();
-    let minutes = (now - then).num_minutes();
-    let days = (now.date_naive() - then.date_naive()).num_days();
-    match () {
-        _ if minutes < 1 => "just now".into(),
-        _ if minutes < 60 => format!("{minutes} min ago"),
-        _ if days == 0 && minutes < 120 => "an hour ago".into(),
-        _ if days == 0 => format!("{} hours ago", minutes / 60),
-        _ if days == 1 => "yesterday".into(),
-        _ if days < 7 => then.format("%A").to_string(),
-        _ if then.format("%Y").to_string() == now.format("%Y").to_string() => {
-            then.format("%b %-d").to_string()
-        }
-        _ => then.format("%b %-d, %Y").to_string(),
     }
 }
 
@@ -1270,7 +1253,7 @@ impl Render for HomeScreen {
 #[cfg(test)]
 mod tests {
     use super::{parent, when};
-    use std::time::{Duration, SystemTime};
+    use web_time::{Duration, SystemTime};
 
     #[test]
     fn times_read_as_a_person_says_them() {

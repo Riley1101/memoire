@@ -1,5 +1,5 @@
 [workspace]
-members = ["src-tauri", "crates/editor-core", "crates/memoire-core", "crates/memoire-gpui"]
+members = ["src-tauri", "crates/editor-core", "crates/memoire-core", "crates/memoire-gpui", "crates/web"]
 resolver = "2"
 exclude = ["vendor"]
 
@@ -19,3 +19,11 @@ gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
 # Release binaries without debug info: the GPUI app is ~150 MB with it.
 [profile.release]
 strip = "debuginfo"
+
+# The web build (crates/web/build.sh): as small as it goes, as it's downloaded.
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

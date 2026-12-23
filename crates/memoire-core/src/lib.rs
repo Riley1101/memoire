@@ -8,6 +8,7 @@
 pub mod chunker;
 pub mod codex;
 pub mod config;
+pub mod disk;
 #[cfg(feature = "desktop")]
 pub mod dropbox;
 pub mod error;

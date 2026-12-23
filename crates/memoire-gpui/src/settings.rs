@@ -13,18 +13,21 @@ use gpui::{
     IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription,
     WeakEntity, Window, div, prelude::*, px, rgb,
 };
+#[cfg(feature = "desktop")]
 use memoire_core::config::SyncProvider;
 
 use crate::icons::{IconName, icon};
 use crate::library;
 use crate::shell::Shell;
 use crate::store::Store;
+#[cfg(feature = "desktop")]
 use crate::sync::Sync;
 use crate::theme::{self, Theme};
 use crate::ui::field::{FieldEvent, TextField};
+#[cfg(feature = "desktop")]
+use crate::ui::{ButtonKind, button};
 use crate::ui::{
-    ButtonKind, Chrome, button, group_head, inset_group, inset_row, row_label, seg_button,
-    segmented, switch,
+    Chrome, group_head, inset_group, inset_row, row_label, seg_button, segmented, switch,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,17 +35,21 @@ enum Pane {
     Writing,
     Appearance,
     Storage,
+    // A browser has no cloud sync: the library is the browser's own.
+    #[cfg(feature = "desktop")]
     Sync,
 }
 
-const PANES: [(Pane, &str, IconName); 4] = [
+const PANES: &[(Pane, &str, IconName)] = &[
     (Pane::Writing, "Writing", IconName::PenLine),
     (Pane::Appearance, "Appearance", IconName::Palette),
     (Pane::Storage, "Storage", IconName::HardDrive),
+    #[cfg(feature = "desktop")]
     (Pane::Sync, "Cloud sync", IconName::Cloud),
 ];
 
 /// The choice of preferred storage, as the Svelte pane offers it.
+#[cfg(feature = "desktop")]
 const PROVIDERS: [(SyncProvider, &str, Option<IconName>); 3] = [
     (SyncProvider::None, "This machine", None),
     (SyncProvider::Github, "GitHub", Some(IconName::GitBranch)),
@@ -86,14 +93,21 @@ const FLAVOURS: [(&str, &str, &str); 4] = [
 
 pub struct SettingsScreen {
     pane: Pane,
+    // Shown in Storage, which a browser has none of.
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
     content_dir: Option<PathBuf>,
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
     history_dir: Option<PathBuf>,
     shell: WeakEntity<Shell>,
     focus: FocusHandle,
+    #[cfg(feature = "desktop")]
     sync: Option<Entity<Sync>>,
     /// Cloud sync's `owner/repo`, commit message and Dropbox folder.
+    #[cfg(feature = "desktop")]
     repo: Entity<TextField>,
+    #[cfg(feature = "desktop")]
     message: Entity<TextField>,
+    #[cfg(feature = "desktop")]
     folder: Entity<TextField>,
     /// Writing's daily word goal.
     daily: Entity<TextField>,
@@ -104,6 +118,7 @@ impl SettingsScreen {
     fn show(&mut self, pane: Pane, cx: &mut Context<Self>) {
         self.pane = pane;
         // The session and what's changed, fresh each time it shows.
+        #[cfg(feature = "desktop")]
         if pane == Pane::Sync {
             self.with_sync(cx, |sync, cx| sync.refresh(cx));
         }
@@ -112,7 +127,10 @@ impl SettingsScreen {
 
     /// Opens on the cloud sync pane, from the sidebar's sync button.
     pub fn show_sync(&mut self, cx: &mut Context<Self>) {
+        #[cfg(feature = "desktop")]
         self.show(Pane::Sync, cx);
+        #[cfg(not(feature = "desktop"))]
+        self.show(Pane::Writing, cx);
     }
 
     pub fn new(
@@ -121,11 +139,6 @@ impl SettingsScreen {
         shell: WeakEntity<Shell>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let sync = crate::sync::sync(cx);
-        let config = sync.as_ref().and_then(|s| s.read(cx).config.clone());
-        let repo = cx.new(|cx| TextField::new("owner/repo", cx));
-        let message = cx.new(|cx| TextField::multiline("Commit message", 3, cx));
-        let folder = cx.new(|cx| TextField::new("/Memoire", cx));
         let goal = crate::goals::daily(cx.global::<Store>());
         let daily = cx.new(|cx| {
             let mut field = TextField::new("No goal", cx);
@@ -134,31 +147,45 @@ impl SettingsScreen {
             }
             field
         });
-        if let Some(config) = &config {
-            let (r, f) = (config.github_repo.clone(), config.dropbox_folder.clone());
-            repo.update(cx, |field, cx| {
-                field.set_text(r.as_deref().unwrap_or(""), cx)
-            });
-            folder.update(cx, |field, cx| {
-                field.set_text(f.as_deref().unwrap_or(""), cx)
-            });
-        }
-        let mut subscriptions: Vec<Subscription> = [&repo, &message, &folder, &daily]
-            .into_iter()
-            .map(|field| cx.subscribe(field, Self::field_event))
-            .collect();
-        if let Some(sync) = &sync {
-            subscriptions.push(cx.observe(sync, |_, _, cx| cx.notify()));
-        }
+        #[allow(unused_mut)]
+        let mut subscriptions = vec![cx.subscribe(&daily, Self::field_event)];
+        #[cfg(feature = "desktop")]
+        let (sync, repo, message, folder) = {
+            let sync = crate::sync::sync(cx);
+            let config = sync.as_ref().and_then(|s| s.read(cx).config.clone());
+            let repo = cx.new(|cx| TextField::new("owner/repo", cx));
+            let message = cx.new(|cx| TextField::multiline("Commit message", 3, cx));
+            let folder = cx.new(|cx| TextField::new("/Memoire", cx));
+            if let Some(config) = &config {
+                let (r, f) = (config.github_repo.clone(), config.dropbox_folder.clone());
+                repo.update(cx, |field, cx| {
+                    field.set_text(r.as_deref().unwrap_or(""), cx)
+                });
+                folder.update(cx, |field, cx| {
+                    field.set_text(f.as_deref().unwrap_or(""), cx)
+                });
+            }
+            for field in [&repo, &message, &folder] {
+                subscriptions.push(cx.subscribe(field, Self::field_event));
+            }
+            if let Some(sync) = &sync {
+                subscriptions.push(cx.observe(sync, |_, _, cx| cx.notify()));
+            }
+            (sync, repo, message, folder)
+        };
         Self {
             pane: Pane::Writing,
             content_dir,
             history_dir,
             shell,
             focus: cx.focus_handle(),
+            #[cfg(feature = "desktop")]
             sync,
+            #[cfg(feature = "desktop")]
             repo,
+            #[cfg(feature = "desktop")]
             message,
+            #[cfg(feature = "desktop")]
             folder,
             daily,
             _subscriptions: subscriptions,
@@ -172,7 +199,9 @@ impl SettingsScreen {
         cx: &mut Context<Self>,
     ) {
         match event {
+            #[cfg(feature = "desktop")]
             FieldEvent::Submit if field == self.repo => self.save_repo(cx),
+            #[cfg(feature = "desktop")]
             FieldEvent::Submit if field == self.folder => self.save_folder(cx),
             FieldEvent::Changed if field == self.daily => {
                 let words = crate::goals::parse(field.read(cx).text());
@@ -183,39 +212,11 @@ impl SettingsScreen {
         }
     }
 
-    fn with_sync(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut Sync, &mut Context<Sync>)) {
-        if let Some(sync) = &self.sync {
-            sync.update(cx, f);
-        }
-    }
-
-    fn save_repo(&mut self, cx: &mut Context<Self>) {
-        let repo = self.repo.read(cx).text().trim().to_string();
-        if !repo.is_empty() {
-            self.with_sync(cx, |sync, cx| sync.github_set_repo(repo, cx));
-        }
-    }
-
-    fn save_folder(&mut self, cx: &mut Context<Self>) {
-        let folder = self.folder.read(cx).text().trim().to_string();
-        if !folder.is_empty() {
-            self.with_sync(cx, |sync, cx| sync.dropbox_set_folder(folder, cx));
-        }
-    }
-
-    /// What came down from GitHub or Dropbox shows in the library.
-    fn reload_after(&self) -> impl FnOnce(&mut App) + 'static {
-        let shell = self.shell.clone();
-        move |cx| {
-            shell.update(cx, |shell, cx| shell.reload_library(cx)).ok();
-        }
-    }
-
     fn sidebar(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let c = theme.colors();
         let shell = self.shell.clone();
         let mut nav = div().flex().flex_col().gap(px(1.));
-        for (pane, label, glyph) in PANES {
+        for &(pane, label, glyph) in PANES {
             let mut row = library::row(
                 theme,
                 format!("pane-{label}"),
@@ -556,6 +557,40 @@ impl SettingsScreen {
         ]
     }
 
+    /// A browser's library has no folder to show: it is the browser's.
+    #[cfg(not(feature = "desktop"))]
+    fn storage_pane(&self, theme: &Theme) -> Vec<AnyElement> {
+        let c = theme.colors();
+        vec![
+            group_head(theme, "In this browser").into_any_element(),
+            inset_group(
+                theme,
+                [inset_row(theme)
+                    .items_start()
+                    .child(
+                        icon(IconName::HardDrive, 16., 1.75)
+                            .flex_none()
+                            .mt(px(2.))
+                            .text_color(c.primary),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().child("Your writings and their history"))
+                            .child(div().mt(px(2.)).meta(theme).child(
+                                "Kept in this browser's storage, on this computer only. \
+                                 Clearing the site's data deletes them: export what you \
+                                 want to keep, or get the app to keep them as files.",
+                            )),
+                    )
+                    .into_any_element()],
+            )
+            .into_any_element(),
+        ]
+    }
+
+    #[cfg(feature = "desktop")]
     fn storage_pane(&self, theme: &Theme) -> Vec<AnyElement> {
         let c = theme.colors();
         let place = |title: &'static str, hint: &'static str, path: &Option<PathBuf>| {
@@ -598,7 +633,7 @@ impl SettingsScreen {
                     .when_some(shown, |b, path| {
                         b.on_click(move |_, _, cx| {
                             // The log may not be written yet: its folder, then.
-                            if path.exists() {
+                            if memoire_core::disk::exists(&path) {
                                 cx.reveal_path(&path)
                             } else {
                                 cx.reveal_path(path.parent().unwrap_or(&path))
@@ -633,6 +668,38 @@ impl SettingsScreen {
             )
             .into_any_element(),
         ]
+    }
+}
+
+/// Cloud sync: the desktop's, a browser having no other place to keep a library.
+#[cfg(feature = "desktop")]
+impl SettingsScreen {
+    fn with_sync(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut Sync, &mut Context<Sync>)) {
+        if let Some(sync) = &self.sync {
+            sync.update(cx, f);
+        }
+    }
+
+    fn save_repo(&mut self, cx: &mut Context<Self>) {
+        let repo = self.repo.read(cx).text().trim().to_string();
+        if !repo.is_empty() {
+            self.with_sync(cx, |sync, cx| sync.github_set_repo(repo, cx));
+        }
+    }
+
+    fn save_folder(&mut self, cx: &mut Context<Self>) {
+        let folder = self.folder.read(cx).text().trim().to_string();
+        if !folder.is_empty() {
+            self.with_sync(cx, |sync, cx| sync.dropbox_set_folder(folder, cx));
+        }
+    }
+
+    /// What came down from GitHub or Dropbox shows in the library.
+    fn reload_after(&self) -> impl FnOnce(&mut App) + 'static {
+        let shell = self.shell.clone();
+        move |cx| {
+            shell.update(cx, |shell, cx| shell.reload_library(cx)).ok();
+        }
     }
 
     fn sync_pane(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1244,6 +1311,7 @@ impl Render for SettingsScreen {
             Pane::Writing => self.writing_pane(&theme, &store, cx),
             Pane::Appearance => self.appearance_pane(&theme, &store, cx),
             Pane::Storage => self.storage_pane(&theme),
+            #[cfg(feature = "desktop")]
             Pane::Sync => self.sync_pane(&theme, cx),
         };
 
@@ -1305,11 +1373,13 @@ impl Render for SettingsScreen {
     }
 }
 
+#[cfg(feature = "desktop")]
 fn files(n: u32) -> String {
     format!("{n} file{}", if n == 1 { "" } else { "s" })
 }
 
 /// A row that says it's waiting.
+#[cfg(feature = "desktop")]
 fn waiting_row(theme: &Theme, text: &'static str) -> AnyElement {
     inset_row(theme)
         .child(div().flex_1().min_w_0().meta(theme).child(text))
@@ -1317,6 +1387,7 @@ fn waiting_row(theme: &Theme, text: &'static str) -> AnyElement {
 }
 
 /// The account's initial in a circle: the picture would need fetching.
+#[cfg(feature = "desktop")]
 fn avatar(name: &str, theme: &Theme) -> AnyElement {
     let c = theme.colors();
     let initial = name
@@ -1338,6 +1409,7 @@ fn avatar(name: &str, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
+#[cfg(feature = "desktop")]
 fn account_lines(name: String, detail: Option<String>, theme: &Theme) -> AnyElement {
     div()
         .flex_1()
@@ -1348,6 +1420,7 @@ fn account_lines(name: String, detail: Option<String>, theme: &Theme) -> AnyElem
 }
 
 /// A text field in its fill well, stretching.
+#[cfg(feature = "desktop")]
 fn field_box(field: &Entity<TextField>, theme: &Theme) -> AnyElement {
     div()
         .flex()
@@ -1364,6 +1437,7 @@ fn field_box(field: &Entity<TextField>, theme: &Theme) -> AnyElement {
 }
 
 /// The files that differ, path and how; or why there are none.
+#[cfg(feature = "desktop")]
 fn changes_list(
     status: &[(String, String)],
     loading: bool,
@@ -1412,6 +1486,7 @@ fn changes_list(
 }
 
 /// A failure to read the session, over the account it's about.
+#[cfg(feature = "desktop")]
 fn notice(error: Option<String>, theme: &Theme) -> Option<AnyElement> {
     let c = theme.colors();
     error.map(|error| {

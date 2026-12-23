@@ -110,6 +110,13 @@ impl EntityInputHandler for EditorView {
         display.composition.map(|range| self.utf16_of(range))
     }
 
+    /// A paste the platform hands over itself, as the browser's paste event:
+    /// the same as ⌘V. (The web build leaves ⌘V to the browser, as only the
+    /// event can read the clipboard there.)
+    fn paste(&mut self, item: gpui::ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
+        self.paste_item(Some(item), cx);
+    }
+
     /// The input method is done composing: what it has becomes text.
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.commit_composition(cx);

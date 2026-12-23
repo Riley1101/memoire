@@ -56,6 +56,7 @@ pub struct ExportRequest {
     pub title: String,
     #[serde(default)]
     pub author: String,
+    #[serde(default)]
     pub items: Vec<ExportItem>,
     /// Put between consecutive writings that have no heading between them,
     /// e.g. "* * *". Empty for nothing.
@@ -299,7 +300,7 @@ fn load_parts(content_dir: &Path, items: &[ExportItem]) -> Result<Vec<Part>, Str
             }),
             ExportItem::Document { name, title } => {
                 let path = safe_join(content_dir, name)?;
-                let markdown = std::fs::read_to_string(&path)
+                let markdown = crate::disk::read_to_string(&path)
                     .map_err(|e| format!("Could not read \"{name}\": {e}"))?;
                 let status = front_matter_value(&markdown, "status");
                 let markdown = crate::images::absolutize(
@@ -334,7 +335,7 @@ fn load_matter(
         let text = match item.name.as_deref().filter(|n| !n.is_empty()) {
             Some(name) => {
                 let path = safe_join(content_dir, name)?;
-                let markdown = std::fs::read_to_string(&path)
+                let markdown = crate::disk::read_to_string(&path)
                     .map_err(|e| format!("Could not read \"{name}\": {e}"))?;
                 crate::images::absolutize(
                     path.parent().unwrap_or(content_dir),
@@ -782,7 +783,8 @@ fn clean_events(markdown: &str) -> Vec<Event<'_>> {
             // without the width written after it.
             Event::Start(Tag::Image { ref dest_url, .. }) => {
                 let path = Path::new(dest_url.as_ref());
-                let file = (path.is_absolute() && path.is_file()).then(|| dest_url.clone());
+                let file =
+                    (path.is_absolute() && crate::disk::is_file(path)).then(|| dest_url.clone());
                 image = Some((events.len(), file));
             }
             Event::End(TagEnd::Image) => {
@@ -871,7 +873,7 @@ impl Picture {
     /// Its file, read: `None` when it can't be read or isn't a picture an
     /// export can carry.
     pub(crate) fn read(&self) -> Option<PictureFile> {
-        let bytes = std::fs::read(&self.path).ok()?;
+        let bytes = crate::disk::read(&self.path).ok()?;
         let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
             .with_guessed_format()
             .ok()?;
@@ -1899,12 +1901,12 @@ fn file_stem(title: &str) -> String {
 /// `dir/stem.ext`, or `dir/stem 2.ext` and so on if that is taken.
 fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     let first = dir.join(format!("{stem}.{ext}"));
-    if !first.exists() {
+    if !crate::disk::exists(&first) {
         return first;
     }
     (2..)
         .map(|n| dir.join(format!("{stem} {n}.{ext}")))
-        .find(|p| !p.exists())
+        .find(|p| !crate::disk::exists(p))
         .expect("unbounded range always finds a free name")
 }
 
@@ -1922,7 +1924,7 @@ fn compile_settings_path(content_dir: &Path, binder: &str) -> Result<PathBuf, St
 /// The binder's saved settings as JSON, or `None` if it has none yet.
 pub fn read_compile_settings(content_dir: &Path, binder: &str) -> Result<Option<String>, String> {
     let path = compile_settings_path(content_dir, binder)?;
-    match std::fs::read_to_string(&path) {
+    match crate::disk::read_to_string(&path) {
         Ok(json) => Ok(Some(json)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("Could not read {}: {e}", path.display())),
@@ -1943,7 +1945,7 @@ pub fn write_compile_settings(
         return Err(format!("No binder named \"{binder}\""));
     }
     let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    std::fs::write(&path, json + "\n")
+    crate::disk::write(&path, json + "\n")
         .map_err(|e| format!("Could not write {}: {e}", path.display()))
 }
 
@@ -1953,27 +1955,48 @@ pub fn export(
     content_dir: &Path,
     out_dir: &Path,
 ) -> Result<PathBuf, String> {
-    let book = load_book(request, content_dir)?;
-    let bytes = match request.format {
-        ExportFormat::Html => render_html(request, &book).into_bytes(),
-        ExportFormat::Markdown => compile_book_markdown(request, &book).into_bytes(),
-        ExportFormat::Docx => render_docx(request, &book)?,
-        ExportFormat::Epub => render_epub(request, &book)?,
-        #[cfg(feature = "pdf")]
-        ExportFormat::Pdf => render_pdf(request, &book)?,
-        #[cfg(not(feature = "pdf"))]
-        ExportFormat::Pdf => return Err("PDF export isn't in this build.".into()),
-    };
-
-    std::fs::create_dir_all(out_dir)
+    let bytes = render(request, &load_book(request, content_dir)?)?;
+    crate::disk::create_dir_all(out_dir)
         .map_err(|e| format!("Could not create {}: {e}", out_dir.display()))?;
     let path = unique_path(
         out_dir,
         &file_stem(&request.title),
         request.format.extension(),
     );
-    std::fs::write(&path, bytes).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+    crate::disk::write(&path, bytes)
+        .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
     Ok(path)
+}
+
+/// One writing as `request.format`, with no library: the web build's export.
+/// `markdown` is the writing as it's kept, front matter and all; `items`,
+/// the status filter and front and back matter don't apply.
+pub fn render_writing(request: &ExportRequest, markdown: &str) -> Result<Vec<u8>, String> {
+    let book = Book {
+        parts: vec![Part::Document {
+            title: None,
+            label: request.title.clone(),
+            markdown: strip_front_matter(markdown).to_string(),
+            status: front_matter_value(markdown, "status"),
+        }],
+        front: Vec::new(),
+        back: Vec::new(),
+    };
+    render(request, &book)
+}
+
+/// The book's file in `request.format`.
+fn render(request: &ExportRequest, book: &Book) -> Result<Vec<u8>, String> {
+    Ok(match request.format {
+        ExportFormat::Html => render_html(request, book).into_bytes(),
+        ExportFormat::Markdown => compile_book_markdown(request, book).into_bytes(),
+        ExportFormat::Docx => render_docx(request, book)?,
+        ExportFormat::Epub => render_epub(request, book)?,
+        #[cfg(feature = "pdf")]
+        ExportFormat::Pdf => render_pdf(request, book)?,
+        #[cfg(not(feature = "pdf"))]
+        ExportFormat::Pdf => return Err("PDF export isn't in this build.".into()),
+    })
 }
 
 #[cfg(test)]
@@ -1990,6 +2013,23 @@ mod tests {
         assert!(html.contains("<em>quay</em> at dawn</p>"), "got {html}");
         assert!(!html.contains('%'), "got {html}");
         assert!(html.contains("<p>a|b</p>"), "got {html}");
+    }
+
+    #[test]
+    fn one_writing_renders_without_a_library() {
+        let writing = "---\nstatus: Draft\n---\n# The quay\n\nIt was *dawn*.\n";
+        let html = render_writing(&request(ExportFormat::Html, Vec::new()), writing).unwrap();
+        let html = String::from_utf8(html).unwrap();
+        assert!(html.contains("<em>dawn</em>"), "got {html}");
+        assert!(!html.contains("status"), "got {html}");
+        for format in [
+            ExportFormat::Docx,
+            ExportFormat::Epub,
+            ExportFormat::Markdown,
+        ] {
+            let bytes = render_writing(&request(format, Vec::new()), writing).unwrap();
+            assert!(!bytes.is_empty(), "{format:?}");
+        }
     }
 
     fn request(format: ExportFormat, items: Vec<ExportItem>) -> ExportRequest {

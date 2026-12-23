@@ -41,7 +41,7 @@ struct Format {
     hint: &'static str,
 }
 
-const FORMATS: [Format; 5] = [
+const FORMATS: &[Format] = &[
     Format {
         id: "docx",
         label: "Word",
@@ -49,6 +49,8 @@ const FORMATS: [Format; 5] = [
         tint: 0x3b6aa8,
         hint: "For agents, editors and Word or Pages.",
     },
+    // Typst, which typesets it, is the desktop's.
+    #[cfg(feature = "desktop")]
     Format {
         id: "pdf",
         label: "PDF",
@@ -539,7 +541,7 @@ impl ExportDialog {
         let prefix = format!("{path}/");
         for writing in &library.writings {
             if writing.name.starts_with(&prefix)
-                && let Ok(text) = std::fs::read_to_string(&writing.path)
+                && let Ok(text) = memoire_core::disk::read_to_string(&writing.path)
             {
                 texts.insert(writing.name.clone(), text);
             }
@@ -711,9 +713,7 @@ impl ExportDialog {
         cx.notify();
         let content_dir = self.content_dir.clone();
         let task = cx.background_spawn(async move {
-            let out_dir = dirs::download_dir()
-                .or_else(dirs::home_dir)
-                .ok_or_else(|| "Could not find a Downloads folder".to_string())?;
+            let out_dir = crate::files::export_dir()?;
             memoire_core::export::export(&request, &content_dir, &out_dir)
         });
         cx.spawn(async move |dialog, cx| {
@@ -721,7 +721,10 @@ impl ExportDialog {
             dialog
                 .update(cx, |dialog, cx| {
                     dialog.status = match result {
-                        Ok(path) => Status::Done(path),
+                        Ok(path) => {
+                            crate::files::deliver(&path);
+                            Status::Done(path)
+                        }
                         Err(error) => Status::Failed(format!("Export failed: {error}")),
                     };
                     cx.notify();
@@ -1513,23 +1516,25 @@ impl Render for ExportDialog {
                             .items_center()
                             .gap(px(6.))
                             .child(icon(IconName::Check, 16., 2.).text_color(c.success))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .child(format!("Exported “{name}” to {folder}.")),
-                            ),
+                            .child(div().truncate().child(if crate::files::CAN_REVEAL {
+                                format!("Exported “{name}” to {folder}.")
+                            } else {
+                                format!("Downloaded “{name}”.")
+                            })),
                     )
-                    .child(
-                        button(
-                            "show",
-                            None,
-                            "Show in folder",
-                            ButtonKind::Secondary,
-                            true,
-                            &theme,
+                    .when(crate::files::CAN_REVEAL, |row| {
+                        row.child(
+                            button(
+                                "show",
+                                None,
+                                "Show in folder",
+                                ButtonKind::Secondary,
+                                true,
+                                &theme,
+                            )
+                            .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
                         )
-                        .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
-                    )
+                    })
                     .child(
                         button("done", None, "Done", ButtonKind::Primary, true, &theme)
                             .on_click(cx.listener(|d, _, _, cx| d.close(cx))),

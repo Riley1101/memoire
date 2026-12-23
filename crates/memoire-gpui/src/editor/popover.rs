@@ -235,7 +235,7 @@ impl EditorView {
         } else {
             label
         };
-        let modifier = if cfg!(target_os = "macos") {
+        let modifier = if crate::keymap::is_mac() {
             "⌘"
         } else {
             "Ctrl"
@@ -352,9 +352,9 @@ impl EditorView {
                 button("replace", IconName::Replace, "Replace…")
                     .on_click(cx.listener(move |view, _, _, cx| view.ask_replace_image(block, cx))),
             )
-            .child({
+            .children({
                 // A picture on the web opens in the browser; one on disk shows
-                // in the file manager.
+                // in the file manager, which a browser hasn't got.
                 let web = self.figure_in(block).is_some_and(|image| {
                     memoire_core::images::web_address(&image.source).is_some()
                 });
@@ -363,8 +363,10 @@ impl EditorView {
                 } else {
                     (IconName::Folder, "Show file")
                 };
-                button("reveal", glyph, label)
-                    .on_click(cx.listener(move |view, _, _, cx| view.reveal_image(block, cx)))
+                (web || crate::files::CAN_REVEAL).then(|| {
+                    button("reveal", glyph, label)
+                        .on_click(cx.listener(move |view, _, _, cx| view.reveal_image(block, cx)))
+                })
             })
             .child(
                 button("remove", IconName::Trash2, "Remove")
