@@ -12,6 +12,7 @@
 //! await init();
 //! await start(el);                    // the app, filling `el`
 //! await openFiles([...event.dataTransfer.files]); // as "Open with" would
+//! openWriting("On Keeping a Light.md");           // a writing in the library
 //! ```
 //!
 //! Off the web the crate is empty.
@@ -37,8 +38,14 @@ use wasm_bindgen::prelude::*;
 const SETTINGS_KEY: &str = "memoire:settings";
 const LIBRARY: &str = "/library";
 const HISTORY: &str = "/history";
-/// The first writing in an empty library.
-const WELCOME: &str = include_str!("welcome.md");
+/// The writings an empty library starts with: a hello, a long essay and a
+/// story's first chapter, so there is something to read, and to try the
+/// editor on.
+const SAMPLES: [(&str, &str); 3] = [
+    ("Welcome.md", include_str!("library/Welcome.md")),
+    ("On Keeping a Light.md", include_str!("library/On Keeping a Light.md")),
+    ("Salt.md", include_str!("library/Salt.md")),
+];
 
 #[wasm_bindgen(module = "/src/idb.js")]
 extern "C" {
@@ -130,7 +137,7 @@ fn keep_changes() {
     });
 }
 
-/// A library to start in: the first time, one writing to say hello. And
+/// A library to start in: the first time, the sample writings. And
 /// what the last visit's picker and exports left is cleared.
 fn prepare_disk() -> std::io::Result<()> {
     for scratch in [memoire_gpui::files::UPLOADS, "/downloads"] {
@@ -140,7 +147,9 @@ fn prepare_disk() -> std::io::Result<()> {
     }
     if !disk::exists(LIBRARY) {
         disk::create_dir_all(LIBRARY)?;
-        disk::write(Path::new(LIBRARY).join("Welcome.md"), WELCOME)?;
+        for (name, text) in SAMPLES {
+            disk::write(Path::new(LIBRARY).join(name), text)?;
+        }
     }
     disk::create_dir_all(HISTORY)
 }
@@ -301,4 +310,16 @@ pub fn open_files(files: Vec<web_sys::File>) -> js_sys::Promise {
         with_shell(|shell, window, cx| shell.open_paths(paths, window, cx))?;
         Ok(JsValue::UNDEFINED)
     })
+}
+
+/// Opens a writing in the library by its path inside it, such as
+/// `"Salt.md"`. A writing that isn't there (renamed, deleted) leaves the
+/// app where it is.
+#[wasm_bindgen(js_name = openWriting)]
+pub fn open_writing(path: String) -> Result<(), JsError> {
+    let path = Path::new(LIBRARY).join(path);
+    if !disk::is_file(&path) {
+        return Ok(());
+    }
+    with_shell(|shell, window, cx| shell.open_paths(vec![path], window, cx))
 }
