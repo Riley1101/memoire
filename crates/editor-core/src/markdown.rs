@@ -269,14 +269,14 @@ impl Builder<'_> {
                         html: raw.trim_end_matches('\n').to_string(),
                     }));
                 }
-                // Text outside a paragraph (inside a tight list item) still
-                // belongs in one.
-                Event::Text(_) | Event::Code(_) | Event::InlineHtml(_) => {
-                    let content = InlineContent::from_text(match event {
-                        Event::Text(text) | Event::InlineHtml(text) => text.to_string(),
-                        Event::Code(code) => code.to_string(),
-                        _ => unreachable!(),
-                    });
+                // A tight list item's text comes with no paragraph around
+                // it: the run of inline events, marks and all, is one.
+                event if is_inline(&event) => {
+                    let mut run = vec![event];
+                    while events.peek().is_some_and(is_inline) {
+                        run.extend(events.next());
+                    }
+                    let content = self.inline(&mut run.into_iter().peekable(), TagEnd::Paragraph);
                     blocks.push(self.block(BlockKind::Paragraph { content }));
                 }
                 _ => {}
@@ -482,6 +482,32 @@ impl Builder<'_> {
             }
         }
         InlineContent::new(pieces)
+    }
+}
+
+/// Whether an event belongs inside a paragraph rather than between blocks.
+fn is_inline(event: &Event) -> bool {
+    match event {
+        Event::Text(_)
+        | Event::Code(_)
+        | Event::InlineHtml(_)
+        | Event::InlineMath(_)
+        | Event::FootnoteReference(_)
+        | Event::SoftBreak
+        | Event::HardBreak => true,
+        Event::Start(tag) => matches!(
+            tag,
+            Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. } | Tag::Image { .. }
+        ),
+        Event::End(tag) => matches!(
+            tag,
+            TagEnd::Emphasis
+                | TagEnd::Strong
+                | TagEnd::Strikethrough
+                | TagEnd::Link
+                | TagEnd::Image
+        ),
+        _ => false,
     }
 }
 

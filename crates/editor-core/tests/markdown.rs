@@ -542,3 +542,25 @@ fn a_list_nested_under_a_task_survives_being_written() {
     assert_eq!(after.plain_text(), document.plain_text());
     assert_eq!(after.all_blocks().len(), document.all_blocks().len());
 }
+
+#[test]
+fn a_tight_items_marks_stay_in_one_paragraph() {
+    // A tight item's text comes with no paragraph around it; its marks and
+    // code must still be one paragraph's, not a paragraph each.
+    let source = "- Type **/** to start, `#` a _heading_.\n  - inner\n- two\n";
+    let document = parse(source);
+    let BlockKind::List { items, .. } = &document.blocks()[0].kind else {
+        panic!("expected a list");
+    };
+    let blocks = &items[0].blocks;
+    assert_eq!(blocks.len(), 2, "the item's text, then its nested list");
+    let BlockKind::Paragraph { content } = &blocks[0].kind else {
+        panic!("expected a paragraph");
+    };
+    assert_eq!(content.plain_text(), "Type / to start, # a heading.");
+    assert!(content.has_mark_throughout(5, 6, MarkSet::BOLD));
+    assert!(content.has_mark_throughout(17, 18, MarkSet::CODE));
+    assert!(content.has_mark_throughout(21, 28, MarkSet::ITALIC));
+    assert!(matches!(blocks[1].kind, BlockKind::List { .. }));
+    assert_canonical(source);
+}
