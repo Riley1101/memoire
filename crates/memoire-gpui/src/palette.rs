@@ -1,4 +1,4 @@
-//! The command menu (`cmdk.svelte`), ⌘K from anywhere: go to a writing, find
+//! The command menu, ⌘K from anywhere: go to a writing, find
 //! one by what's in it, make a new one, or run one of the open writing's
 //! commands. The shell owns it and carries out what is chosen.
 
@@ -262,7 +262,7 @@ impl Palette {
         }
     }
 
-    /// `move-picker.svelte`: the top level and every folder, but not the
+    /// Where to move: the top level and every folder, but not the
     /// folder being moved or anything inside it. Where it is now shows, but
     /// as where it already is.
     fn move_rows(&self, name: &str, folder: bool, cx: &App) -> Vec<Row> {

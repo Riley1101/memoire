@@ -1,4 +1,4 @@
-//! The scene panel (`[lexical]/+page.svelte`'s inspector): the open writing's
+//! The scene panel: the open writing's
 //! status and synopsis, the codex entries it names and the names it uses that
 //! have no entry yet, and the writings that link to it. Its headings are on
 //! the contents rail (`toc_rail.rs`), down the paper's edge.

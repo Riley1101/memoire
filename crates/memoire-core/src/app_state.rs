@@ -1,4 +1,4 @@
-//! What the Tauri app holds for its lifetime: the config, the version history,
+//! What an app holds for its lifetime: the config, the version history,
 //! the note database and the AI workers, and the startup that loads them.
 
 use crate::config::{AppConfig, SyncProvider};

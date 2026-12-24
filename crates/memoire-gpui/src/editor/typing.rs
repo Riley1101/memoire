@@ -1,4 +1,4 @@
-//! What a keystroke means beyond "insert this character" (`input-rules.js`):
+//! What a keystroke means beyond "insert this character":
 //! Markdown shortcuts, smart punctuation and bracket pairing. Pure functions
 //! from what's around the caret to engine commands; the editor runs what they
 //! return as one edit, so one undo takes the rule back with the keystroke.

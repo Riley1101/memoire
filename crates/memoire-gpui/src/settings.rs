@@ -1,6 +1,6 @@
-//! Settings (`routes/settings/+page.svelte`): a sidebar of panes and one pane
-//! at a time on the paper. Every choice is saved under the Svelte app's own
-//! key, so both apps keep reading the same settings.
+//! Settings: a sidebar of panes and one pane
+//! at a time on the paper. Every choice is saved under the key 0.3 used,
+//! so settings carry over.
 //!
 //! Ported so far: Writing, Appearance, Storage, Cloud sync and Updates. AI
 //! comes with the features it configures; until then a pane for it would
@@ -53,7 +53,7 @@ const PANES: &[(Pane, &str, IconName)] = &[
     (Pane::Updates, "Updates", IconName::Sparkles),
 ];
 
-/// The choice of preferred storage, as the Svelte pane offers it.
+/// The choice of preferred storage, as the pane offers it.
 #[cfg(feature = "desktop")]
 const PROVIDERS: [(SyncProvider, &str, Option<IconName>); 3] = [
     (SyncProvider::None, "This machine", None),

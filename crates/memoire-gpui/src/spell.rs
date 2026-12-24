@@ -1,4 +1,4 @@
-//! Spellcheck. The Svelte app has the webview's; here a Hunspell dictionary
+//! Spellcheck. A Hunspell dictionary
 //! read by `spellbook`: the system's for the writer's language when it has
 //! one, else the bundled en_US (SCOWL, see `assets/dictionaries`). Words the
 //! writer adds live in the `writing` preferences as `personalDictionary`.

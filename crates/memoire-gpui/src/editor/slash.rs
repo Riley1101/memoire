@@ -1,6 +1,5 @@
 //! The slash menu's vocabulary: what it offers, how a query picks from it, and
-//! the trigger that opens it. `$lib/editor/slash-items.js` in the Svelte app,
-//! in the engine's commands; the view draws the list and runs the choice.
+//! the trigger that opens it. Items are the engine's commands; the view draws the list and runs the choice.
 
 use editor_core::{EditorCommand, MarkSet};
 
@@ -215,7 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn queries_rank_like_the_svelte_menu() {
+    fn queries_rank_by_label() {
         let labels = |q: &str| filter(q).iter().map(|i| i.label).collect::<Vec<_>>();
         assert_eq!(labels("").len(), ITEMS.len());
         assert_eq!(labels("quo")[0], "Quote");

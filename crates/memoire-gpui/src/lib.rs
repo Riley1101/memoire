@@ -58,7 +58,7 @@ pub mod writing;
 use gpui::App;
 use std::borrow::Cow;
 
-/// Source Serif 4 is the writing face, the same one the Tauri app bundles.
+/// Source Serif 4 is the writing face.
 /// Shipped with the binary so prose looks the same on every machine.
 pub fn load_fonts(cx: &App) {
     let fonts = vec![
@@ -175,7 +175,7 @@ pub fn run() {
         }
     });
     app.run(move |cx: &mut App| {
-        // The identifier the installed app has had since the Tauri app.
+        // The identifier the installed app has had since 0.3.
         cx.set_app_identity("com.memoire.app", "Memoire");
         init(
             store::Store::load(),

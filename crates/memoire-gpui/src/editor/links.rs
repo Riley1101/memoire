@@ -1,10 +1,10 @@
-//! Links in a block's text: `$lib/editor/links.js`. A link isn't a node in
+//! Links in a block's text. A link isn't a node in
 //! the engine but a `Link` on each text piece it covers, and formatting inside
 //! a link splits it into several pieces; these find the whole of one.
 
 use editor_core::{Block, Inline};
 
-/// The prefix of a link to another writing (`doc-ref.js`).
+/// The prefix of a link to another writing.
 pub const DOC_REF_PREFIX: &str = "#writing/";
 
 /// A link's extent in engine offsets, and where it goes.

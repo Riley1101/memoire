@@ -63,7 +63,7 @@ fn ornament(theme: &Theme) -> gpui::Div {
         .child("❧")
 }
 
-/// The empty document's placeholder (Milkdown's, `plugins/placeholder.js`).
+/// The empty document's placeholder.
 const PLACEHOLDER: &str = "Start writing…  type / for commands";
 
 /// The writing's first words, up to about `limit` characters, block after
@@ -1005,7 +1005,7 @@ impl EditorView {
         count
     }
 
-    /// Characters other than whitespace, as the Svelte stats count them.
+    /// Characters other than whitespace, as the stats show them.
     pub fn char_count(&self) -> usize {
         let revision = self.editor.revision();
         if let Some((at, count)) = self.chars.get()
@@ -1750,7 +1750,7 @@ impl EditorView {
         {
             return None;
         }
-        // Tauri's writing preferences, both on unless turned off.
+        // The writing preferences, both on unless turned off.
         let store = cx.try_global::<crate::store::Store>();
         let pref = |key: &str| store.is_none_or(|store| store.writing_flag(key, true));
         let text = self.engine_text(selection.head.block);
@@ -2194,8 +2194,7 @@ impl EditorView {
     fn save_now(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(path) = &self.path else { return true };
         let text = self.file_text();
-        // `save_writing`: the file, then a version of it, as the Tauri app
-        // saves. Its reads prefer the version history over the file.
+        // `save_writing`: the file, then a version of it. Reads prefer the version history over the file.
         match memoire_core::fs::write_atomic(path, &text) {
             Ok(()) => {
                 self.saved_revision = self.editor.revision();

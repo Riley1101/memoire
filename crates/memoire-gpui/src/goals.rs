@@ -1,5 +1,5 @@
-//! Word goals and the daily tally (`writingState` in `writing.svelte.js`),
-//! kept where the Svelte app keeps them, in the stored `writing` object:
+//! Word goals and the daily tally,
+//! kept in the stored `writing` object:
 //! `dailyGoal`, `sceneGoals` by writing, `projectGoals` by binder, and `log`,
 //! the net words written each local day.
 
@@ -145,7 +145,7 @@ mod tests {
     }
 
     #[test]
-    fn goals_read_as_the_svelte_app_writes_them() {
+    fn goals_read_stored_numbers() {
         assert_eq!(number(Some(&Value::from(1500))), 1500);
         assert_eq!(number(Some(&Value::from(1499.6))), 1500);
         assert_eq!(number(Some(&Value::from(-3))), 0);

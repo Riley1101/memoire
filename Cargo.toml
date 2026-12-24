@@ -1,5 +1,5 @@
 [workspace]
-members = ["src-tauri", "crates/editor-core", "crates/memoire-core", "crates/memoire-gpui", "crates/web"]
+members = ["crates/editor-core", "crates/memoire-core", "crates/memoire-gpui", "crates/web"]
 resolver = "2"
 exclude = ["vendor"]
 

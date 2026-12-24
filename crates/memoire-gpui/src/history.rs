@@ -1,4 +1,4 @@
-//! The history panel (`GitGraph.svelte`): every saved version of the open
+//! The history panel: every saved version of the open
 //! writing, newest first, on a git-style graph. Clicking one goes back to it.
 
 use gpui::{
@@ -76,8 +76,7 @@ pub fn layout(history: &HistorySummary) -> (Vec<Row>, usize) {
     }
     // A side lane joins its parent's just below where it starts, so the parent
     // lane runs on up to there; otherwise a branch newer than the last
-    // version of its parent lane curves into nothing. (Tauri's graph has that
-    // gap.) A lane's start doesn't move, so one pass reaches every lane.
+    // version of its parent lane curves into nothing. A lane's start doesn't move, so one pass reaches every lane.
     for lane in 1..lanes {
         let Some((start, _)) = range[lane] else {
             continue;

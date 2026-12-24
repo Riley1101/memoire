@@ -1,10 +1,10 @@
-//! Export (`export-dialog.svelte`): combines writings into one DOCX, PDF,
+//! Export: combines writings into one DOCX, PDF,
 //! EPUB, HTML or Markdown file in the Downloads folder.
 //!
 //! Settings for the writer (format, author, page setup) are kept in the
 //! store under `export`; settings for the book in the binder's
-//! `.compile.json`, so they travel with it. Both as the Svelte app keeps
-//! them, so either app picks up where the other left off.
+//! `.compile.json`, so they travel with it. Both keep the
+//! shape 0.3 wrote, so earlier choices carry over.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

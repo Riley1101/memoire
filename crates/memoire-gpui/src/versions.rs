@@ -1,6 +1,5 @@
-//! The writings' version history, shared with the Tauri app: the same
-//! `UndoTree` in the same folder, read and written the way
-//! `memoire_core::AppState` does it, so either app opens what the other saved.
+//! The writings' version history: an `UndoTree` read and written the way
+//! `memoire_core::AppState` does it, in the folder 0.3 used.
 //!
 //! Not `AppState` itself: that brings the note database, the indexer and a
 //! tokio runtime, and the editor only needs the history.
@@ -15,7 +14,7 @@ impl Global for Versions {}
 
 impl Versions {
     /// The history in `dir`. Without one, versions are kept for this session
-    /// only, as the Tauri app does when its folder can't be opened.
+    /// only.
     pub fn load(dir: Option<&Path>) -> Self {
         let tree = dir.map_or_else(UndoTree::new, |dir| {
             UndoTree::load(dir).unwrap_or_else(|error| {

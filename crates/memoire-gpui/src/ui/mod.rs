@@ -1,5 +1,4 @@
-//! The Svelte app's chrome classes (`app.css`), one helper each and with the
-//! same values, so screens are assembled from the same parts: the `.well` a
+//! The app's chrome, one helper per piece, so screens are assembled from the same parts: the `.well` a
 //! side panel sits in, the `.lifted` paper, `.tb-btn`s.
 
 pub mod field;

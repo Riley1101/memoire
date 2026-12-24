@@ -1,4 +1,4 @@
-//! The library sidebar (`binder-sidebar.svelte`): home and search, the shared
+//! The library sidebar: home and search, the shared
 //! codex, the binders with their writing counts, then the trash and settings.
 //! Docked as a well beside the paper from 1024px wide.
 

@@ -1,4 +1,4 @@
-//! Find and replace in the open writing (`editor-find.svelte`): a small bar
+//! Find and replace in the open writing: a small bar
 //! at the paper's top right. It holds only the query and the options; the
 //! matches, their highlights and the replacing are the editor's.
 

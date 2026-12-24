@@ -1,13 +1,13 @@
-//! Cloud sync (`sync.svelte.js`, `git.svelte.js`, `dropbox.svelte.js`): the
+//! Cloud sync: the
 //! writing in the content directory published to GitHub or Dropbox, whichever
 //! is the preferred storage in Settings → Cloud sync. Publishing, the sidebar's
 //! Publish row and auto-push on exit all go to that one, so they never
 //! disagree about where writing goes.
 //!
-//! The work is `memoire_core`'s `git` and `dropbox`, as the Tauri commands
-//! call it. Their network calls need tokio, so they run on a small runtime of
+//! The work is `memoire_core`'s `git` and `dropbox`, and its
+//!  network calls need tokio, so they run on a small runtime of
 //! their own and are awaited from here; the settings they read and write are
-//! `config.yaml`, shared with the Tauri app. What happened is said in toasts.
+//! `config.yaml`. What happened is said in toasts.
 
 use gpui::{App, AppContext, Context, Entity, Global, Task};
 use memoire_core::config::{AppConfig, SyncProvider};
@@ -37,7 +37,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 }
 
 /// Runs `work` on the sync runtime; the result comes back as a string error
-/// either way, as the Tauri commands give it.
+/// either way.
 pub(crate) async fn on_runtime<T: Send + 'static>(
     work: impl Future<Output = Result<T, String>> + Send + 'static,
 ) -> Result<T, String> {

@@ -1,6 +1,4 @@
-//! The Svelte app's design tokens, for drawing the same UI. `tokens.rs` is
-//! generated from `src/app.css` by `scripts/gpui-tokens`, so the two can't
-//! drift apart while both apps exist.
+//! The design tokens. Colours and measures are in `tokens.rs`.
 
 mod tokens;
 
@@ -45,10 +43,10 @@ pub const MONO: &str = "JetBrains Mono";
 /// A screenplay's face: Courier, the way every script is set.
 pub const COURIER: &str = "Courier Prime";
 
-/// Tailwind's `rounded-xl`, a fixed step in app.css.
+/// The largest fixed corner step.
 pub const RADIUS_XL: f32 = 12.;
 
-/// Light or dark, as the Svelte app's `.dark` class.
+/// Light or dark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Appearance {
     #[default]
@@ -56,7 +54,7 @@ pub enum Appearance {
     Dark,
 }
 
-/// The accent palette, as the Svelte app's `.theme-*` classes.
+/// The accent palette.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Palette {
     #[default]
@@ -69,7 +67,7 @@ pub enum Palette {
     Violet,
 }
 
-/// The reading style, as the Svelte app's `.style-*` classes.
+/// The reading style.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Flavour {
     #[default]
@@ -80,7 +78,7 @@ pub enum Flavour {
     Technical,
 }
 
-/// Spacing and text size, as the Svelte app's `.density-*` classes.
+/// Spacing and text size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Density {
     #[default]
@@ -140,7 +138,7 @@ impl Default for Theme {
 impl Global for Theme {}
 
 impl Theme {
-    /// The theme the Svelte app's layout would pick from the same storage.
+    /// The theme the saved preferences pick.
     pub fn from_store(store: &Store, system: WindowAppearance) -> Self {
         let appearance = match store.get("theme") {
             Some("light") => Appearance::Light,
@@ -173,7 +171,7 @@ impl Theme {
             .get("fontSize")
             .and_then(|s| s.parse::<f32>().ok())
             .unwrap_or(density.font_size());
-        // The writing preferences are one JSON object (writing.svelte.js).
+        // The writing preferences are one JSON object.
         let indented = store.object("writing").get("paragraphStyle")
             == Some(&serde_json::Value::from("indented"));
         Self {
@@ -187,7 +185,7 @@ impl Theme {
     }
 
     /// The theme with words like `dark classic zinc compact` applied, for
-    /// comparing screens with the Tauri app (`MEMOIRE_THEME`; never saved).
+    /// comparing screens (`MEMOIRE_THEME`; never saved).
     pub fn with_overrides(mut self, spec: &str) -> Self {
         for word in spec.split([' ', ',', '/']).filter(|w| !w.is_empty()) {
             match word {

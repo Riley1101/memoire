@@ -721,7 +721,7 @@ mod tests {
 
     #[test]
     fn two_handles_on_one_folder_keep_each_others_versions() {
-        // The Tauri app and the GPUI one open at once, each with its own copy.
+        // Two windows or processes open at once, each with its own copy.
         let dir = tempfile::tempdir().unwrap();
         let mut a = UndoTree::load(dir.path()).unwrap();
         let mut b = UndoTree::load(dir.path()).unwrap();

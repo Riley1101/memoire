@@ -1,4 +1,4 @@
-//! The writing screen (`src/routes/[lexical]/+page.svelte`): the paper on the
+//! The writing screen: the paper on the
 //! desk, its toolbar, the writing, and the command bar floating over it.
 
 use gpui::{

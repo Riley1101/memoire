@@ -1,5 +1,8 @@
 # The Rust editor core
 
+> A design record from before 0.4. The Tauri and Svelte app it describes was removed;
+> its source is at the tag `app-v0.3.3`.
+
 This document records where the document engine lives today (Phase 1), the
 model the Rust engine uses and why (Phase 2), and what each later phase has to
 do. It is the place to argue with the design before more code depends on it.
@@ -7,7 +10,7 @@ do. It is the place to argue with the design before more code depends on it.
 ## 1. Where document state lives today
 
 The editor is **Milkdown 7** (ProseMirror + remark) in
-[editor.svelte](../src/lib/components/editor.svelte). There is already a real
+`editor.svelte`. There is already a real
 document model in the app — it is just in JavaScript, inside ProseMirror.
 
 The flow for one keystroke:
@@ -32,14 +35,14 @@ Facts that matter for the migration:
   from scratch, three of them with their own `pulldown_cmark` setup.
 - **Undo/redo is two unrelated systems.** ProseMirror's in-editor history (keystroke
   granularity, in JS, lost on reload) and
-  [`undotree.rs`](../src-tauri/src/undotree.rs) (per *save*, on disk, branching,
+  `undotree.rs` (per *save*, on disk, branching,
   delta-compressed with keyframes every 32 versions). `undo_file` /
   `redo_file` / `goto_file_version` return **whole document text**, which the
   frontend then remounts the editor with (`appState.ui.editorVersion`).
 - **`read_file` prefers the undo tree over the file on disk.** Version history
   is the read path, not just an archive.
 - **Front matter is parsed and written in JavaScript**
-  ([front-matter.js](../src/lib/front-matter.js)), byte-preserving when metadata
+  (`front-matter.js`), byte-preserving when metadata
   is unchanged. Rust's `chunker` separately knows how to skip YAML metadata.
   Two implementations of the same rule.
 - **Outline, word count and selection text are recomputed by walking the whole
@@ -47,7 +50,7 @@ Facts that matter for the migration:
   thresholds in `editor.svelte` exist.
 - **Editing commands are Milkdown's**: `toggleStrongCommand`,
   `wrapInHeadingCommand` and friends, driven from
-  [slash-menu.svelte.js](../src/lib/components/plugins/slash-menu.svelte.js) and
+  `slash-menu.svelte.js` and
   the command bar.
 
 So there is no missing document model to build from nothing; there are **two

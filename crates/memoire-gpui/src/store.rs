@@ -1,7 +1,7 @@
-//! What the Svelte app keeps in the webview's `localStorage`: the theme and
+//! Small saved state: the theme and
 //! reading style, panel widths, the daily word log, goals, binder colours, the
-//! last writing. Kept here key for key, with the same JSON values, so each
-//! ported screen reads exactly what its Svelte counterpart read.
+//! last writing. The keys and JSON values are those 0.3 kept
+//! in `localStorage`, so they carry over.
 //!
 //! Where the values are kept is the host's: on the desktop a file beside the
 //! library (`desktop.rs`), in the browser the page's own storage.
@@ -65,7 +65,7 @@ impl Store {
     }
 
     /// Sets one entry of the JSON object under `key`, keeping every other
-    /// entry as it was: the Svelte app keeps more there than this app reads.
+    /// entry as it was: there may be more there than is read.
     pub fn set_in(&mut self, key: &str, entry: &str, value: serde_json::Value) {
         let mut object = self.object(key);
         object.insert(entry.to_string(), value);

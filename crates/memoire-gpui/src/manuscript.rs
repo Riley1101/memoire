@@ -1,4 +1,4 @@
-//! What an export puts in and in which order (`export.js`): everything under
+//! What an export puts in and in which order: everything under
 //! a folder as the binder tree shows it, each folder a heading and each
 //! writing a document. `memoire_core::export` renders what this lists.
 
@@ -64,7 +64,7 @@ pub fn outline<'a>(
         node.files.push(name.to_string());
     }
 
-    // `ordering.svelte.js`: keys padded to four digits, ordered writings
+    // Order keys padded to four digits, ordered writings
     // first, then by name.
     let key = |name: &str| order_of(name).map(|k| format!("{:0>4}", k.trim()));
     let by_name = |a: &String, b: &String| natural_cmp(&label_base(a), &label_base(b));

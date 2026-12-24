@@ -1,6 +1,6 @@
 //! Pasted HTML as Markdown: a web page, a Word or Google Docs document, or
 //! another app's rich text keeps its headings, lists, emphasis and links.
-//! A port of the Svelte app's `html-paste.js`; the engine takes Markdown
+//! The engine takes Markdown
 //! (`InsertMarkdown`), so only what the document model can hold comes
 //! through and everything else becomes its text.
 

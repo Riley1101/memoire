@@ -22,8 +22,8 @@
 //! Offsets count **Unicode scalar values** (Rust `char`s), not bytes and not
 //! UTF-16 code units. Atoms — an inline image, a hard break — count as one.
 //! Bytes would put positions inside multi-byte characters; UTF-16 would bake
-//! a JavaScript detail into the engine. The Tauri layer converts at the
-//! boundary, where the frontend's units are known.
+//! a JavaScript detail into the engine. A UI converts at the
+//! boundary, where its own units are known.
 
 use serde::{Deserialize, Serialize};
 

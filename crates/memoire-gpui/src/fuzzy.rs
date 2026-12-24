@@ -1,6 +1,6 @@
-//! `fuzzy.js`: the menus' one way of matching what's typed.
+//! The menus' one way of matching what's typed.
 
-/// `fuzzy.js`: the query's characters in order within the target, scoring a
+/// The query's characters in order within the target, scoring a
 /// start-of-target hit 3, a run 2 and a scattered hit 1. `None` if they aren't
 /// all there.
 pub fn score(query: &str, target: &str) -> Option<u32> {

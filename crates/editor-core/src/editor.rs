@@ -2,8 +2,8 @@
 //! only door in.
 //!
 //! Every command turns into a [`Transaction`], which is applied atomically and
-//! recorded with its inverse. Nothing here knows about Markdown, files, Tauri
-//! or the frontend.
+//! recorded with its inverse. Nothing here knows about Markdown, files
+//! or any UI.
 
 use crate::command::{Direction, EditorCommand, PASTE};
 use crate::document::Document;

@@ -1,11 +1,10 @@
-//! Updates from GitHub Releases, as the Tauri app's `updater.svelte.js` does
-//! them: a look shortly after launch and every few hours after, a download in
+//! Updates from GitHub Releases: a look shortly after launch and every few hours after, a download in
 //! the background, and a toast offering a restart once it's on disk. Nothing
 //! installs until the writer says so. Settings' Updates pane shows the state
 //! and looks again on demand.
 //!
 //! The release's `latest.json` stays in the Tauri updater's shape, so installs
-//! of the Tauri app can update onto this one. `cargo-packager-updater` reads
+//! of 0.3 (the Tauri app) can update onto this one. `cargo-packager-updater` reads
 //! a manifest of its own, `latest-gpui.json`, keyed by how this copy was
 //! installed (see [`target`]). Debian and RPM installs, and builds run from
 //! source, don't update themselves.
@@ -22,8 +21,8 @@ use crate::toast::{self, Toast};
 /// The manifest this app's updater reads.
 const ENDPOINT: &str =
     "https://github.com/Riley1101/memorie/releases/latest/download/latest-gpui.json";
-/// The minisign key releases are signed with: the Tauri app's
-/// `plugins.updater.pubkey`, so one key signs both manifests' files.
+/// The minisign key releases are signed with. 0.3 installs
+/// trust it too, so one key signs both manifests' files.
 const PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY1NTQ2MDdDODlFQUI3REEKUldUYXQrcUpmR0JVWlNVNjNFMHpscVJhaFdFWEtORXdidlVOUHZZY2FVNXFnc2tqd1pIcmtQSGkK";
 /// Lets the window and the library settle before the first look.
 const FIRST_CHECK: Duration = Duration::from_secs(10);

@@ -1,5 +1,8 @@
 # Memoire on GPUI
 
+> **Done.** 0.4.0 replaced the Tauri app, whose source is at the tag `app-v0.3.3`. This is
+> the record of the rewrite, not current instructions.
+
 The plan for replacing the Tauri webview with a native GPUI app, and what has
 been learned so far. The Tauri app keeps shipping until the GPUI app reaches
 parity; then one PR removes `src/`, the Tauri shell and the npm tooling.

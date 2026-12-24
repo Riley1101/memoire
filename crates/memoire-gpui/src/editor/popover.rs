@@ -114,7 +114,7 @@ impl EditorView {
             .is_some_and(|s| s.suggestions.is_empty())
     }
 
-    /// `SlashMenu.svelte`: a glass list of label and description rows.
+    /// The slash menu: a glass list of label and description rows.
     fn slash_menu(
         &self,
         items: &[&'static super::slash::Item],
@@ -165,7 +165,7 @@ impl EditorView {
             .into_any_element()
     }
 
-    /// `GrammarBox.svelte`'s pill: Bold and Italic, lit when the selection
+    /// The selection pill: Bold and Italic, lit when the selection
     /// already carries them, and Link. Note and the AI wait for their features.
     fn selection_pill(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let c = theme.colors();
@@ -219,7 +219,7 @@ impl EditorView {
             .into_any_element()
     }
 
-    /// `LinkPopover.svelte`'s toolbar: where the link goes, then edit and
+    /// The link toolbar: where the link goes, then edit and
     /// remove. Clicking the address follows it, as ⌘-click does.
     fn link_bar(
         &self,

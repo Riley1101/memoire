@@ -1,4 +1,4 @@
-//! Lucide icons, drawn like `@lucide/svelte` draws them. Each call site picks
+//! Lucide icons, drawn as SVG. Each call site picks
 //! a stroke width (1.4 to 2 across the app), which an SVG file can't vary,
 //! so the asset source builds the SVG for each `name@width` asked for and
 //! GPUI caches what it rasterises.

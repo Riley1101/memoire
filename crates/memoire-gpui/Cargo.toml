@@ -2,7 +2,7 @@
 name = "memoire-gpui"
 version.workspace = true
 edition = "2024"
-description = "Memoire on GPUI: the native shell replacing the Tauri webview."
+description = "Memoire on GPUI: the desktop app."
 license = "MIT"
 
 # Named as the Tauri app's binary was: installs being updated from it run
@@ -110,11 +110,11 @@ identifier = "com.memoire.app"
 description = "A writing app for long-form fiction."
 binaries = [{ path = "memoire", main = true }]
 icons = [
-    "../../src-tauri/icons/32x32.png",
-    "../../src-tauri/icons/128x128.png",
-    "../../src-tauri/icons/128x128@2x.png",
-    "../../src-tauri/icons/icon.icns",
-    "../../src-tauri/icons/icon.ico",
+    "icons/32x32.png",
+    "icons/128x128.png",
+    "icons/128x128@2x.png",
+    "icons/icon.icns",
+    "icons/icon.ico",
 ]
 category = "Productivity"
 out-dir = "../../target/packages"
@@ -199,8 +199,8 @@ assets = [
     { source = "target/release/memoire", dest = "/usr/bin/memoire", mode = "755" },
     { source = "packaging/linux/memoire.desktop", dest = "/usr/share/applications/memoire.desktop", mode = "644" },
     { source = "packaging/linux/memoire-mime.xml", dest = "/usr/share/mime/packages/memoire.xml", mode = "644" },
-    { source = "../../src-tauri/icons/128x128.png", dest = "/usr/share/icons/hicolor/128x128/apps/memoire.png", mode = "644" },
-    { source = "../../src-tauri/icons/128x128@2x.png", dest = "/usr/share/icons/hicolor/256x256/apps/memoire.png", mode = "644" },
+    { source = "icons/128x128.png", dest = "/usr/share/icons/hicolor/128x128/apps/memoire.png", mode = "644" },
+    { source = "icons/128x128@2x.png", dest = "/usr/share/icons/hicolor/256x256/apps/memoire.png", mode = "644" },
 ]
 
 [package.metadata.generate-rpm.requires]

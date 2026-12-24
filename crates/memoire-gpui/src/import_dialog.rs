@@ -1,4 +1,4 @@
-//! Import (`import-dialog.svelte`): Word documents, Scrivener projects, RTF,
+//! Import: Word documents, Scrivener projects, RTF,
 //! Markdown and plain text, or a whole folder of notes, brought into the
 //! library by `memoire_core::import`. Nothing in the originals changes, and
 //! nothing already in the library is overwritten.

@@ -1,4 +1,4 @@
-//! Scene metadata (`front-matter.js`): the synopsis, status and the rest kept
+//! Scene metadata: the synopsis, status and the rest kept
 //! as YAML front matter at the top of a writing. Only the app's own keys are
 //! read and written; anything else in the block is kept as it was, and an
 //! unchanged block is written back byte for byte.

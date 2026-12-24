@@ -2093,7 +2093,7 @@ fn relink_images(root: &Path, from: &str, to: &str, folder: bool, cx: &mut App) 
     }
 }
 
-/// A writing's text as the Tauri app reads it: its current version, else
+/// A writing's text as it is read: its current version, else
 /// the file.
 pub(crate) fn read_writing(name: &str, path: &Path, cx: &mut App) -> std::io::Result<String> {
     let version = cx.update_global::<Versions, _>(|versions, _| versions.current(name));

@@ -1,4 +1,4 @@
-//! Toasts (`toast.js` over svelte-sonner): a line in the bottom-right corner
+//! Toasts: a line in the bottom-right corner
 //! that says what just happened, sometimes with a button such as Undo. They go
 //! by themselves after a few seconds, but not while the pointer is over them.
 //!

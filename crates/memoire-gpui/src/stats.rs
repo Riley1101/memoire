@@ -1,4 +1,4 @@
-//! Word count and goals (`editor-stats.svelte`): the count in the command bar,
+//! Word count and goals: the count in the command bar,
 //! with a small ring for the goal that matters most, opens a popover of the
 //! writing's words, characters and reading time, and the goals for today,
 //! this writing and its binder.
@@ -16,7 +16,7 @@ use crate::theme::{self, Theme};
 use crate::ui::Chrome;
 use crate::ui::field::{FieldEvent, TextField};
 
-/// Silent reading speed the Svelte app counts minutes at.
+/// Silent reading speed minutes are counted at.
 const WORDS_PER_MINUTE: usize = 238;
 
 pub enum StatsEvent {

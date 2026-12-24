@@ -1,8 +1,8 @@
 //! Memoire's backend, with no UI framework in it.
 //!
 //! Writings on disk, their version history, the codex, search, export, sync
-//! and the AI services all live here, so the Tauri app and the GPUI app run the
-//! same code. A UI owns an `Arc<AppState>` and hears about background work
+//! and the AI services all live here, so a UI only draws
+//! them. A UI owns an `Arc<AppState>` and hears about background work
 //! (indexing, chat streams) through the [`EventSink`] it supplies.
 
 pub mod chunker;
@@ -45,7 +45,7 @@ use config::AppConfig;
 use serde::Serialize;
 
 /// Where background work reports to the UI: index progress, chat streams.
-/// Event names and payloads are the ones the Tauri frontend listens for.
+/// Event names and payloads are part of the UI contract.
 pub trait EventSink: Send + Sync + 'static {
     fn emit(&self, event: &str, payload: serde_json::Value);
 }

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="src-tauri/icons/128x128@2x.png" alt="" width="128" height="128">
+  <img src="crates/memoire-gpui/icons/128x128@2x.png" alt="" width="128" height="128">
 </p>
 
 <h1 align="center">Memoire</h1>
@@ -16,11 +16,11 @@
 Memoire is a free, open-source writing app for whole books. Your writing is
 plain Markdown in a folder on your own disk.
 
-## What's new in 0.4.0 (alpha)
+## What's new in 0.4.0
 
 Memoire has been rebuilt from the ground up as a native app in Rust, drawn on the
-GPU. Same library, same files, same look, and much faster. This is an alpha:
-expect rough edges, and keep a backup of your writing.
+GPU. Same library, same files, same look, and much faster. It's a big change, so
+keep a backup of your writing.
 
 - **Native and fast.** Typing takes about 8 ms a keystroke in a 100,000-word
   manuscript, and stays smooth past 400,000 words.
@@ -31,12 +31,14 @@ expect rough edges, and keep a backup of your writing.
   trash anything.
 - **Open with Memoire.** Open Word, Scrivener, RTF, Markdown and text files with
   Memoire from your file manager, or drop them on the window, to import them.
+- **Screenplays.** Write scripts in the standard elements, stored as plain
+  Fountain. Turn them on in **Settings → Writing**.
 - **A codex that reads along.** It points out who goes missing across your
   chapters, and names you use often that have no entry yet.
 - **Runs in a browser too.** [Try it at memoirewriter.app/write](https://www.memoirewriter.app/write):
   the same app, keeping its library in the browser.
 
-Not in this alpha yet: the AI assistant, Revise, margin notes and comparing
+Not in 0.4.0 yet: the AI assistant, Revise, margin notes and comparing
 versions word by word. They are on their way back.
 
 <p align="center">
@@ -111,8 +113,7 @@ Download the build for your computer from [Releases](https://github.com/Riley110
   choose **More info → Run anyway**.
 - **Linux**: the `.AppImage` runs anywhere; there's also a `.deb` and an `.rpm`.
 
-0.4.0 is an opt-in alpha: 0.3 won't update to it on its own. Download it from
-Releases and install it over 0.3, and your library and settings carry over.
+0.3 updates to 0.4 by itself, and your library and settings carry over.
 
 ## Updates
 

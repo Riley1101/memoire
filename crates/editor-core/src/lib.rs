@@ -1,7 +1,7 @@
 //! A reusable document model and editing engine for Markdown-backed writing
 //! apps.
 //!
-//! The crate depends on nothing but `serde`: no Tauri, no UI, no filesystem.
+//! The crate depends on nothing but `serde`: no UI, no filesystem.
 //! Memorie is its first consumer, but nothing here knows that.
 //!
 //! ```text
