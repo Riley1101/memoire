@@ -9,32 +9,40 @@
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="website/assets/shots/style-paper-dark.webp">
-  <img src="website/assets/shots/style-paper-light.webp" alt="The Memoire editor showing a chapter called The keeper on a warm paper page." width="900">
+  <img src="website/assets/shots/style-paper-light.webp" alt="The Memoire editor showing a chapter called The Map That Moved on a warm paper page." width="900">
 </picture>
 </p>
 
 Memoire is a free, open-source writing app for whole books. Your writing is
-plain Markdown in a folder on your own disk. An assistant can help when you ask,
-running on your own computer or through a hosted model you choose.
+plain Markdown in a folder on your own disk.
 
-## What's new in 0.3.3
+## What's new in 0.4.0 (alpha)
 
-A new look, and room for the whole book. See the full
-[changelog](https://github.com/Riley1101/memorie/blob/main/website/changelog.html)
-for everything in this release.
+Memoire has been rebuilt from the ground up as a native app in Rust, drawn on the
+GPU. Same library, same files, same look, and much faster. This is an alpha:
+expect rough edges, and keep a backup of your writing.
 
-- **A new look.** A translucent window, calmer colours with one warm accent, and a redesigned library, Settings and codex.
-- **Margin notes.** Leave yourself a note on any line. Notes stay in place as you edit and never appear in an export.
-- **A fuller scene panel.** Status, synopsis and margin notes sit together beside the page.
-- **Mentions in the codex.** See every sentence that mentions a character, place or item.
-- **Your own order.** Drag writings into the order you want, and export follows it.
-- **Recently deleted.** Deleted writings and folders can be restored for 30 days.
-- **Book-length speed.** Typing stays smooth in a 500,000-word manuscript, and saving no longer pauses the page.
+- **Native and fast.** Typing takes about 8 ms a keystroke in a 100,000-word
+  manuscript, and stays smooth past 400,000 words.
+- **Your settings come with you.** Updating from 0.3 keeps your library, history,
+  goals, binder colours and preferences.
+- **A library sidebar.** Favourites at the top, binders as a tree you can open
+  in place, and a right-click menu to rename, duplicate, move, set a status or
+  trash anything.
+- **Import from anywhere.** Word, Scrivener, RTF, Markdown and plain text, by
+  drag and drop or "Open with".
+- **A codex that reads along.** See where each character, place and item turns
+  up across your chapters, and who has gone missing.
+- **Runs in a browser too.** The same app works in a web page, keeping its
+  library in the browser.
+
+Not in this alpha yet: the AI assistant, Revise, margin notes and comparing
+versions word by word. They are on their way back.
 
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="website/assets/shots/inspector-dark.webp">
-  <img src="website/assets/shots/inspector-light.webp" alt="The scene panel beside the page, with status, synopsis and two margin notes." width="900">
+  <img src="website/assets/shots/inspector-light.webp" alt="The scene panel beside the page, with the scene's status, synopsis and the codex entries it mentions." width="900">
 </picture>
 </p>
 
@@ -44,7 +52,8 @@ for everything in this release.
 
 - **A quiet page** with four page styles (Paper, Classic, Minimal and Technical), each in light and dark.
 - **Command palette.** Press ⌘K to find a writing, open the codex or run any command.
-- **Margin notes and a scene panel** for status, synopsis and notes on each scene.
+- **Smart punctuation, spellcheck and focus mode**, so nothing gets between you and the page.
+- **A scene panel** for each scene's status and synopsis, and the characters, places and items it mentions.
 - **Goals, not streaks.** Track progress without the guilt loop.
 
 <p align="center">
@@ -57,26 +66,26 @@ for everything in this release.
 ### Organise
 
 - **Binders.** Folders become chapters and writings become scenes, nested as deep as you need, in the order you choose.
-- **A library** of cards grouped by when you last wrote, with coloured binders in the sidebar.
-- **A codex** for characters, locations, factions and items. Memoire finds each one in your writing.
+- **A library** with your binders and recent writings, and a sidebar of favourites and coloured binders.
+- **A codex** for characters, locations, factions and items. Memoire finds each one in your writing and shows where it appears, chapter by chapter.
 
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="website/assets/shots/grid-dark.webp">
-  <img src="website/assets/shots/grid-light.webp" alt="The library as cards grouped by Today, Yesterday and This week." width="900">
+  <source media="(prefers-color-scheme: dark)" srcset="website/assets/shots/library-dark.webp">
+  <img src="website/assets/shots/library-light.webp" alt="Home, with two binders, recent writings as pages, and the library sidebar showing favourites and the binder tree." width="900">
 </picture>
 </p>
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="website/assets/shots/codex-dark.webp">
-  <img src="website/assets/shots/codex-light.webp" alt="The codex for the book Lighthouse, with cards for characters, locations and items." width="900">
+  <img src="website/assets/shots/codex-light.webp" alt="The codex for the book The Salt Atlas: entries by kind, and a chart of who appears in which chapter." width="900">
 </picture>
 </p>
 
 ### Keep every draft
 
 - **Branching history.** Undo history branches instead of overwriting.
-- **Compare with any version.** See changes word by word, and keep or undo each one.
+- **Go back to any version**, on any branch, and carry on from there.
 - **Recently deleted.** Nothing is lost to a mis-click.
 
 <p align="center">
@@ -89,27 +98,34 @@ for everything in this release.
 ### Share and sync
 
 - **Export** to Word, PDF, EPUB, a web page or Markdown, with a title page and table of contents.
-- **Optional sync** to your own GitHub repository or Dropbox folder.
-- **An assistant that waits to be asked.** Bring your own OpenRouter key.
+- **Optional sync** to your own GitHub repository or Dropbox folder, published as you close the app if you like.
 
 ## Install
 
-1. Download the latest macOS build from [Releases](https://github.com/Riley1101/memorie/releases).
-2. Open the download and drag **Memoire** into your Applications folder.
-3. Launch it and start writing.
+Download the build for your computer from [Releases](https://github.com/Riley1101/memorie/releases).
+
+- **macOS** (Apple silicon or Intel): open the `.dmg` and drag **Memoire** into
+  Applications. The app isn't notarized yet, so the first time, right-click it and
+  choose **Open**.
+- **Windows**: run the `.exe` installer (or the `.msi`). If SmartScreen warns you,
+  choose **More info → Run anyway**.
+- **Linux**: the `.AppImage` runs anywhere; there's also a `.deb` and an `.rpm`.
+
+Already on 0.3? Memoire updates itself, and your library and settings carry over.
 
 ## Updates
 
 Memoire checks for new versions in the background and downloads them quietly.
 Nothing is installed until you restart, and you'll be offered a restart when an update is ready.
-You can also check by hand in **Settings → Updates**.
+You can also check by hand in **Settings → Updates** or from the command palette.
+The `.deb` and `.rpm` packages are updated by your package manager instead.
 
 Every update is signed, and Memoire refuses any update it can't verify.
 
 ## Your data
 
 Your writing is plain Markdown on your own disk. Nothing leaves your machine unless you
-turn on Git or Dropbox sync, or choose a hosted model.
+turn on GitHub or Dropbox sync.
 
 ## Feedback
 
