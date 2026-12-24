@@ -29,6 +29,7 @@ const SCALE = 1.25;
 
 const BOOK = "The Salt Atlas";
 const CHAPTER = `${BOOK}/Part One — Low Water/The Map That Moved.md`;
+const SCREENPLAY = `${BOOK}/The Map Room.md`;
 
 // --- the library ------------------------------------------------------------
 
@@ -161,6 +162,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Each shot: its file name, the settings it starts with, and what to do. */
 const SHOTS = [
+  {
+    name: "style-screenplay",
+    run: async (page) => {
+      await page.evaluate((name) => window.memoire.openWriting(name), SCREENPLAY);
+      await sleep(600);
+    },
+  },
   ...["paper", "default", "minimal", "technical"].map((flavour) => ({
     name: `style-${flavour}`,
     flavour,

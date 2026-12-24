@@ -38,16 +38,24 @@ use wasm_bindgen::prelude::*;
 const SETTINGS_KEY: &str = "memoire:settings";
 const LIBRARY: &str = "/library";
 const HISTORY: &str = "/history";
-/// The writings an empty library starts with: a hello, a long essay and a
-/// story's first chapter, so there is something to read, and to try the
-/// editor on.
-const SAMPLES: [(&str, &str); 3] = [
+/// The writings an empty library starts with: a hello, a long essay, a
+/// story's first chapter and a binder of two short screenplays, so there is
+/// something to read, and to try the editor on.
+const SAMPLES: [(&str, &str); 5] = [
     ("Welcome.md", include_str!("library/Welcome.md")),
     (
         "On Keeping a Light.md",
         include_str!("library/On Keeping a Light.md"),
     ),
     ("Salt.md", include_str!("library/Salt.md")),
+    (
+        "Screenplays/The Friday Ferry.md",
+        include_str!("library/Screenplays/The Friday Ferry.md"),
+    ),
+    (
+        "Screenplays/The Last Lamp.md",
+        include_str!("library/Screenplays/The Last Lamp.md"),
+    ),
 ];
 
 #[wasm_bindgen(module = "/src/idb.js")]
@@ -151,7 +159,12 @@ fn prepare_disk() -> std::io::Result<()> {
     if !disk::exists(LIBRARY) {
         disk::create_dir_all(LIBRARY)?;
         for (name, text) in SAMPLES {
-            disk::write(Path::new(LIBRARY).join(name), text)?;
+            let path = Path::new(LIBRARY).join(name);
+            // A sample in a binder needs the binder first.
+            if let Some(folder) = path.parent() {
+                disk::create_dir_all(folder)?;
+            }
+            disk::write(path, text)?;
         }
     }
     disk::create_dir_all(HISTORY)
