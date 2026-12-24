@@ -123,7 +123,7 @@ pub fn take_changes() -> Vec<Change> {
                     },
                 });
                 Change {
-                    path: path.to_string_lossy().into_owned(),
+                    path: slashed(&path),
                     entry,
                 }
             })
@@ -160,6 +160,19 @@ fn normal(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// A [`normal`] path written with `/`, as the browser keeps it, on any
+/// platform (Windows would write `\`; the tests run there too).
+fn slashed(path: &Path) -> String {
+    let names: Vec<_> = path
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name.to_string_lossy()),
+            _ => None,
+        })
+        .collect();
+    format!("/{}", names.join("/"))
 }
 
 fn not_found(path: &Path) -> Error {
