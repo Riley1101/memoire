@@ -7,17 +7,14 @@ name: 'publish'
 #   (0.3.x) update onto this one;
 # - latest-gpui.json, for the GPUI app's own updater (src/updater.rs).
 #
-# A push to `release` builds a stable release as a draft and moves `main` to
-# the commit it was built from. A manual run with "prerelease" ticked, on any
-# branch, builds a draft prerelease tagged app-v<version>-pre.<run number>, so
-# each build gets its own. Every release is left a draft, to check and publish
-# by hand on GitHub. The updaters read releases/latest, which never points at
-# a draft or a prerelease, so nothing reaches installed apps until a stable
-# release is published.
+# Run by hand only, on any branch. With "prerelease" ticked it builds a draft
+# prerelease tagged app-v<version>-pre.<run number>, so each build gets its
+# own; unticked it builds the stable release, app-v<version>, as a draft and
+# fast-forwards `main` to the commit it was built from. Every release is left
+# a draft, to check and publish by hand on GitHub. The updaters read
+# releases/latest, which never points at a draft or a prerelease, so nothing
+# reaches installed apps until a stable release is published.
 on:
-  push:
-    branches:
-      - release
   workflow_dispatch:
     inputs:
       version:
@@ -217,5 +214,5 @@ jobs:
       # Fast-forward only: if `main` has commits the release lacks, this fails
       # rather than drop them; the draft release is there either way.
       - name: move main to the released commit
-        if: github.ref == 'refs/heads/release' && github.event.inputs.prerelease != 'true'
+        if: github.event.inputs.prerelease != 'true'
         run: git push origin "$GITHUB_SHA:refs/heads/main"

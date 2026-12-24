@@ -2,12 +2,10 @@ name: 'build'
 
 # Builds and tests the GPUI app on every platform it ships to, so a change
 # that breaks macOS or Windows shows up before a release, and checks the
-# formatting and clippy's correctness lints. Runs on every push to the
-# long-lived branches and on pull requests; by hand from the Actions tab too.
+# formatting and clippy's correctness lints. Run by hand from the Actions tab
+# (or `gh workflow run build.yml --ref <branch>`); pushes and pull requests
+# don't start it.
 on:
-  push:
-    branches: [dev, main, prerelease, release]
-  pull_request:
   workflow_dispatch:
 
 concurrency:

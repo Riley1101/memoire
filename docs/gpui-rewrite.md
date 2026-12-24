@@ -394,11 +394,11 @@ frame with the floating sidebar and paper on it.
 for the updater) and a DMG for both Mac architectures, NSIS and MSI
 installers for Windows, an AppImage and a `.deb` for Linux, and an RPM made
 with cargo-generate-rpm, since cargo-packager has none. Every file is signed
-with the key the Tauri app's updater trusts. A push to `release` makes a
-draft release and moves `main` to that commit; a manual run with
-"prerelease" ticked makes a draft prerelease of any branch. Drafts are
-published by hand. `build.yml`, run by
-hand, builds the app on all four targets.
+with the key the Tauri app's updater trusts. Both workflows run by hand only.
+`release.yml` with "prerelease" ticked makes a draft prerelease of any
+branch; unticked it makes the stable draft and fast-forwards `main` to that
+commit. Drafts are published by hand. `build.yml` builds and tests the app on
+all four targets, with the formatting and clippy checks.
 
 Installs of the Tauri app (0.3.x) update onto this one through their own
 updater, so each installer is made to replace the Tauri app's:

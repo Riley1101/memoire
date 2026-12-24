@@ -43,7 +43,10 @@ const HISTORY: &str = "/history";
 /// editor on.
 const SAMPLES: [(&str, &str); 3] = [
     ("Welcome.md", include_str!("library/Welcome.md")),
-    ("On Keeping a Light.md", include_str!("library/On Keeping a Light.md")),
+    (
+        "On Keeping a Light.md",
+        include_str!("library/On Keeping a Light.md"),
+    ),
     ("Salt.md", include_str!("library/Salt.md")),
 ];
 
