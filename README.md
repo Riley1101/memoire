@@ -29,10 +29,10 @@ expect rough edges, and keep a backup of your writing.
 - **A library sidebar.** Favourites at the top, binders as a tree you can open
   in place, and a right-click menu to rename, duplicate, move, set a status or
   trash anything.
-- **Import from anywhere.** Word, Scrivener, RTF, Markdown and plain text, by
-  drag and drop or "Open with".
-- **A codex that reads along.** See where each character, place and item turns
-  up across your chapters, and who has gone missing.
+- **Open with Memoire.** Open Word, Scrivener, RTF, Markdown and text files with
+  Memoire from your file manager, or drop them on the window, to import them.
+- **A codex that reads along.** It points out who goes missing across your
+  chapters, and names you use often that have no entry yet.
 - **Runs in a browser too.** The same app works in a web page, keeping its
   library in the browser.
 
@@ -111,7 +111,8 @@ Download the build for your computer from [Releases](https://github.com/Riley110
   choose **More info → Run anyway**.
 - **Linux**: the `.AppImage` runs anywhere; there's also a `.deb` and an `.rpm`.
 
-Already on 0.3? Memoire updates itself, and your library and settings carry over.
+0.4.0 is an opt-in alpha: 0.3 won't update to it on its own. Download it from
+Releases and install it over 0.3, and your library and settings carry over.
 
 ## Updates
 
