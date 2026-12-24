@@ -65,6 +65,8 @@ pub enum Choice {
     Import,
     /// Publish to the preferred cloud storage.
     Publish,
+    /// Look for an update now, or restart onto one that's downloaded.
+    Update,
     /// Move the writing (or folder) `name` into `to`; "" is the top level.
     Move {
         name: String,
@@ -541,6 +543,25 @@ impl Palette {
                 detail: Some("to cloud sync".into()),
                 dot: None,
                 choice: Choice::Publish,
+            });
+        }
+        // Updates are the desktop's: a browser runs the site's latest build.
+        #[cfg(feature = "desktop")]
+        if !query.is_empty() && matches("update upgrade version new release restart") {
+            let ready = crate::updater::updater(cx)
+                .is_some_and(|updater| updater.read(cx).status == crate::updater::Status::Ready);
+            rows.push(Row {
+                group: "Library",
+                icon: IconName::RefreshCw,
+                label: if ready {
+                    "Restart to update"
+                } else {
+                    "Check for updates"
+                }
+                .into(),
+                detail: Some(format!("Memoire {}", crate::updater::VERSION)),
+                dot: None,
+                choice: Choice::Update,
             });
         }
         if !query.is_empty()

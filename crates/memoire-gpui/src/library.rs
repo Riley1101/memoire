@@ -309,7 +309,8 @@ pub use crate::writing::{DOCK_WIDTH, docked_beside_writing};
 pub enum Place<'a> {
     /// Home, or the binder or folder showing.
     Home(Option<&'a str>),
-    Writing,
+    /// The open writing, by its name in the library.
+    Writing(&'a str),
     /// Recently deleted.
     Trash,
     Codex,
@@ -332,6 +333,8 @@ pub fn sidebar(
     theme: &Theme,
     store: &Store,
     place: Place,
+    // Folders the writer opened or closed by their chevron.
+    folds: &HashMap<String, bool>,
     sync: Option<SyncTarget>,
     shell: WeakEntity<Shell>,
     // The command menu's key, shown on the search row.
@@ -404,7 +407,12 @@ pub fn sidebar(
 
     let current = match place {
         Place::Home(dir) => dir,
-        Place::Writing | Place::Trash | Place::Codex => None,
+        Place::Writing(name) => name.rsplit_once('/').map(|(dir, _)| dir),
+        Place::Trash | Place::Codex => None,
+    };
+    let open_writing = match place {
+        Place::Writing(name) => Some(name),
+        _ => None,
     };
     let mut home = row(
         theme,
@@ -444,40 +452,101 @@ pub fn sidebar(
         .child(home)
         .child(codex)
         .child(head(theme, "Binders"));
-    // Each binder, and the folders down to the one showing, opened.
-    let mut stack: Vec<(String, usize)> = library
+    // Each binder, and the folders down to the one showing, opened; the
+    // writer opens or closes any other by its chevron, and an open folder
+    // lists its writings under its folders.
+    enum Item<'a> {
+        Folder(String),
+        Writing(&'a Writing),
+    }
+    let mut stack: Vec<(Item, usize)> = library
         .binders
         .iter()
         .rev()
-        .map(|(name, _)| (name.clone(), 0))
+        .map(|(name, _)| (Item::Folder(name.clone()), 0))
         .collect();
-    while let Some((path, depth)) = stack.pop() {
+    while let Some((item, depth)) = stack.pop() {
+        let indent = px(l.row_pad_x + depth as f32 * 14.);
+        let path = match item {
+            Item::Folder(path) => path,
+            Item::Writing(writing) => {
+                let binder = writing.binder.as_deref().unwrap_or_default();
+                let colour = binder_colour(binder, store, c);
+                let lead = div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(div().w(px(12.)).flex_none())
+                    .child(icon(IconName::FileText, 15., 1.8).text_color(colour))
+                    .into_any_element();
+                let open = {
+                    let shell = shell.clone();
+                    let path = writing.path.clone();
+                    let name = writing.name.clone();
+                    move |_: &gpui::ClickEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
+                        shell
+                            .update(cx, |shell, cx| {
+                                shell.open(path.clone(), name.clone(), window, cx)
+                            })
+                            .ok();
+                    }
+                };
+                let mut entry = row(
+                    theme,
+                    format!("writing:{}", writing.name),
+                    lead,
+                    writing.title(),
+                )
+                .pl(indent)
+                .on_click(open);
+                if writing.left_out {
+                    entry = entry.text_color(c.muted_foreground);
+                }
+                if open_writing == Some(writing.name.as_str()) {
+                    entry = entry.raised(theme).font_weight(FontWeight::MEDIUM);
+                }
+                nav = nav.child(entry);
+                continue;
+            }
+        };
         let binder = path.split('/').next().unwrap_or(&path);
         let colour = binder_colour(binder, store, c);
-        let open = current.is_some_and(|dir| dir == path || dir.starts_with(&format!("{path}/")));
-        let here = current == Some(path.as_str());
+        let on_the_way =
+            current.is_some_and(|dir| dir == path || dir.starts_with(&format!("{path}/")));
+        let open = folds.get(&path).copied().unwrap_or(on_the_way);
+        let here = matches!(place, Place::Home(_)) && current == Some(path.as_str());
         let count = library.inside(&path).count();
         let name = path.rsplit('/').next().unwrap_or(&path).to_string();
-        let children: Vec<&String> = library
-            .folders
-            .iter()
-            .filter(|f| f.rsplit_once('/').is_some_and(|(up, _)| up == path))
-            .collect();
-        let chevron = if children.is_empty() {
+        let (folders, writings) = library.children(&path);
+        let chevron = if folders.is_empty() && writings.is_empty() {
             div().w(px(12.)).flex_none().into_any_element()
         } else {
-            icon(
-                if open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                },
-                12.,
-                2.,
-            )
-            .flex_none()
-            .text_color(c.placeholder)
-            .into_any_element()
+            let shell = shell.clone();
+            let target = path.clone();
+            let placeholder = c.placeholder;
+            div()
+                .id(gpui::ElementId::Name(format!("fold:{path}").into()))
+                .flex_none()
+                .rounded(px(3.))
+                .text_color(placeholder)
+                .hover(move |s| s.text_color(foreground))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    shell
+                        .update(cx, |shell, cx| shell.toggle_folder(target.clone(), open, cx))
+                        .ok();
+                })
+                .child(icon(
+                    if open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    },
+                    12.,
+                    2.,
+                ))
+                .into_any_element()
         };
         let lead = div()
             .flex()
@@ -491,7 +560,7 @@ pub fn sidebar(
         let drop_shell = shell.clone();
         let drop_fill = c.selection;
         let mut entry = row(theme, format!("dir:{path}"), lead, name)
-            .pl(px(l.row_pad_x + depth as f32 * 14.))
+            .pl(indent)
             .on_click(go(Some(path.clone())))
             .drag_over::<crate::home::Dragged>(move |s, _, _, _| s.bg(drop_fill))
             .on_drop(move |dragged: &crate::home::Dragged, _, cx| {
@@ -514,10 +583,11 @@ pub fn sidebar(
             ),
         );
         if open {
-            let mut children: Vec<&String> = children;
-            children.sort_by(|a, b| memoire_core::import::natural_cmp(a, b));
-            for child in children.into_iter().rev() {
-                stack.push((child.clone(), depth + 1));
+            for writing in writings.into_iter().rev() {
+                stack.push((Item::Writing(writing), depth + 1));
+            }
+            for folder in folders.into_iter().rev() {
+                stack.push((Item::Folder(folder.to_string()), depth + 1));
             }
         }
     }

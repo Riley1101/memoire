@@ -422,8 +422,11 @@ can't read that shape, so it reads `latest-gpui.json`, keyed
 user's local app data, an MSI one elsewhere). Like the Tauri app it looks 10 s
 after launch and every 6 hours, downloads in the background and offers
 Restart in a toast that stays. Debian and RPM installs don't update
-themselves, nor do debug builds. Unlike the Tauri app it doesn't publish to
-cloud sync before restarting for an update.
+themselves, nor do debug builds. Like the Tauri app, Restart publishes to
+cloud sync first when auto-push on exit is on (on Windows the installer ends
+the process, so it has to come first). Settings' Updates pane shows the
+version, looks on demand, shows the download's progress and the release's
+notes, and offers Restart; ⌘K has "Check for updates" / "Restart to update".
 
 The AppImage leaves out the Wayland, xkbcommon and some xcb libraries
 (`excluded-libraries`): copies from the CI's Ubuntu 22.04 shadow the host's
@@ -652,7 +655,7 @@ goes home. Ported panes:
 
 Not ported, as their features aren't: spellcheck, codex highlighting, the
 experimental Rust editor switch, and
-the AI and Updates panes.
+the AI pane.
 
 **Export** (`export_dialog.rs`, `manuscript.rs`, from `export-dialog.svelte`
 and `export.js`): opened from the toolbar's export button or "Export…" in

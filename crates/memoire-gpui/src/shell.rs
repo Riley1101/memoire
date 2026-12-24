@@ -62,6 +62,9 @@ pub struct Shell {
     /// The library open over home or the trash, the window too narrow to
     /// dock it there. Going anywhere puts it away.
     home_sheet: bool,
+    /// Folders the writer opened or closed in the library sidebar by their
+    /// chevron; the rest open only on the way to where the window is.
+    folds: std::collections::HashMap<String, bool>,
     /// Focus mode: only the paper, its chrome faded, the panels away.
     focus_mode: bool,
     /// Focus mode took the window full screen, so leaving it gives it back.
@@ -109,6 +112,7 @@ impl Shell {
             shortcuts: None,
             toasts,
             home_sheet: false,
+            folds: Default::default(),
             focus_mode: false,
             entered_fullscreen: false,
         }
@@ -481,6 +485,13 @@ impl Shell {
         }
     }
 
+    /// Opens or closes a folder in the library sidebar, `open` being how it
+    /// shows now.
+    pub fn toggle_folder(&mut self, path: String, open: bool, cx: &mut Context<Self>) {
+        self.folds.insert(path, !open);
+        cx.notify();
+    }
+
     /// Goes home, to every writing or one binder's.
     pub fn go_home(&mut self, binder: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.set_focus_mode(false, window, cx);
@@ -689,6 +700,17 @@ impl Shell {
                 #[cfg(feature = "desktop")]
                 if let Some(sync) = crate::sync::sync(cx) {
                     sync.update(cx, |sync, cx| sync.publish(cx));
+                }
+            }
+            Choice::Update =>
+            {
+                #[cfg(feature = "desktop")]
+                if let Some(updater) = crate::updater::updater(cx) {
+                    if updater.read(cx).status == crate::updater::Status::Ready {
+                        crate::updater::restart(window, cx);
+                    } else {
+                        updater.update(cx, |updater, cx| updater.check(false, cx));
+                    }
                 }
             }
             Choice::Move { name, folder, to } => {
@@ -1427,7 +1449,7 @@ impl Render for Shell {
         // opened it. Both from `DOCK_WIDTH` wide.
         let (place, docked) = match &self.writing {
             Some(_) => (
-                Place::Writing,
+                Place::Writing(self.open_name.as_deref().unwrap_or_default()),
                 library::docked_beside_writing(store, window),
             ),
             None => (
@@ -1472,6 +1494,7 @@ impl Render for Shell {
                 &theme,
                 store,
                 place,
+                &self.folds,
                 sync.clone(),
                 cx.weak_entity(),
                 &palette_key,
@@ -1497,6 +1520,7 @@ impl Render for Shell {
                         &theme,
                         store,
                         place,
+                        &self.folds,
                         sync,
                         cx.weak_entity(),
                         &palette_key,
