@@ -229,12 +229,17 @@ async fn launch(mount: Option<web_sys::Element>) -> Result<(), String> {
                 Some(Path::new(HISTORY)),
                 cx,
             );
-            // The paper's ❧ and the ✓ the desktop finds among the system's
-            // fonts. Noto Sans Symbols 2, cut to those two (OFL.txt beside it).
+            // What the desktop finds among the system's fonts: the paper's ❧,
+            // ✓, and the keys in shortcut hints (⌘ ⌥ ⇧ ⌫ ⌦ from Noto Sans
+            // Symbols 2; ↵ ↩ ⇥ ⋯ and the arrows from Noto Sans Math), each
+            // cut to those characters (OFL.txt beside them).
             cx.text_system()
-                .add_fonts(vec![Cow::Borrowed(include_bytes!(
-                    "../assets/fonts/noto-sans-symbols2-subset.ttf"
-                ))])
+                .add_fonts(vec![
+                    Cow::Borrowed(include_bytes!(
+                        "../assets/fonts/noto-sans-symbols2-subset.ttf"
+                    )),
+                    Cow::Borrowed(include_bytes!("../assets/fonts/noto-sans-math-subset.ttf")),
+                ])
                 .ok();
             let opened = cx.open_window(WindowOptions::default(), move |window, cx| {
                 // "System" follows the browser going light or dark.

@@ -70,9 +70,11 @@ fn now_millis() -> Option<i64> {
 
 /// First non-empty line of a version, trimmed and capped, so the graph can
 /// show what a version says without shipping the whole version over IPC.
+/// A front matter block (a scene's synopsis and status) isn't what it says:
+/// the preview starts after it.
 fn preview_of(content: &str) -> String {
     const MAX_CHARS: usize = 64;
-    let line = content
+    let line = without_front_matter(content)
         .lines()
         .map(str::trim)
         .find(|l| !l.is_empty())
@@ -83,6 +85,24 @@ fn preview_of(content: &str) -> String {
     let mut out: String = line.chars().take(MAX_CHARS).collect();
     out.push('\u{2026}');
     out
+}
+
+/// `content` after its YAML front matter, if it opens with a closed block.
+fn without_front_matter(content: &str) -> &str {
+    let Some(rest) = content
+        .strip_prefix("---\n")
+        .or_else(|| content.strip_prefix("---\r\n"))
+    else {
+        return content;
+    };
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        offset += line.len();
+        if line.trim_end() == "---" {
+            return &rest[offset..];
+        }
+    }
+    content
 }
 
 /// The smallest single-span edit turning `old` into `new`. Both cut points
@@ -689,6 +709,15 @@ impl UndoTree {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_preview_starts_after_the_front_matter() {
+        let scene = "---\nsynopsis: \"She finds the letter.\"\nstatus: Done\n---\n\nThe sandbank had moved again.\n";
+        assert_eq!(preview_of(scene), "The sandbank had moved again.");
+        // A rule (or an unclosed block) is text like any other.
+        assert_eq!(preview_of("---\nno end"), "---");
+        assert_eq!(preview_of("Plain.\n\n---\n"), "Plain.");
+    }
 
     #[test]
     fn two_handles_on_one_folder_keep_each_others_versions() {

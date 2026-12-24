@@ -810,7 +810,8 @@ WebGPU, else WebGL 2. One thread, so the site needs no COOP/COEP headers.
   no paste keys: the browser's paste reaches the editor's input handler,
   which pastes as ⌘V does (text read as Markdown; no HTML). Mac keys or not
   is the visitor's (`keymap::is_mac`). Pictures from the web aren't fetched.
-- The ❧ and ✓ the desktop finds among system fonts come from a two-glyph cut
-  of Noto Sans Symbols 2 (`crates/web/assets/fonts`, OFL). CJK and emoji the
+- What the desktop finds among system fonts comes from small cuts of Noto
+  (`crates/web/assets/fonts`, OFL): ❧, ✓ and ⌘ ⌥ ⇧ ⌫ ⌦ from Noto Sans Symbols 2;
+  ↵ ↩ ⇥ ⋯ and the arrows from Noto Sans Math. ⌃ is in neither. CJK and emoji the
   bundled fonts lack fall back to the browser's fonts.
 - Size: 15 MB, 4.8 MB gzipped, before `wasm-opt`.
