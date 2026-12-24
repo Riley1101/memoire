@@ -8,12 +8,15 @@
 use crate::command::{Direction, EditorCommand, PASTE};
 use crate::document::Document;
 use crate::error::{EditorError, Result};
+use crate::fountain;
 use crate::fragment::Fragment;
 use crate::history::History;
 use crate::ids::{BlockId, IdGenerator};
 use crate::inline::{ImageNode, Inline, InlineContent, Link, MarkSet};
 use crate::markdown;
-use crate::node::{Block, BlockKind, ColumnAlignment, ListItem, TableCell, TableNode, TableRow};
+use crate::node::{
+    Block, BlockKind, ColumnAlignment, ListItem, ScriptElement, TableCell, TableNode, TableRow,
+};
 use crate::selection::{Position, SelectionRange};
 use crate::transaction::{Change, Operation, Transaction};
 
@@ -328,6 +331,7 @@ impl Editor {
             EditorCommand::ToggleMark(mark) => self.toggle_mark(mark),
             EditorCommand::SetHeadingLevel(level) => self.set_heading_level(level),
             EditorCommand::SetParagraph => self.set_heading_level(0),
+            EditorCommand::SetScriptElement(element) => self.set_script_element(element),
             EditorCommand::SetCodeBlock { language } => self.set_code_block(language),
             EditorCommand::WrapInQuote => self.wrap_in_quote(),
             EditorCommand::ToggleList { ordered } => self.toggle_list(ordered),
@@ -426,7 +430,12 @@ impl Editor {
         }
 
         let mut ids = IdGenerator::default();
-        let parsed = markdown::parse_blocks(&source, &mut ids);
+        // A screenplay is pasted into as the Fountain it is written in.
+        let parsed = if fountain::is_screenplay(&self.document) {
+            fountain::parse_blocks(&source, &mut ids)
+        } else {
+            markdown::parse_blocks(&source, &mut ids)
+        };
         let blocks = self.document.adopt(parsed);
 
         // Markdown that parses to no blocks is still characters the writer
@@ -446,7 +455,12 @@ impl Editor {
                 let transaction = self.insert_figure(image.clone())?;
                 return self.commit(transaction, PASTE, created_at);
             }
-            if let BlockKind::Paragraph { content } = &block.kind {
+            if let BlockKind::Paragraph { content }
+            | BlockKind::Script {
+                element: ScriptElement::Action,
+                content,
+            } = &block.kind
+            {
                 let content = restore_edge_spaces(content.clone(), &source);
                 let transaction = self.insert_content(content, String::new())?;
                 return self.commit(transaction, PASTE, created_at);
@@ -503,24 +517,30 @@ impl Editor {
             );
         };
 
-        let heading_level = match &existing.kind {
-            BlockKind::Heading { level, .. } => Some(*level),
-            _ => None,
-        };
+        let existing_kind = existing.kind.clone();
         let head = content.slice(0, offset);
         let tail = content.slice(offset, content.len());
 
         // The first pasted paragraph is text, so it joins the text before the
         // caret instead of becoming a block of its own.
+        // A screenplay element pasted at the start of a line stays the element
+        // it is: a scene heading pasted into an empty line is still a heading.
         let mut lead = head;
-        if matches!(
-            blocks.first().map(|b| &b.kind),
-            Some(BlockKind::Paragraph { .. })
-        ) && blocks.first().and_then(Block::figure).is_none()
+        let keeps_own_kind = lead.is_empty()
+            && matches!(
+                blocks.first().map(|b| &b.kind),
+                Some(BlockKind::Script { .. })
+            );
+        if !keeps_own_kind
+            && matches!(
+                blocks.first().map(|b| &b.kind),
+                Some(BlockKind::Paragraph { .. } | BlockKind::Script { .. })
+            )
+            && blocks.first().and_then(Block::figure).is_none()
         {
             let first = blocks.remove(0);
-            if let BlockKind::Paragraph { content } = first.kind {
-                lead = join_content(&lead, &content);
+            if let Some(content) = first.content() {
+                lead = join_content(&lead, content);
             }
         }
         // Nothing before the caret means the block contributes nothing: the
@@ -528,18 +548,8 @@ impl Editor {
         // keeping it would leave an empty paragraph above what was pasted.
         // This is what makes pasting into an empty block replace it.
         let lead_length = lead.len();
-        let first = (lead_length > 0).then(|| {
-            Block::new(
-                caret_block,
-                match heading_level {
-                    Some(level) => BlockKind::Heading {
-                        level,
-                        content: lead,
-                    },
-                    None => BlockKind::Paragraph { content: lead },
-                },
-            )
-        });
+        let first =
+            (lead_length > 0).then(|| Block::new(caret_block, existing_kind.with_content(lead)));
 
         // Where the caret lands: the end of what was pasted, which is the end
         // of the last pasted block before the tail is appended to it. A paste
@@ -557,7 +567,9 @@ impl Editor {
             let figure = blocks.last().and_then(Block::figure).is_some();
             match blocks.last_mut().map(|block| &mut block.kind) {
                 // The text after the caret joins the last pasted paragraph.
-                Some(BlockKind::Paragraph { content }) if !figure => {
+                Some(BlockKind::Paragraph { content } | BlockKind::Script { content, .. })
+                    if !figure =>
+                {
                     *content = join_content(content, &tail);
                 }
                 // Nothing to join it to — the paste ended in a list, a table,
@@ -636,6 +648,21 @@ impl Editor {
 
     /// Whether the caret's block holds runs or code, so the commands that edit
     /// text can serve both without pretending code has runs.
+    /// Text about to go into `block`, in capitals when that's how the block
+    /// is set: a scene heading, a name, a transition.
+    fn cased_for(&self, block: BlockId, text: String) -> String {
+        let upper = self
+            .document
+            .block(block)
+            .and_then(|b| b.kind.script_element())
+            .is_some_and(ScriptElement::is_upper);
+        if upper {
+            uppercase_text(&text)
+        } else {
+            text
+        }
+    }
+
     fn caret_holds_code(&self) -> bool {
         self.document
             .block(self.selection.head.block)
@@ -889,6 +916,7 @@ impl Editor {
             }
             let (start, _) = self.selection.ordered(&self.document);
             let existing = self.content_of(start.block)?;
+            let text = self.cased_for(start.block, text);
             InlineContent::new(vec![Inline::Text {
                 text,
                 marks: self
@@ -1004,6 +1032,7 @@ impl Editor {
             .count();
         let end = before.len() - tail;
         let inserted: String = after[start..after.len() - tail].iter().collect();
+        let inserted = self.cased_for(block, inserted);
 
         if start == end && inserted.is_empty() {
             return Err(EditorError::NothingToDo);
@@ -1073,26 +1102,23 @@ impl Editor {
         }
         let (block, start, end, content) = self.inline_target_owned()?;
         let site = self.site(block)?;
-        let heading_level = match &self.document.block(block).expect("checked above").kind {
-            BlockKind::Heading { level, .. } => Some(*level),
-            _ => None,
-        };
+        let kind = self
+            .document
+            .block(block)
+            .expect("checked above")
+            .kind
+            .clone();
+
+        if let BlockKind::Script { element, .. } = kind {
+            return self.split_script(block, element, start, end, content);
+        }
 
         let head = content.slice(0, start);
         let tail = content.slice(end, content.len());
 
         // The first half keeps the block's identity — and with it any
         // annotation or cursor that points at it.
-        let first = Block::new(
-            block,
-            match heading_level {
-                Some(level) => BlockKind::Heading {
-                    level,
-                    content: head,
-                },
-                None => BlockKind::Paragraph { content: head },
-            },
-        );
+        let first = Block::new(block, kind.with_content(head));
         // Splitting a heading leaves prose behind it, never a second heading.
         let second = self
             .document
@@ -1101,6 +1127,156 @@ impl Editor {
         let caret = Position::new(second.id, 0);
         let split = self.splice(site, site.index, site.index + 1, vec![first, second])?;
         Ok(Transaction::new(self.selection, SelectionRange::collapsed(caret)).with(split))
+    }
+
+    /// Return in a screenplay, as screenwriting programs do it. At the end of
+    /// an element the next line is the element that follows it (a name is
+    /// followed by its speech); in the middle, both halves stay what they
+    /// were. A line of action typed as `INT. KITCHEN - DAY` or `ADA` becomes
+    /// the heading or name it reads as. On an empty element other than
+    /// action, Return turns it back into action rather than adding a line.
+    fn split_script(
+        &mut self,
+        block: BlockId,
+        element: ScriptElement,
+        start: usize,
+        end: usize,
+        content: InlineContent,
+    ) -> Result<Transaction> {
+        let site = self.site(block)?;
+        if content.is_empty() && element != ScriptElement::Action {
+            return Ok(Transaction::new(self.selection, self.selection).with(
+                Operation::ReplaceBlock {
+                    block,
+                    with: Box::new(Block::new(
+                        block,
+                        BlockKind::Script {
+                            element: ScriptElement::Action,
+                            content,
+                        },
+                    )),
+                },
+            ));
+        }
+        let mut head = content.slice(0, start);
+        let mut tail = content.slice(end, content.len());
+        // Return just inside a parenthetical's closing bracket ends it: the
+        // bracket stays where it belongs and the speech starts below.
+        if element == ScriptElement::Parenthetical && tail.plain_text().trim() == ")" {
+            head = join_content(&head, &tail);
+            tail = InlineContent::empty();
+        }
+        let at_end = tail.is_empty();
+
+        let mut first_element = element;
+        // A Fountain mark typed by hand (`> CUT TO:`, `.FLASHBACK`,
+        // `@McKenna`, `!BANG`) forces the element and is not kept. `@` is
+        // there to allow lower case, so the name is left as typed.
+        let marked = matches!(
+            element,
+            ScriptElement::Action
+                | ScriptElement::SceneHeading
+                | ScriptElement::Character
+                | ScriptElement::Transition
+        );
+        let forced = (at_end && start == content.len() && marked)
+            .then(|| fountain::forced(&head.plain_text()))
+            .flatten();
+        if let Some((seen, from, to)) = forced {
+            first_element = seen;
+            head = head.slice(from, to);
+            if seen.is_upper() && seen != ScriptElement::Character {
+                head = uppercase(&head);
+            }
+        } else if at_end && start == content.len() && element == ScriptElement::Action {
+            if let Some(seen) = fountain::recognise(&head.plain_text()) {
+                first_element = seen;
+                if seen.is_upper() {
+                    head = uppercase(&head);
+                }
+            }
+        }
+        let second_element = if at_end {
+            first_element.next()
+        } else {
+            first_element
+        };
+
+        let first = Block::new(
+            block,
+            BlockKind::Script {
+                element: first_element,
+                content: head,
+            },
+        );
+        let second = self.document.new_block(BlockKind::Script {
+            element: second_element,
+            content: tail,
+        });
+        let caret = Position::new(second.id, 0);
+        let split = self.splice(site, site.index, site.index + 1, vec![first, second])?;
+        Ok(Transaction::new(self.selection, SelectionRange::collapsed(caret)).with(split))
+    }
+
+    /// Makes the blocks the selection covers screenplay `element`s. A
+    /// paragraph or heading becomes one too; scene headings, names and
+    /// transitions are put in capitals, and a parenthetical gets its
+    /// brackets, the caret inside them when it was empty.
+    fn set_script_element(&self, element: ScriptElement) -> Result<Transaction> {
+        let ids = if self.selection.single_block_range().is_some() {
+            vec![self.selection.head.block]
+        } else {
+            self.covered_text_blocks()?
+        };
+        let mut selection_after = self.selection;
+        let mut transaction = Transaction::new(self.selection, self.selection);
+        for id in ids {
+            let Some(existing) = self.document.block(id) else {
+                continue;
+            };
+            let Some(content) = existing.content() else {
+                continue;
+            };
+            let mut content = if element.is_upper() {
+                uppercase(content)
+            } else {
+                content.clone()
+            };
+            let was = existing.kind.script_element();
+            if element == ScriptElement::Parenthetical {
+                let text = content.plain_text();
+                if !text.trim_start().starts_with('(') {
+                    content = join_content(&InlineContent::from_text("("), &content);
+                    if self.selection.is_collapsed() && self.selection.head.block == id {
+                        let head = Position::new(id, self.selection.head.offset + 1);
+                        selection_after = SelectionRange::collapsed(head);
+                    }
+                }
+                if !text.trim_end().ends_with(')') {
+                    content = join_content(&content, &InlineContent::from_text(")"));
+                }
+            } else if was == Some(ScriptElement::Parenthetical) {
+                // Out of a parenthetical, its brackets go with it.
+                let text = content.plain_text();
+                let len = content.len();
+                if text.starts_with('(') && text.ends_with(')') && len >= 2 {
+                    content = content.slice(1, len - 1);
+                    if self.selection.is_collapsed() && self.selection.head.block == id {
+                        let offset = self.selection.head.offset.clamp(1, len - 1) - 1;
+                        selection_after = SelectionRange::collapsed(Position::new(id, offset));
+                    }
+                }
+            }
+            transaction = transaction.with(Operation::ReplaceBlock {
+                block: id,
+                with: Box::new(Block::new(id, BlockKind::Script { element, content })),
+            });
+        }
+        if transaction.is_empty() {
+            return Err(EditorError::NothingToDo);
+        }
+        transaction.selection_after = selection_after;
+        Ok(transaction)
     }
 
     /// Return in a paragraph that sits directly in a list item: the text
@@ -1191,23 +1367,14 @@ impl Editor {
         };
 
         let head = content.slice(0, from.offset);
-        let heading_level = match &self.document.block(from.block).expect("checked above").kind {
-            BlockKind::Heading { level, .. } => Some(*level),
-            _ => None,
+        let kind = &self.document.block(from.block).expect("checked above").kind;
+        let first = Block::new(from.block, kind.with_content(head));
+        // In a screenplay the second half stays the element it was.
+        let second_kind = match kind {
+            BlockKind::Script { .. } => kind.with_content(tail),
+            _ => BlockKind::Paragraph { content: tail },
         };
-        let first = Block::new(
-            from.block,
-            match heading_level {
-                Some(level) => BlockKind::Heading {
-                    level,
-                    content: head,
-                },
-                None => BlockKind::Paragraph { content: head },
-            },
-        );
-        let second = self
-            .document
-            .new_block(BlockKind::Paragraph { content: tail });
+        let second = self.document.new_block(second_kind);
         let caret = Position::new(second.id, 0);
 
         let mut transaction = Transaction::new(self.selection, SelectionRange::collapsed(caret));
@@ -2220,6 +2387,13 @@ fn restore_edge_spaces(content: InlineContent, source: &str) -> InlineContent {
         .into_iter()
         .rev()
         .collect();
+    // Only what the parse dropped comes back: a Fountain action line keeps
+    // its own indent, and adding the source's on top would double it.
+    let text = content.plain_text();
+    let kept_front = text.chars().take_while(|c| space(*c)).count();
+    let kept_back = text.chars().rev().take_while(|c| space(*c)).count();
+    let leading: String = leading.chars().skip(kept_front).collect();
+    let trailing: String = trailing.chars().skip(kept_back).collect();
     if leading.is_empty() && trailing.is_empty() {
         return content;
     }
@@ -2497,4 +2671,37 @@ fn start_of_document(document: &Document) -> Position {
         .or_else(|| document.blocks().first().map(|block| block.id))
         .unwrap_or(BlockId(0));
     Position::new(block, 0)
+}
+
+/// `text` in capitals, a character at a time, leaving any character whose
+/// capital is more than one (`ß`) as it is: offsets count characters, and a
+/// caret placed after typing must not drift.
+fn uppercase_text(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            let mut upper = c.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(u), None) => u,
+                _ => c,
+            }
+        })
+        .collect()
+}
+
+/// Inline content in capitals, its marks and links kept.
+fn uppercase(content: &InlineContent) -> InlineContent {
+    InlineContent::new(
+        content
+            .pieces()
+            .iter()
+            .map(|piece| match piece {
+                Inline::Text { text, marks, link } => Inline::Text {
+                    text: uppercase_text(text),
+                    marks: *marks,
+                    link: link.clone(),
+                },
+                other => other.clone(),
+            })
+            .collect(),
+    )
 }

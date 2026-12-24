@@ -6,6 +6,7 @@
 
 use crate::ids::BlockId;
 use crate::inline::{ImageNode, MarkSet};
+use crate::node::ScriptElement;
 
 use crate::selection::SelectionRange;
 use serde::{Deserialize, Serialize};
@@ -79,6 +80,8 @@ pub enum EditorCommand {
     },
     /// Turns the block at the caret back into a paragraph.
     SetParagraph,
+    /// Makes the blocks the selection covers this screenplay element.
+    SetScriptElement(ScriptElement),
     /// Wraps the block at the caret in a block quote.
     WrapInQuote,
 
@@ -180,6 +183,7 @@ impl EditorCommand {
             EditorCommand::SetHeadingLevel(_) => "Heading",
             EditorCommand::SetCodeBlock { .. } => "Code block",
             EditorCommand::SetParagraph => "Paragraph",
+            EditorCommand::SetScriptElement(_) => "Element",
             EditorCommand::WrapInQuote => "Quote",
             EditorCommand::ToggleList { .. } => "List",
             EditorCommand::ToggleTask => "Task",

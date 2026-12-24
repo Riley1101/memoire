@@ -45,10 +45,31 @@ impl Fragment {
         match self {
             Fragment::Inline { content } => markdown::inline_to_markdown(content),
             Fragment::Text { text } => text.clone(),
+            // Screenplay elements copy as Fountain, which a paste into a
+            // screenplay reads back element for element.
+            Fragment::Blocks { blocks }
+                if blocks.iter().any(|b| b.kind.script_element().is_some()) =>
+            {
+                crate::fountain::blocks_to_fountain(blocks)
+                    .trim_end_matches('\n')
+                    .to_string()
+            }
             Fragment::Blocks { blocks } => {
                 let out = markdown::blocks_to_markdown(blocks, 0);
                 out.trim_end_matches('\n').to_string()
             }
+        }
+    }
+
+    /// The fragment as Fountain, for a copy out of a screenplay: a paste
+    /// back into one reads its emphasis and its elements.
+    pub fn to_fountain(&self) -> String {
+        match self {
+            Fragment::Inline { content } => crate::fountain::inline_to_fountain(content),
+            Fragment::Text { text } => text.clone(),
+            Fragment::Blocks { blocks } => crate::fountain::blocks_to_fountain(blocks)
+                .trim_end_matches('\n')
+                .to_string(),
         }
     }
 

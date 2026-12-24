@@ -54,6 +54,7 @@ pub mod command;
 pub mod document;
 pub mod editor;
 pub mod error;
+pub mod fountain;
 pub mod fragment;
 pub mod history;
 pub mod ids;
@@ -72,6 +73,8 @@ pub use history::{History, NodeIndex};
 pub use ids::{BlockId, DocumentId};
 pub use inline::{split_width, ImageNode, Inline, InlineContent, Link, MarkSet};
 pub use markdown::{parse, to_markdown, DocumentSource};
-pub use node::{Block, BlockKind, ColumnAlignment, ListItem, TableCell, TableNode, TableRow};
+pub use node::{
+    Block, BlockKind, ColumnAlignment, ListItem, ScriptElement, TableCell, TableNode, TableRow,
+};
 pub use selection::{Position, SelectionRange};
 pub use transaction::{Change, Operation, Transaction};

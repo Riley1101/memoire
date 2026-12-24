@@ -25,7 +25,9 @@ impl Block {
     /// The block's own inline content, for the kinds that have any.
     pub fn content(&self) -> Option<&InlineContent> {
         match &self.kind {
-            BlockKind::Paragraph { content } | BlockKind::Heading { content, .. } => Some(content),
+            BlockKind::Paragraph { content }
+            | BlockKind::Heading { content, .. }
+            | BlockKind::Script { content, .. } => Some(content),
             _ => None,
         }
     }
@@ -46,7 +48,9 @@ impl Block {
 
     pub fn content_mut(&mut self) -> Option<&mut InlineContent> {
         match &mut self.kind {
-            BlockKind::Paragraph { content } | BlockKind::Heading { content, .. } => Some(content),
+            BlockKind::Paragraph { content }
+            | BlockKind::Heading { content, .. }
+            | BlockKind::Script { content, .. } => Some(content),
             _ => None,
         }
     }
@@ -168,9 +172,9 @@ impl Block {
     /// Plain text of the block's own content, without its children.
     pub fn own_text(&self) -> String {
         match &self.kind {
-            BlockKind::Paragraph { content } | BlockKind::Heading { content, .. } => {
-                content.plain_text()
-            }
+            BlockKind::Paragraph { content }
+            | BlockKind::Heading { content, .. }
+            | BlockKind::Script { content, .. } => content.plain_text(),
             BlockKind::CodeBlock { code, .. } => code.clone(),
             BlockKind::Image { image } => image.alt.clone(),
             BlockKind::Html { html } => html.clone(),
@@ -226,6 +230,111 @@ pub enum BlockKind {
     Html {
         html: String,
     },
+    /// One element of a screenplay: a scene heading, a line of action, a
+    /// character cue and so on. Only a screenplay holds these (see
+    /// [`crate::fountain`]); what it is decides where it sits on the page.
+    Script {
+        element: ScriptElement,
+        content: InlineContent,
+    },
+}
+
+/// The elements a screenplay is made of, as every screenwriting program
+/// names them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScriptElement {
+    /// `INT. MAP ROOM - DAY`: where and when a scene happens.
+    SceneHeading,
+    /// What is seen and heard, in the present tense.
+    Action,
+    /// The name above a speech, with any extension: `ADA (V.O.)`.
+    Character,
+    /// `(quietly)`: how a line is said, between the name and the speech.
+    Parenthetical,
+    /// The speech itself.
+    Dialogue,
+    /// `CUT TO:`, set against the right margin.
+    Transition,
+    /// `THE END`, centred.
+    Centered,
+}
+
+impl ScriptElement {
+    /// Every element, in the order Tab steps through them.
+    pub const ALL: [ScriptElement; 7] = [
+        ScriptElement::SceneHeading,
+        ScriptElement::Action,
+        ScriptElement::Character,
+        ScriptElement::Parenthetical,
+        ScriptElement::Dialogue,
+        ScriptElement::Transition,
+        ScriptElement::Centered,
+    ];
+
+    /// The name a writer knows it by.
+    pub fn label(self) -> &'static str {
+        match self {
+            ScriptElement::SceneHeading => "Scene Heading",
+            ScriptElement::Action => "Action",
+            ScriptElement::Character => "Character",
+            ScriptElement::Parenthetical => "Parenthetical",
+            ScriptElement::Dialogue => "Dialogue",
+            ScriptElement::Transition => "Transition",
+            ScriptElement::Centered => "Centered",
+        }
+    }
+
+    /// Whether the element is set in capitals, as scene headings, character
+    /// cues and transitions always are.
+    pub fn is_upper(self) -> bool {
+        matches!(
+            self,
+            ScriptElement::SceneHeading | ScriptElement::Character | ScriptElement::Transition
+        )
+    }
+
+    /// What Return makes next, the way Final Draft does: a name is followed
+    /// by its speech, a speech by action, a transition by a new scene.
+    pub fn next(self) -> ScriptElement {
+        match self {
+            ScriptElement::SceneHeading => ScriptElement::Action,
+            ScriptElement::Action => ScriptElement::Action,
+            ScriptElement::Character => ScriptElement::Dialogue,
+            ScriptElement::Parenthetical => ScriptElement::Dialogue,
+            ScriptElement::Dialogue => ScriptElement::Action,
+            ScriptElement::Transition => ScriptElement::SceneHeading,
+            ScriptElement::Centered => ScriptElement::Action,
+        }
+    }
+
+    /// What Tab turns the element into: action becomes a character cue, a
+    /// cue a transition, a speech its parenthetical and back again. The
+    /// common moves, so the keys between them are few.
+    pub fn tab(self) -> ScriptElement {
+        match self {
+            ScriptElement::Action => ScriptElement::Character,
+            ScriptElement::Character => ScriptElement::Transition,
+            ScriptElement::Transition => ScriptElement::SceneHeading,
+            ScriptElement::SceneHeading => ScriptElement::Action,
+            ScriptElement::Dialogue => ScriptElement::Parenthetical,
+            ScriptElement::Parenthetical => ScriptElement::Dialogue,
+            ScriptElement::Centered => ScriptElement::Action,
+        }
+    }
+
+    /// Shift-Tab: the way back through [`ScriptElement::tab`].
+    pub fn back_tab(self) -> ScriptElement {
+        match self {
+            ScriptElement::Character => ScriptElement::Action,
+            ScriptElement::Transition => ScriptElement::Character,
+            ScriptElement::SceneHeading => ScriptElement::Transition,
+            ScriptElement::Action => ScriptElement::SceneHeading,
+            ScriptElement::Dialogue => ScriptElement::Parenthetical,
+            ScriptElement::Parenthetical => ScriptElement::Dialogue,
+            ScriptElement::Centered => ScriptElement::Action,
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -258,6 +367,7 @@ impl BlockKind {
             BlockKind::Table { .. } => "table",
             BlockKind::ThematicBreak => "thematicBreak",
             BlockKind::Html { .. } => "html",
+            BlockKind::Script { .. } => "script",
         }
     }
 
@@ -265,8 +375,34 @@ impl BlockKind {
     pub fn is_textual(&self) -> bool {
         matches!(
             self,
-            BlockKind::Paragraph { .. } | BlockKind::Heading { .. }
+            BlockKind::Paragraph { .. } | BlockKind::Heading { .. } | BlockKind::Script { .. }
         )
+    }
+
+    /// The same kind of text block holding `content` instead: a heading
+    /// keeps its level, a screenplay element its element, anything else
+    /// becomes a paragraph. What the half of a split block before the caret
+    /// is.
+    pub fn with_content(&self, content: InlineContent) -> BlockKind {
+        match self {
+            BlockKind::Heading { level, .. } => BlockKind::Heading {
+                level: *level,
+                content,
+            },
+            BlockKind::Script { element, .. } => BlockKind::Script {
+                element: *element,
+                content,
+            },
+            _ => BlockKind::Paragraph { content },
+        }
+    }
+
+    /// The screenplay element, when this is one.
+    pub fn script_element(&self) -> Option<ScriptElement> {
+        match self {
+            BlockKind::Script { element, .. } => Some(*element),
+            _ => None,
+        }
     }
 
     /// Whether a caret can go in it: inline content, or a code block's text.

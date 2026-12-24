@@ -49,8 +49,8 @@ fn act(label: &'static str, action: impl Action) -> (&'static str, Keys) {
 }
 
 /// The sheet's columns, each a list of headed sections.
-fn columns() -> [Vec<(&'static str, Vec<(&'static str, Keys)>)>; 3] {
-    [
+fn columns(screenplays: bool) -> [Vec<(&'static str, Vec<(&'static str, Keys)>)>; 3] {
+    let mut columns = [
         vec![
             (
                 "General",
@@ -150,7 +150,24 @@ fn columns() -> [Vec<(&'static str, Vec<(&'static str, Keys)>)>; 3] {
                 ],
             ),
         ],
-    ]
+    ];
+    if screenplays {
+        columns[2].push((
+            "Screenplay",
+            vec![
+                act("Scene heading", editor::SceneHeading),
+                act("Action", editor::ActionLine),
+                act("Character", editor::CharacterCue),
+                act("Parenthetical", editor::Parenthetical),
+                act("Dialogue", editor::DialogueLine),
+                act("Transition", editor::TransitionLine),
+                act("Centered", editor::CenteredLine),
+                act("Next element", editor::Indent),
+                act("Previous element", editor::Outdent),
+            ],
+        ));
+    }
+    columns
 }
 
 fn row(label: &'static str, keys: &Keys, theme: &Theme, cx: &App) -> impl IntoElement {
@@ -183,7 +200,10 @@ impl Render for Shortcuts {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme::theme(cx);
         let c = theme.colors();
-        let columns = columns().map(|sections| {
+        let screenplays = cx
+            .try_global::<crate::store::Store>()
+            .is_some_and(|store| store.screenplays());
+        let columns = columns(screenplays).map(|sections| {
             div()
                 .flex_1()
                 .min_w_0()

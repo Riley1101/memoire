@@ -17,6 +17,10 @@ pub struct Context<'a> {
     pub text: &'a str,
     pub smart_punctuation: bool,
     pub auto_pair: bool,
+    /// A screenplay line: no Markdown shortcuts (`> ` forces a transition
+    /// there, `#` opens a section), and `--` and `...` stay as typed, the
+    /// way scripts are set in Courier.
+    pub screenplay: bool,
 }
 
 impl Context<'_> {
@@ -46,7 +50,7 @@ pub fn for_character(character: char, cx: &Context) -> Option<Vec<EditorCommand>
 /// `## ` becomes a heading, `- ` or `1. ` a list, `> ` a quote, ``` a code
 /// block: the prefix goes and the block changes kind.
 fn markdown_shortcut(character: char, cx: &Context) -> Option<Vec<EditorCommand>> {
-    if cx.start != cx.end {
+    if cx.start != cx.end || cx.screenplay {
         return None;
     }
     let before = cx.before();
@@ -102,12 +106,13 @@ fn smart_punctuation(character: char, cx: &Context) -> Option<Vec<EditorCommand>
     let (last, second) = (tail.next(), tail.next());
     // `--` is a dash only after other text, so `---` alone is still a divider.
     if character == '-'
+        && !cx.screenplay
         && last == Some('-')
         && second.is_some_and(|c| !c.is_whitespace() && c != '-')
     {
         return replace(cx.start - 1, "—");
     }
-    if character == '.' && before.ends_with("..") && !before.ends_with("...") {
+    if character == '.' && !cx.screenplay && before.ends_with("..") && !before.ends_with("...") {
         return replace(cx.start - 2, "…");
     }
     if character == '"' || character == '\'' {
@@ -188,7 +193,11 @@ mod tests {
     fn type_into(start: &str, typed: &str) -> String {
         let mut editor = Editor::new(markdown::parse("t.md", start));
         let block = editor.document().text_block_ids()[0];
-        let len = start.chars().count();
+        let len = editor
+            .document()
+            .block(block)
+            .and_then(|b| b.content())
+            .map_or(0, |c| c.len());
         editor
             .apply(EditorCommand::SetSelection(SelectionRange::collapsed(
                 Position::new(block, len),
@@ -209,6 +218,7 @@ mod tests {
                 text: &text,
                 smart_punctuation: true,
                 auto_pair: true,
+                screenplay: editor_core::fountain::is_screenplay(editor.document()),
             };
             let commands = for_character(character, &cx)
                 .unwrap_or_else(|| vec![EditorCommand::InsertText(character.into())]);
@@ -226,6 +236,19 @@ mod tests {
         assert_eq!(type_into("", "```"), "```\n\n```\n");
         // Only at the start of the line.
         assert_eq!(type_into("a", " - b"), "a - b\n");
+    }
+
+    #[test]
+    fn a_screenplay_keeps_what_is_typed() {
+        let script = |typed: &str| {
+            let out = type_into("---\nformat: screenplay\n---\n\n", typed);
+            out.trim_start_matches("---\nformat: screenplay\n---\n\n")
+                .to_owned()
+        };
+        // Kept as typed (a quote would eat the `>`); Return makes it a transition.
+        assert_eq!(script("> CUT TO:"), "!> CUT TO:\n");
+        assert_eq!(script("- not a list"), "- not a list\n");
+        assert_eq!(script("wait--now..."), "wait--now...\n");
     }
 
     #[test]
@@ -251,6 +274,7 @@ mod tests {
             text: "()",
             smart_punctuation: true,
             auto_pair: true,
+            screenplay: false,
         };
         assert!(backspace_through_pair(&cx).is_some());
         let cx = Context { text: "(a", ..cx };

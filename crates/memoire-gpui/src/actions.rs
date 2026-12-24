@@ -11,6 +11,8 @@ actions!(
         GoHome,
         GoBack,
         NewWriting,
+        /// A new writing set as a screenplay, written in Fountain.
+        NewScreenplay,
         ToggleHistory,
         ToggleLibrary,
         ToggleScene,

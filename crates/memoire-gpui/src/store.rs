@@ -80,6 +80,12 @@ impl Store {
             .unwrap_or(default)
     }
 
+    /// Whether the app offers to make screenplays. Off until asked for in
+    /// Settings; a writing that already is one opens as one either way.
+    pub fn screenplays(&self) -> bool {
+        self.writing_flag("screenplay", false)
+    }
+
     fn save(&self) {
         if let Some(persist) = &self.persist {
             persist(&self.values);

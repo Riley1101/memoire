@@ -343,6 +343,29 @@ impl SettingsScreen {
                     inset_row(theme)
                         .child(row_label(
                             theme,
+                            "Screenplays",
+                            Some(
+                                "Offers Screenplay on a blank page and in the menus. Screenplays you already have open as screenplays either way.",
+                            ),
+                        ))
+                        .child({
+                            let on = store.screenplays();
+                            switch("switch-screenplay", on, theme).on_click(cx.listener(
+                                move |_, _, _, cx| {
+                                    cx.update_global::<Store, _>(|store, _| {
+                                        store.set_in("writing", "screenplay", (!on).into())
+                                    });
+                                    // The menu bar lists it or doesn't.
+                                    #[cfg(feature = "desktop")]
+                                    crate::menu::set(cx);
+                                    cx.notify();
+                                },
+                            ))
+                        })
+                        .into_any_element(),
+                    inset_row(theme)
+                        .child(row_label(
+                            theme,
                             "Spellcheck",
                             Some(
                                 "Underlines words the dictionary doesn't know. Right-click one for corrections, or to add it to your dictionary.",

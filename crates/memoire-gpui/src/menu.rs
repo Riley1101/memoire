@@ -22,6 +22,24 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    set(cx);
+}
+
+/// Sets the menu bar, again whenever a setting changes what it lists.
+pub fn set(cx: &mut App) {
+    let screenplays = cx
+        .try_global::<crate::store::Store>()
+        .is_some_and(|store| store.screenplays());
+    let file = [
+        Some(MenuItem::action("New Writing", shell::NewWriting)),
+        screenplays.then(|| MenuItem::action("New Screenplay", shell::NewScreenplay)),
+        Some(MenuItem::separator()),
+        Some(MenuItem::action("Import…", shell::Import)),
+        Some(MenuItem::action("Export…", shell::Export)),
+        Some(MenuItem::separator()),
+        Some(MenuItem::action("Save", editor::Save)),
+        Some(MenuItem::action("Close Writing", shell::CloseWriting)),
+    ];
     cx.set_menus([
         Menu::new("Memoire").items([
             MenuItem::action("Settings…", shell::OpenSettings),
@@ -32,15 +50,7 @@ pub fn init(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Quit Memoire", Quit),
         ]),
-        Menu::new("File").items([
-            MenuItem::action("New Writing", shell::NewWriting),
-            MenuItem::separator(),
-            MenuItem::action("Import…", shell::Import),
-            MenuItem::action("Export…", shell::Export),
-            MenuItem::separator(),
-            MenuItem::action("Save", editor::Save),
-            MenuItem::action("Close Writing", shell::CloseWriting),
-        ]),
+        Menu::new("File").items(file.into_iter().flatten()),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", editor::Undo, OsAction::Undo),
             MenuItem::os_action("Redo", editor::Redo, OsAction::Redo),

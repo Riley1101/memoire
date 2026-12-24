@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::codex::{CodexEvent, CodexScreen};
-use crate::editor::{EditorView, OpenCodexEntry, OpenWriting, Saved};
+use crate::editor::{EditorView, OpenCodexEntry, OpenWriting, PickFormat, Saved};
 use crate::export_dialog::{ExportDialog, ExportEvent};
 use crate::history::{HistoryEvent, HistoryPanel};
 use crate::home::HomeScreen;
@@ -192,6 +192,14 @@ impl Shell {
         cx.subscribe(&editor, |shell, _, _: &Saved, cx| shell.refresh_history(cx))
             .detach();
         editor.focus_handle(cx).focus(window, cx);
+        cx.subscribe_in(
+            &editor,
+            window,
+            |shell, _, PickFormat(screenplay), window, cx| {
+                shell.pick_format(*screenplay, window, cx)
+            },
+        )
+        .detach();
         // A link to another writing opens it here.
         cx.subscribe_in(
             &editor,
@@ -530,6 +538,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.sidebar.menu = Some((entry, at));
+        self.sidebar.screenplays = cx.global::<Store>().screenplays();
         cx.notify();
     }
 
@@ -569,6 +578,11 @@ impl Shell {
                 self.sidebar.folds.insert(path.clone(), true);
                 self.save_sidebar(cx);
                 self.create(&path, "Untitled", window, cx);
+            }
+            MenuAct::NewScreenplay => {
+                self.sidebar.folds.insert(path.clone(), true);
+                self.save_sidebar(cx);
+                self.create_screenplay(&path, window, cx);
             }
             MenuAct::NewFolder => {
                 if let Some(made) = self.new_folder(Some(&path), cx) {
@@ -878,6 +892,7 @@ impl Shell {
             }
             Choice::Create(title) => self.create(target, &title, window, cx),
             Choice::NewWriting => self.create(target, "Untitled", window, cx),
+            Choice::NewScreenplay => self.create_screenplay(target, window, cx),
             Choice::GoHome => self.go_home(None, window, cx),
             Choice::GoBack => self.go_back(window, cx),
             Choice::Save => {
@@ -958,17 +973,70 @@ impl Shell {
     /// Makes an empty writing called `title` in `dir` (numbered if the name is
     /// taken) and opens it.
     pub fn create(&mut self, dir: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_with(dir, title, "", window, cx);
+    }
+
+    /// A new screenplay in `dir`: a writing whose front matter makes it one,
+    /// its body Fountain, opened on an empty scene heading.
+    pub fn create_screenplay(&mut self, dir: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !cx.global::<Store>().screenplays() {
+            return;
+        }
+        let text = editor_core::fountain::choose_format("", true);
+        self.create_with(dir, "Untitled Screenplay", &text, window, cx);
+        if let Some(screen) = &self.writing {
+            let editor = screen.read(cx).editor().clone();
+            editor.update(cx, |editor, cx| editor.caret_to_end(cx));
+        }
+    }
+
+    /// Makes the open, still blank writing a screenplay or prose: its file
+    /// is written again and opened afresh.
+    fn pick_format(&mut self, screenplay: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(screen), Some(name)) = (&self.writing, self.open_name.clone()) else {
+            return;
+        };
+        let text = screen.read(cx).editor().read(cx).file_text();
+        let text = editor_core::fountain::choose_format(&text, screenplay);
+        let Some(path) = self.library.find(&name).map(|writing| writing.path.clone()) else {
+            return;
+        };
+        if let Err(error) = memoire_core::fs::write_atomic(&path, &text) {
+            toast::show(
+                Toast::error("Couldn't change the format").description(error.to_string()),
+                cx,
+            );
+            return;
+        }
+        cx.update_global::<crate::versions::Versions, _>(|versions, _| {
+            versions.record(&name, &text)
+        });
+        self.show_writing(path, name, text, window, cx);
+        if let Some(screen) = self.writing.as_ref().filter(|_| screenplay) {
+            let editor = screen.read(cx).editor().clone();
+            editor.update(cx, |editor, cx| editor.caret_to_end(cx));
+        }
+    }
+
+    fn create_with(
+        &mut self,
+        dir: &str,
+        title: &str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = self.content_dir.clone() else {
             return;
         };
         if !self.leave_pages(cx) || self.leave_writing(cx).is_err() {
             return;
         }
-        let Some((path, name)) = self.write_new(&root, dir, title, "", cx) else {
+        let Some((path, name)) = self.write_new(&root, dir, title, text, cx) else {
             return;
         };
         self.reload_library(cx);
-        self.show_writing(path, name, String::new(), window, cx);
+        self.show_writing(path, name, text.to_string(), window, cx);
     }
 
     /// Writes `text` as a new writing called `title` in `dir`, numbered if
@@ -1921,6 +1989,14 @@ impl Render for Shell {
                     None => shell.home.read(cx).dir().unwrap_or_default().to_string(),
                 };
                 shell.create(&target, "Untitled", window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &NewScreenplay, window, cx| {
+                shell.close_palette(window, cx);
+                let target = match &shell.open_name {
+                    Some(name) => name.rsplit_once('/').map_or("", |(dir, _)| dir).to_string(),
+                    None => shell.home.read(cx).dir().unwrap_or_default().to_string(),
+                };
+                shell.create_screenplay(&target, window, cx);
             }))
             .relative()
             .size_full()

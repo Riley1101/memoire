@@ -281,7 +281,7 @@ impl Render for WritingScreen {
         let outline_open = store.get("outlineOpen") == Some("true");
         let docked = docked_beside_writing(store, window);
         let library_open = store.get("libraryOpen") == Some("true") && !self.history_open;
-        let (name, words, selected, status, library_name) = {
+        let (name, words, selected, status, library_name, screenplay) = {
             let editor = self.editor.read(cx);
             (
                 editor.name(),
@@ -289,6 +289,7 @@ impl Render for WritingScreen {
                 editor.selection_word_count(),
                 editor.save_status(),
                 editor.library_name().map(str::to_string),
+                editor.screenplay_status(),
             )
         };
         let goal = crate::stats::active_goal(store, library_name.as_deref(), words);
@@ -503,6 +504,36 @@ impl Render for WritingScreen {
                     .px(px(4.))
                     .rounded_full()
                     .meta(&theme)
+                    // A screenplay's element at the caret, and how long the
+                    // script runs: a page is about a minute on screen.
+                    .when_some(screenplay, |pill, (element, pages)| {
+                        let pages = if pages < 1. {
+                            let eighths = (pages * 8.).ceil().max(1.) as u32;
+                            format!("{eighths}/8 page")
+                        } else {
+                            let whole = pages.ceil() as u32;
+                            format!("{whole} {}", if whole == 1 { "page" } else { "pages" })
+                        };
+                        pill.child(
+                            div()
+                                .id("script-element")
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .h(px(32.))
+                                .pl(px(12.))
+                                .children(element.map(|element| {
+                                    div().text_color(c.foreground).child(element.label())
+                                }))
+                                .child(pages)
+                                .tooltip(|_, cx| {
+                                    cx.new(|_| {
+                                        Tooltip("Tab and Shift-Tab change the element".into())
+                                    })
+                                    .into()
+                                }),
+                        )
+                    })
                     .child(
                         crate::ui::quiet(
                             div()

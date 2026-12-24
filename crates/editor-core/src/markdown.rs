@@ -38,7 +38,16 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Par
 pub fn parse(id: impl Into<crate::ids::DocumentId>, text: &str) -> Document {
     let (frontmatter, body) = split_frontmatter(text);
     let mut ids = IdGenerator::default();
-    let blocks = parse_blocks(body, &mut ids);
+    // A screenplay's body is Fountain, not Markdown (see `fountain`).
+    let screenplay = frontmatter
+        .as_ref()
+        .and_then(|f| f.fields.get("format"))
+        .is_some_and(|format| crate::fountain::is_screenplay_format(format));
+    let blocks = if screenplay {
+        crate::fountain::parse_blocks(body, &mut ids)
+    } else {
+        parse_blocks(body, &mut ids)
+    };
     let mut document = Document::from_blocks(id, blocks);
     document.metadata.frontmatter = frontmatter;
     document
@@ -58,7 +67,11 @@ pub fn parse_blocks(body: &str, ids: &mut IdGenerator) -> Vec<Block> {
 
 /// Prints a whole file: front matter, then blocks.
 pub fn to_markdown(document: &Document) -> String {
-    let body = blocks_to_markdown(document.blocks(), 0);
+    let body = if crate::fountain::is_screenplay(document) {
+        crate::fountain::blocks_to_fountain(document.blocks())
+    } else {
+        blocks_to_markdown(document.blocks(), 0)
+    };
     match &document.metadata.frontmatter {
         Some(frontmatter) => format!("{}{body}", frontmatter.to_markdown()),
         None => body,
@@ -597,6 +610,9 @@ fn write_block(block: &Block, out: &mut String, at_document_start: bool) {
         // matter, so there it is spelled `***` instead.
         BlockKind::ThematicBreak => out.push_str(if at_document_start { "***" } else { "---" }),
         BlockKind::Html { html } => out.push_str(html),
+        // A screenplay element out of its screenplay (copied, say) is the
+        // line of text it reads as.
+        BlockKind::Script { content, .. } => out.push_str(&inline_to_markdown(content)),
     }
 }
 

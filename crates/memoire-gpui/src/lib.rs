@@ -82,6 +82,11 @@ pub fn load_fonts(cx: &App) {
         Cow::Borrowed(include_bytes!("../assets/fonts/playfair-display-semibold.ttf").as_slice()),
         // `--font-mono`: code, at 400.
         Cow::Borrowed(include_bytes!("../assets/fonts/jetbrains-mono-regular.ttf").as_slice()),
+        // A screenplay's page: Courier, as every script is set, in the cut
+        // drawn for screenwriters (OFL, see `courier-prime-OFL.txt`).
+        Cow::Borrowed(include_bytes!("../assets/fonts/courier-prime-regular.ttf").as_slice()),
+        Cow::Borrowed(include_bytes!("../assets/fonts/courier-prime-bold.ttf").as_slice()),
+        Cow::Borrowed(include_bytes!("../assets/fonts/courier-prime-italic.ttf").as_slice()),
     ];
     if let Err(error) = cx.text_system().add_fonts(fonts) {
         eprintln!("memoire-gpui: failed to load bundled fonts: {error:#}");

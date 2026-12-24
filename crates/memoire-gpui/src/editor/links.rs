@@ -2,7 +2,7 @@
 //! the engine but a `Link` on each text piece it covers, and formatting inside
 //! a link splits it into several pieces; these find the whole of one.
 
-use editor_core::{Block, BlockKind, Inline};
+use editor_core::{Block, Inline};
 
 /// The prefix of a link to another writing (`doc-ref.js`).
 pub const DOC_REF_PREFIX: &str = "#writing/";
@@ -17,8 +17,7 @@ pub struct LinkRange {
 
 /// Each text piece's char length and href (`None` for an atom or plain text).
 fn pieces(block: &Block) -> Vec<(usize, Option<&str>)> {
-    let (BlockKind::Paragraph { content } | BlockKind::Heading { content, .. }) = &block.kind
-    else {
+    let Some(content) = block.content() else {
         return Vec::new();
     };
     content

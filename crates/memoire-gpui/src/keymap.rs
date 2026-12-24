@@ -185,6 +185,14 @@ pub fn bind(cx: &mut App) {
         ("cmd-alt-2", "ctrl-alt-2", editor::Heading2),
         ("cmd-alt-3", "ctrl-alt-3", editor::Heading3),
         ("cmd-alt-0", "ctrl-alt-0", editor::BodyText),
+        // A screenplay's elements, on the keys Final Draft gives them.
+        ("cmd-1", "ctrl-1", editor::SceneHeading),
+        ("cmd-2", "ctrl-2", editor::ActionLine),
+        ("cmd-3", "ctrl-3", editor::CharacterCue),
+        ("cmd-4", "ctrl-4", editor::Parenthetical),
+        ("cmd-5", "ctrl-5", editor::DialogueLine),
+        ("cmd-6", "ctrl-6", editor::TransitionLine),
+        ("cmd-7", "ctrl-7", editor::CenteredLine),
         // Ctrl+Shift+8 and 7, which Linux reports as `*` and `&`.
         ("cmd-shift-8", "ctrl-shift-8", editor::BulletedList),
         ("cmd-*", "ctrl-*", editor::BulletedList),

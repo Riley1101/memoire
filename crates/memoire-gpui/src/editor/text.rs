@@ -153,9 +153,15 @@ pub fn unchecked(block: &Block) -> Vec<Range<usize>> {
     let mut at = 0;
     for (text, span) in pieces(block, false).unwrap_or_default() {
         let len = text.chars().count();
+        // Names, scene headings and transitions are capitals and proper
+        // nouns, not words a dictionary knows.
         if span.link
             || span.marks.contains(MarkSet::CODE)
             || matches!(block.kind, BlockKind::CodeBlock { .. })
+            || block
+                .kind
+                .script_element()
+                .is_some_and(editor_core::ScriptElement::is_upper)
         {
             out.push(at..at + len);
         }
@@ -170,7 +176,9 @@ pub fn unchecked(block: &Block) -> Vec<Range<usize>> {
 fn pieces(block: &Block, drawn: bool) -> Option<Vec<(String, Span)>> {
     let mut pieces = Vec::new();
     match &block.kind {
-        BlockKind::Paragraph { content } | BlockKind::Heading { content, .. } => {
+        BlockKind::Paragraph { content }
+        | BlockKind::Heading { content, .. }
+        | BlockKind::Script { content, .. } => {
             for piece in content.pieces() {
                 pieces.push(match piece {
                     Inline::Text { text, marks, link } => (

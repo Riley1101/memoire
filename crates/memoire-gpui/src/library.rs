@@ -356,6 +356,7 @@ pub enum MenuAct {
     Open,
     Favourite,
     NewWriting,
+    NewScreenplay,
     NewFolder,
     Rename,
     Duplicate,
@@ -379,6 +380,8 @@ pub struct SidebarUi {
     /// In the order they were added.
     pub favourites: Vec<Entry>,
     pub menu: Option<(Entry, Point<Pixels>)>,
+    /// Whether that menu offers a new screenplay, as of when it opened.
+    pub screenplays: bool,
     pub renaming: Option<(Entry, Entity<TextField>)>,
 }
 
@@ -418,6 +421,7 @@ impl SidebarUi {
             favourites_hidden: flag("favouritesHidden"),
             favourites,
             menu: None,
+            screenplays: false,
             renaming: None,
         }
     }
@@ -897,6 +901,9 @@ fn sidebar_menu(ui: &SidebarUi, theme: &Theme, shell: &WeakEntity<Shell>) -> Opt
         vec![("Open", MenuAct::Open), (favourite, MenuAct::Favourite)];
     if folder {
         items.push(("New writing here", MenuAct::NewWriting));
+        if ui.screenplays {
+            items.push(("New screenplay here", MenuAct::NewScreenplay));
+        }
         items.push(("New folder here", MenuAct::NewFolder));
     }
     items.push(("Rename", MenuAct::Rename));

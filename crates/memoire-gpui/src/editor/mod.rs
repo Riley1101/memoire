@@ -15,6 +15,7 @@ pub use links::DOC_REF_PREFIX;
 
 mod popover;
 mod prose;
+mod script;
 mod slash;
 pub mod text;
 mod typing;
@@ -22,7 +23,7 @@ mod typing;
 use crate::ui::text_layout::{caret_origin, closest_index, range_rects};
 use editor_core::{
     Block, BlockId, BlockKind, Change, Direction, Document, Editor, EditorCommand, EditorError,
-    MarkSet, Position, SelectionRange, markdown,
+    MarkSet, Position, ScriptElement, SelectionRange, markdown,
 };
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, Entity,
@@ -42,6 +43,8 @@ use text::{BlockDisplay, Composition, Decoration, Span};
 
 use crate::theme::{self, Flavour, Theme};
 use crate::ui::field::{FieldEvent, TextField};
+use crate::ui::{seg_button, segmented};
+use editor_core::fountain;
 
 /// List items before the first block: the title.
 const HEADER: usize = 1;
@@ -144,6 +147,14 @@ actions!(
         Heading3,
         /// Back to a plain paragraph from a heading.
         BodyText,
+        /// A screenplay's elements, on Final Draft's keys.
+        SceneHeading,
+        ActionLine,
+        CharacterCue,
+        Parenthetical,
+        DialogueLine,
+        TransitionLine,
+        CenteredLine,
         BulletedList,
         NumberedList,
         Indent,
@@ -205,6 +216,8 @@ pub struct EditorView {
     wide: bool,
     /// The word count and the revision it was taken at.
     words: Cell<Option<(u64, usize)>>,
+    /// A screenplay's page count and the revision it was taken at.
+    pages: Cell<Option<(u64, f32)>>,
     /// Each text block's words, with the block as it was counted, so a
     /// keystroke recounts only the block it changed.
     block_words: RefCell<HashMap<BlockId, (Block, usize)>>,
@@ -312,6 +325,11 @@ pub struct OpenCodexEntry(pub String);
 
 impl EventEmitter<OpenCodexEntry> for EditorView {}
 
+/// A blank writing's choice of what to be: a screenplay, or prose.
+pub struct PickFormat(pub bool);
+
+impl EventEmitter<PickFormat> for EditorView {}
+
 /// The writing was saved, and its version recorded.
 pub struct Saved;
 
@@ -397,6 +415,7 @@ impl EditorView {
             blink_for: None,
             reveal_frames: 0,
             words: Cell::new(None),
+            pages: Cell::new(None),
             block_words: RefCell::default(),
             selection_words: Cell::new(None),
             chars: Cell::new(None),
@@ -792,6 +811,16 @@ impl EditorView {
             .iter()
             .enumerate()
             .filter_map(|(ix, block)| match &block.kind {
+                // A screenplay's contents are its scenes.
+                BlockKind::Script {
+                    element: ScriptElement::SceneHeading,
+                    ..
+                } => Some(Heading {
+                    id: block.id,
+                    level: 2,
+                    text: text::engine_text(block).unwrap_or_default(),
+                    item: HEADER + ix,
+                }),
                 BlockKind::Heading { level, .. } => Some(Heading {
                     id: block.id,
                     level: *level,
@@ -845,6 +874,50 @@ impl EditorView {
         cx.notify();
     }
 
+    /// Whether to offer the choice of format, and which one this is now
+    /// (true for a screenplay): while nothing has been written, in a writing
+    /// with a file, with screenplays turned on.
+    pub fn format_choice(&self, cx: &App) -> Option<bool> {
+        let on = cx
+            .try_global::<crate::store::Store>()
+            .is_some_and(|store| store.screenplays());
+        (on && self.path.is_some() && fountain::is_untouched(self.editor.document()))
+            .then(|| self.is_screenplay())
+    }
+
+    /// The choice, drawn under the blank page.
+    fn render_format_choice(
+        &self,
+        screenplay: bool,
+        theme: &Theme,
+        view: &Entity<EditorView>,
+    ) -> AnyElement {
+        let mut choice = segmented(theme);
+        for (id, name, script) in [
+            ("format-prose", "Writing", false),
+            ("format-screenplay", "Screenplay", true),
+        ] {
+            let view = view.clone();
+            choice = choice.child(
+                seg_button(id, script == screenplay, theme)
+                    .child(name)
+                    // Not a click on the page: the caret stays where it is.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, _, cx| {
+                        if script != screenplay {
+                            view.update(cx, |_, cx| cx.emit(PickFormat(script)));
+                        }
+                    }),
+            );
+        }
+        div()
+            .flex()
+            .justify_center()
+            .pt(px(theme.rem()))
+            .child(choice)
+            .into_any_element()
+    }
+
     pub fn set_library_name(&mut self, name: String) {
         self.library_name = Some(name);
     }
@@ -887,6 +960,24 @@ impl EditorView {
     }
 
     /// Words in the writing, counted once per revision.
+    /// A screenplay's element at the caret and its length in pages; `None`
+    /// for any other writing.
+    pub fn screenplay_status(&self) -> Option<(Option<ScriptElement>, f32)> {
+        if !self.is_screenplay() {
+            return None;
+        }
+        let revision = self.editor.revision();
+        let pages = match self.pages.get() {
+            Some((at, pages)) if at == revision => pages,
+            _ => {
+                let pages = editor_core::fountain::page_estimate(self.editor.document().blocks());
+                self.pages.set(Some((revision, pages)));
+                pages
+            }
+        };
+        Some((self.script_element(), pages))
+    }
+
     pub fn word_count(&self) -> usize {
         let revision = self.editor.revision();
         if let Some((at, count)) = self.words.get()
@@ -1434,6 +1525,15 @@ impl EditorView {
         let at = self.document_start();
         self.collapse_to(at, cx);
     }
+    /// Puts the caret at the end of the writing: where a new screenplay is
+    /// begun, on its empty scene heading.
+    pub fn caret_to_end(&mut self, cx: &mut Context<Self>) {
+        let at = self.document_end();
+        self.collapse_to(at, cx);
+        // A page just begun is all on screen: leave its title in view.
+        self.reveal_caret = false;
+    }
+
     fn document_end_action(&mut self, _: &DocumentEnd, _: &mut Window, cx: &mut Context<Self>) {
         self.goal_x = None;
         let at = self.document_end();
@@ -1538,6 +1638,27 @@ impl EditorView {
     fn inline_code(&mut self, _: &InlineCode, _: &mut Window, cx: &mut Context<Self>) {
         self.apply(EditorCommand::ToggleMark(MarkSet::CODE), cx);
     }
+    fn script_scene_heading(&mut self, _: &SceneHeading, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_script_element(ScriptElement::SceneHeading, cx);
+    }
+    fn script_action(&mut self, _: &ActionLine, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_script_element(ScriptElement::Action, cx);
+    }
+    fn script_character(&mut self, _: &CharacterCue, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_script_element(ScriptElement::Character, cx);
+    }
+    fn script_parenthetical(&mut self, _: &Parenthetical, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_script_element(ScriptElement::Parenthetical, cx);
+    }
+    fn script_dialogue(&mut self, _: &DialogueLine, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_script_element(ScriptElement::Dialogue, cx);
+    }
+    fn script_transition(&mut self, _: &TransitionLine, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_script_element(ScriptElement::Transition, cx);
+    }
+    fn script_centered(&mut self, _: &CenteredLine, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_script_element(ScriptElement::Centered, cx);
+    }
     fn heading_1(&mut self, _: &Heading1, _: &mut Window, cx: &mut Context<Self>) {
         self.apply(EditorCommand::SetHeadingLevel(1), cx);
     }
@@ -1557,8 +1678,38 @@ impl EditorView {
         self.apply(EditorCommand::ToggleList { ordered: true }, cx);
     }
     fn indent(&mut self, _: &Indent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.pick(window, cx) {
-            self.apply(EditorCommand::IndentListItem, cx);
+        if self.pick(window, cx) {
+            return;
+        }
+        // On a blank page Tab takes the other format on offer.
+        if self.format_choice(cx) == Some(false) {
+            cx.emit(PickFormat(true));
+            return;
+        }
+        // In a screenplay Tab moves between elements, as in every
+        // screenwriting program.
+        if let Some(element) = self.script_element() {
+            self.apply(EditorCommand::SetScriptElement(element.tab()), cx);
+            return;
+        }
+        self.apply(EditorCommand::IndentListItem, cx);
+    }
+
+    /// The screenplay element the caret is in, if it's in one.
+    pub fn script_element(&self) -> Option<ScriptElement> {
+        let head = self.editor.selection().head.block;
+        self.editor.document().block(head)?.kind.script_element()
+    }
+
+    /// Whether this writing is a screenplay.
+    pub fn is_screenplay(&self) -> bool {
+        editor_core::fountain::is_screenplay(self.editor.document())
+    }
+
+    /// Makes the caret's block (or the selected ones) a screenplay element.
+    pub fn set_script_element(&mut self, element: ScriptElement, cx: &mut Context<Self>) {
+        if self.is_screenplay() {
+            self.apply(EditorCommand::SetScriptElement(element), cx);
         }
     }
 
@@ -1614,6 +1765,12 @@ impl EditorView {
             text: &text,
             smart_punctuation: pref("smartPunctuation"),
             auto_pair: pref("autoPair"),
+            screenplay: self
+                .editor
+                .document()
+                .block(selection.head.block)
+                .and_then(|b| b.kind.script_element())
+                .is_some(),
         })
     }
 
@@ -1901,6 +2058,10 @@ impl EditorView {
         self.apply(EditorCommand::ToggleMark(mark), cx);
     }
     fn outdent(&mut self, _: &Outdent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(element) = self.script_element() {
+            self.apply(EditorCommand::SetScriptElement(element.back_tab()), cx);
+            return;
+        }
         self.apply(EditorCommand::OutdentListItem, cx);
     }
 
@@ -1908,7 +2069,13 @@ impl EditorView {
     /// other Markdown one reads back with its formatting.
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if let Ok(fragment) = self.editor.copy() {
-            cx.write_to_clipboard(ClipboardItem::new_string(fragment.to_markdown()));
+            // Out of a screenplay, Fountain: what a paste into one reads.
+            let text = if self.is_screenplay() {
+                fragment.to_fountain()
+            } else {
+                fragment.to_markdown()
+            };
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
@@ -2625,12 +2792,79 @@ impl EditorView {
                 }
                 grid.into_any_element()
             }
+            BlockKind::Script { element, .. } => self.render_script(block, *element, frame, around),
             // Raw HTML gets a real view later.
             other => div()
                 .text_color(prose.counter)
                 .child(format!("[{}]", other.name()))
                 .into_any_element(),
         }
+    }
+
+    /// A screenplay element, set where it sits on a script page: Courier at
+    /// the writing's size, sixty characters to the line, and each element at
+    /// its own indent — a name 3.7 inches from the paper's edge, a speech
+    /// between 2.5 and 6, a transition against the right margin. The page's
+    /// 6-inch column is the writing's column, narrowed to sixty characters
+    /// when it is wider, so the indents are in sixths of it.
+    fn render_script(
+        &self,
+        block: &Block,
+        element: ScriptElement,
+        frame: &Frame,
+        around: Around,
+    ) -> AnyElement {
+        let em = around.size;
+        let column = frame.measure.min(script::COLUMN_EMS * em);
+        let inch = column / 6.;
+        // What Fountain has and a script page doesn't print (a section, a
+        // synopsis, a note, the boneyard) is kept as action, drawn quieter.
+        let aside = element == ScriptElement::Action
+            && text::engine_text(block).is_some_and(|text| script::is_aside(&text));
+        let look = Look {
+            family: theme::COURIER,
+            color: if aside {
+                frame.prose.counter
+            } else {
+                around.color
+            },
+            ..around.text(em * script::LEADING)
+        };
+        let empty = block.content().is_some_and(|c| c.is_empty());
+        let caret_here = frame.focused && frame.head.block == block.id;
+        let mut text = div()
+            .relative()
+            .min_w(px(em * 0.6))
+            .max_w_full()
+            .child(self.editable(block, frame, look));
+        // An empty element says what it is, where the caret is.
+        if empty && caret_here {
+            text = text.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .whitespace_nowrap()
+                    .font_family(theme::COURIER)
+                    .text_size(px(em))
+                    .line_height(px(em * script::LEADING))
+                    .text_color(frame.prose.counter)
+                    .child(script::hint(element)),
+            );
+        }
+        let (left, width) = script::indent(element);
+        let mut line = div().flex().w(px(column)).mx_auto();
+        line = match element {
+            ScriptElement::Transition => line.justify_end().child(text),
+            ScriptElement::Centered => line.justify_center().child(text),
+            _ => line.child(
+                div()
+                    .ml(px(left * inch))
+                    .w(px(width.map_or(column - left * inch, |w| w * inch).max(em)))
+                    .child(text),
+            ),
+        };
+        line.into_any_element()
     }
 
     /// Sibling blocks, their margins collapsed between them. Returns the
@@ -3056,11 +3290,18 @@ impl Render for EditorView {
                 let (top, bottom) = at(i);
                 let top = if i == 0 { top } else { at(i - 1).1.max(top) };
                 let bottom = if i + 1 == blocks.len() { bottom } else { 0. };
-                let body = if blocks.len() == 1 && view.engine_text(block.id).is_empty() {
+                let body = if blocks.len() == 1
+                    && view.engine_text(block.id).is_empty()
+                    && block.kind.script_element().is_none()
+                {
                     view.render_placeholder(block, &frame, &theme)
                 } else {
                     view.render_block(block, &frame, Around::body(prose))
                 };
+                let choice = (i + 1 == blocks.len())
+                    .then(|| view.format_choice(cx))
+                    .flatten()
+                    .map(|screenplay| view.render_format_choice(screenplay, &theme, &entity));
                 // Focus mode dims all but the block being written in.
                 let dimmed = frame.lit.is_some_and(|lit| lit != block.id);
                 div()
@@ -3068,6 +3309,7 @@ impl Render for EditorView {
                     .pb(px(bottom))
                     .when(dimmed, |item| item.opacity(0.3))
                     .child(body)
+                    .children(choice)
                     .into_any_element()
             };
             // The column the writing is set in; the list itself spans the
@@ -3134,6 +3376,13 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::select_paragraph_up))
             .on_action(cx.listener(Self::select_paragraph_down))
             .on_action(cx.listener(Self::inline_code))
+            .on_action(cx.listener(Self::script_scene_heading))
+            .on_action(cx.listener(Self::script_action))
+            .on_action(cx.listener(Self::script_character))
+            .on_action(cx.listener(Self::script_parenthetical))
+            .on_action(cx.listener(Self::script_dialogue))
+            .on_action(cx.listener(Self::script_transition))
+            .on_action(cx.listener(Self::script_centered))
             .on_action(cx.listener(Self::heading_1))
             .on_action(cx.listener(Self::heading_2))
             .on_action(cx.listener(Self::heading_3))
@@ -3339,6 +3588,11 @@ fn margins(block: &Block, prose: &Prose, em: f32, nest: Nest) -> (f32, f32) {
         }
         BlockKind::ThematicBreak => both(em * prose::RULE_GAP),
         BlockKind::Table { .. } => both(em * 1.5),
+        BlockKind::Script { element, .. } => {
+            let (top, bottom) = script::lines_around(*element);
+            let line = em * script::LEADING;
+            (top * line, bottom * line)
+        }
         _ => both(em * prose::PARAGRAPH_GAP),
     }
 }
@@ -3541,6 +3795,49 @@ mod tests {
         );
         assert_eq!(first_words("Abcdef", 3), "Abc");
         assert_eq!(first_words("", 10), "");
+    }
+
+    #[gpui::test]
+    fn a_screenplay_draws_and_takes_typing(cx: &mut gpui::TestAppContext) {
+        use editor_core::{EditorCommand, ScriptElement};
+        cx.update(|cx| {
+            cx.set_global(crate::store::Store::default());
+            crate::theme::refresh(cx);
+        });
+        let text = "---\nformat: screenplay\n---\n\nFADE IN:\n\n.\n";
+        let document = editor_core::parse("s.md", text);
+        let (view, cx) = cx.add_window_view(|_, cx| super::EditorView::new(document, None, cx));
+        view.update(cx, |v, cx| v.caret_to_end(cx));
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            let view = view.clone();
+            cx.draw(
+                gpui::point(gpui::px(0.), gpui::px(0.)),
+                gpui::size(gpui::px(1200.), gpui::px(900.)),
+                move |_, _| gpui::IntoElement::into_any_element(view),
+            );
+        };
+        draw(cx);
+        cx.run_until_parked();
+        // Drawing settles: a frame that asks for another every time would
+        // keep the window busy forever.
+        let notified = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = notified.clone();
+        let _watch = cx.update(|_, cx| cx.observe(&view, move |_, _| count.set(count.get() + 1)));
+        for _ in 0..3 {
+            draw(cx);
+            cx.run_until_parked();
+        }
+        assert!(notified.get() <= 1, "notified {} times", notified.get());
+        view.update(cx, |v, cx| {
+            v.apply(EditorCommand::InsertText("int. map room - day".into()), cx);
+            v.apply(EditorCommand::SplitBlock, cx);
+        });
+        draw(cx);
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.script_element(), Some(ScriptElement::Action));
+            assert!(v.screenplay_status().is_some());
+        });
     }
 
     #[gpui::test]

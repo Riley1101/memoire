@@ -37,6 +37,8 @@ pub enum Choice {
     Create(String),
     /// A new untitled writing there.
     NewWriting,
+    /// A new untitled screenplay there.
+    NewScreenplay,
     GoHome,
     /// Back to the binder or folder the open writing is in.
     GoBack,
@@ -361,6 +363,9 @@ impl Palette {
         let mut rows = Vec::new();
         // A command matches when every word typed is in its label or keywords.
         let matches = |words: &str| lower.split_whitespace().all(|q| words.contains(q));
+        let screenplays = cx
+            .try_global::<Store>()
+            .is_some_and(|store| store.screenplays());
 
         if self.open.is_some() {
             let commands = [
@@ -670,6 +675,24 @@ impl Palette {
                 detail: crate::keymap::hint(&crate::shell::NewWriting, cx),
                 dot: None,
                 choice: Choice::NewWriting,
+            });
+        }
+        if screenplays
+            && matches(
+                &format!(
+                    "new screenplay script film fountain create in {}",
+                    self.target_label()
+                )
+                .to_lowercase(),
+            )
+        {
+            rows.push(Row {
+                group: "Actions",
+                icon: IconName::CirclePlus,
+                label: format!("New screenplay in {}", self.target_label()),
+                detail: None,
+                dot: None,
+                choice: Choice::NewScreenplay,
             });
         }
         rows

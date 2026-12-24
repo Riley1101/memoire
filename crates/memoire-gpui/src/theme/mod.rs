@@ -42,6 +42,9 @@ pub fn system_ui() -> &'static str {
 /// `--font-mono`: code.
 pub const MONO: &str = "JetBrains Mono";
 
+/// A screenplay's face: Courier, the way every script is set.
+pub const COURIER: &str = "Courier Prime";
+
 /// Tailwind's `rounded-xl`, a fixed step in app.css.
 pub const RADIUS_XL: f32 = 12.;
 
