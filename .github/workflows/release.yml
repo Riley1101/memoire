@@ -10,7 +10,8 @@ name: 'publish'
 # Run by hand only, on any branch. With "prerelease" ticked it builds a draft
 # prerelease tagged app-v<version>-pre.<run number>, so each build gets its
 # own; unticked it builds the stable release, app-v<version>, as a draft and
-# fast-forwards `main` to the commit it was built from. Every release is left
+# opens a pull request into `main` from the branch it was built from (`main`
+# is protected, so nothing is pushed to it). Every release is left
 # a draft, to check and publish by hand on GitHub. The updaters read
 # releases/latest, which never points at a draft or a prerelease, so nothing
 # reaches installed apps until a stable release is published.
@@ -193,15 +194,13 @@ jobs:
     needs: [create-release, package]
     permissions:
       contents: write
+      pull-requests: write
     runs-on: ubuntu-22.04
     env:
       TAG: ${{ needs.create-release.outputs.tag }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          # The whole history, to move `main` along it.
-          fetch-depth: 0
 
       - name: write and upload the updater manifests
         run: |
@@ -211,8 +210,17 @@ jobs:
             "${{ needs.create-release.outputs.version }}" "$TAG" sigs "$GITHUB_REPOSITORY"
           gh release upload "$TAG" latest.json latest-gpui.json --clobber
 
-      # Fast-forward only: if `main` has commits the release lacks, this fails
-      # rather than drop them; the draft release is there either way.
-      - name: move main to the released commit
-        if: github.event.inputs.prerelease != 'true'
-        run: git push origin "$GITHUB_SHA:refs/heads/main"
+      # The release is already made by now, so a pull request that can't be
+      # opened is a warning rather than a failed run.
+      - name: open a pull request into main
+        if: github.event.inputs.prerelease != 'true' && github.ref_name != 'main'
+        env:
+          BRANCH: ${{ github.ref_name }}
+          VERSION: ${{ needs.create-release.outputs.version }}
+        run: |
+          open=$(gh pr list --base main --head "$BRANCH" --state open --json url -q '.[0].url')
+          if [ -n "$open" ]; then echo "Already open: $open"; exit 0; fi
+          gh pr create --base main --head "$BRANCH" \
+            --title "Release $VERSION" \
+            --body "Brings main up to the commit released as $TAG ($GITHUB_SHA)." ||
+            echo "::warning::Couldn't open the pull request. Open it by hand: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$BRANCH"
