@@ -33,8 +33,8 @@ expect rough edges, and keep a backup of your writing.
   Memoire from your file manager, or drop them on the window, to import them.
 - **A codex that reads along.** It points out who goes missing across your
   chapters, and names you use often that have no entry yet.
-- **Runs in a browser too.** The same app works in a web page, keeping its
-  library in the browser.
+- **Runs in a browser too.** [Try it at memoirewriter.app/write](https://www.memoirewriter.app/write):
+  the same app, keeping its library in the browser.
 
 Not in this alpha yet: the AI assistant, Revise, margin notes and comparing
 versions word by word. They are on their way back.
