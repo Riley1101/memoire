@@ -1,17 +1,17 @@
 #!/usr/bin/env node
 /**
- * Bumps Memoire's version everywhere it lives, commits it, and optionally
- * pushes to the `release` branch, which runs .github/workflows/release.yml.
+ * Bumps the version in Cargo.toml and Cargo.lock and commits it. The release
+ * itself is run by hand: `gh workflow run release.yml --ref <branch>`.
  *
- *   bun run release patch            0.3.0 -> 0.3.1
- *   bun run release minor            0.3.0 -> 0.4.0
- *   bun run release major            0.3.0 -> 1.0.0
- *   bun run release 0.5.0-beta.1     an exact version
+ *   node scripts/release.js patch            0.4.0 -> 0.4.1
+ *   node scripts/release.js minor            0.4.0 -> 0.5.0
+ *   node scripts/release.js major            0.4.0 -> 1.0.0
+ *   node scripts/release.js 0.5.0-beta.1     an exact version
  *
  * Flags:
  *   --dry-run   show what would change, write nothing
  *   --no-git    only edit the files; don't commit
- *   --push      also push this branch and fast-forward `release` to it
+ *   --push      also push this branch
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';
@@ -38,37 +38,18 @@ function git(cmd, opts = {}) {
 }
 
 if (!bump) {
-  fail('Usage: bun run release <patch|minor|major|x.y.z> [--dry-run] [--no-git] [--push]');
+  fail('Usage: node scripts/release.js <patch|minor|major|x.y.z> [--dry-run] [--no-git] [--push]');
 }
 
-// Each place the version lives, as a regex whose first group is the version.
-// Edited in place so the files keep their formatting.
-const FILES = [
-  { path: 'package.json', pattern: /^(\s*"version":\s*")([^"]+)(")/m },
-  { path: 'src-tauri/tauri.conf.json', pattern: /^(\s*"version":\s*")([^"]+)(")/m },
-  // The first `version =` in Cargo.toml is the one under [package].
-  { path: 'src-tauri/Cargo.toml', pattern: /^(version\s*=\s*")([^"]+)(")/m },
-  {
-    path: 'src-tauri/Cargo.lock',
-    pattern: /(\[\[package\]\]\nname = "memoire"\nversion = ")([^"]+)(")/,
-  },
-];
+// Every crate takes the workspace's version (`version.workspace = true`);
+// Cargo.lock follows it through `cargo update --workspace` below. Edited in
+// place so the file keeps its formatting.
+const MANIFEST = join(root, 'Cargo.toml');
+const PATTERN = /^(\[workspace\.package\]\nversion\s*=\s*")([^"]+)(")/m;
 
-for (const f of FILES) {
-  f.text = readFileSync(join(root, f.path), 'utf8');
-  const m = f.text.match(f.pattern);
-  if (!m) fail(`Couldn't find the version in ${f.path}`);
-  f.current = m[2];
-}
-
-const current = FILES.find((f) => f.path === 'src-tauri/tauri.conf.json').current;
-const mismatched = FILES.filter((f) => f.current !== current);
-if (mismatched.length) {
-  console.warn(
-    `\x1b[33m!\x1b[0m Versions disagree: ${FILES.map((f) => `${f.path}=${f.current}`).join(', ')}. ` +
-      `Using ${current} (tauri.conf.json) as the current version.`
-  );
-}
+const text = readFileSync(MANIFEST, 'utf8');
+const current = text.match(PATTERN)?.[2];
+if (!current) fail("Couldn't find the version in Cargo.toml");
 
 function nextVersion(from, how) {
   if (SEMVER.test(how)) return how;
@@ -106,16 +87,6 @@ if (compare(next, current) <= 0) {
   fail(`${next} isn't newer than ${current}; installed apps would never update to it`);
 }
 
-// A release built without the real public key ships an updater that can't verify anything.
-const conf = JSON.parse(FILES.find((f) => f.path === 'src-tauri/tauri.conf.json').text);
-const pubkey = conf.plugins?.updater?.pubkey ?? '';
-if (!pubkey || pubkey.startsWith('REPLACE_WITH')) {
-  fail(
-    'plugins.updater.pubkey in tauri.conf.json is still a placeholder. Generate a key first:\n' +
-      '  bunx tauri signer generate -w ~/.tauri/memoire.key'
-  );
-}
-
 if (!noGit && !dryRun) {
   const dirty = git('status --porcelain');
   if (dirty) fail(`Working tree has uncommitted changes. Commit or stash them first:\n${dirty}`);
@@ -124,29 +95,21 @@ if (!noGit && !dryRun) {
 }
 
 console.log(`${dryRun ? '[dry run] ' : ''}${current} → \x1b[32m${next}\x1b[0m`);
-for (const f of FILES) {
-  const updated = f.text.replace(f.pattern, `$1${next}$3`);
-  console.log(`  ${f.path}`);
-  if (!dryRun) writeFileSync(join(root, f.path), updated);
-}
+if (!dryRun) writeFileSync(MANIFEST, text.replace(PATTERN, `$1${next}$3`));
 
-if (dryRun || noGit) process.exit(0);
+if (dryRun) process.exit(0);
 
-git(`add ${FILES.map((f) => f.path).join(' ')}`);
+// The crates' versions in Cargo.lock, without touching their dependencies.
+execSync('cargo update --workspace --offline', { cwd: root, stdio: 'inherit' });
+console.log('  Cargo.lock');
+
+if (noGit) process.exit(0);
+
+git('add Cargo.toml Cargo.lock');
 git(`commit -m "Bump version to ${next}"`, { stdio: 'inherit' });
 console.log(`\x1b[32m✓\x1b[0m Committed "Bump version to ${next}"`);
 
-if (!push) {
-  console.log('\nTo build the release: git push && git push origin HEAD:release');
-  console.log('(or re-run with --push next time)');
-  process.exit(0);
-}
-
 const branch = git('rev-parse --abbrev-ref HEAD');
-git(`push origin ${branch}`, { stdio: 'inherit' });
-// Fast-forward only: if `release` has commits this branch lacks, stop rather than clobber them.
-git('push origin HEAD:release', { stdio: 'inherit' });
-console.log(
-  `\x1b[32m✓\x1b[0m Pushed to release. The workflow will create a draft "App v${next}" release;`
-);
-console.log('  publish the draft on GitHub so installed apps can see it.');
+if (push) git(`push origin ${branch}`, { stdio: 'inherit' });
+else console.log(`\nTo publish the commit: git push origin ${branch}`);
+console.log(`Then build the release: gh workflow run release.yml --ref ${branch}`);

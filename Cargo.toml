@@ -1,0 +1,29 @@
+[workspace]
+members = ["crates/editor-core", "crates/memoire-core", "crates/memoire-gpui", "crates/web"]
+resolver = "2"
+exclude = ["vendor"]
+
+# One version for the app and every crate in it; `bun run release` bumps it.
+[workspace.package]
+version = "0.4.0"
+
+# GPUI with a backdrop blur (`Style::backdrop_blur`), for glass panels: the
+# scene gains a primitive for it and each renderer draws it. See
+# vendor/README.md.
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
+gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
+
+# Release binaries without debug info: the GPUI app is ~150 MB with it.
+[profile.release]
+strip = "debuginfo"
+
+# The web build (crates/web/build.sh): as small as it goes, as it's downloaded.
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

@@ -1,0 +1,38 @@
+[package]
+name = "memoire-web"
+version.workspace = true
+edition = "2024"
+description = "Memoire in a web page: the WebAssembly the website loads."
+license = "MIT"
+publish = false
+
+# A cdylib for wasm-bindgen. Off the web the crate is empty, so the
+# workspace still builds and tests everywhere. `build.sh` makes the page's
+# files.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+memoire-core = { path = "../memoire-core", default-features = false }
+memoire-gpui = { path = "../memoire-gpui", default-features = false }
+gpui = "0.3"
+# One thread: no SharedArrayBuffer, so the site needs no COOP/COEP headers.
+gpui_platform = { version = "0.3", default-features = false }
+# The platform itself, for its browser-font fallback (CJK as well as emoji).
+gpui_platform_web = { version = "0.3", default-features = false }
+futures-channel = "0.3"
+js-sys = "0.3"
+serde_json = "1"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "console",
+    "Document",
+    "Element",
+    "EventTarget",
+    "File",
+    "Node",
+    "Storage",
+    "VisibilityState",
+    "Window",
+] }

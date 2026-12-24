@@ -1,0 +1,101 @@
+name: 'build'
+
+# Builds and tests the GPUI app on every platform it ships to, so a change
+# that breaks macOS or Windows shows up before a release, and checks the
+# formatting and clippy's correctness lints. Run by hand from the Actions tab
+# (or `gh workflow run build.yml --ref <branch>`); pushes and pull requests
+# don't start it.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: lint
+
+      - name: install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake \
+            libdbus-1-dev \
+            libfontconfig-dev \
+            libfreetype-dev \
+            libwayland-dev \
+            libx11-xcb-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev
+
+      - name: formatting
+        run: cargo fmt --check -p memoire-gpui -p memoire-core -p editor-core -p memoire-web
+
+      # The web build (crates/web) uses memoire-core without `desktop`.
+      # The web build (crates/web): the editor and core without the desktop.
+      - name: the browser build
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo clippy --locked -p memoire-web --target wasm32-unknown-unknown -- -D clippy::correctness -D clippy::suspicious
+          cargo test --locked -p memoire-core --no-default-features
+
+      # Style lints are left to review; these are the ones that catch bugs.
+      - name: clippy
+        run: >-
+          cargo clippy --locked -p memoire-gpui -p memoire-core -p editor-core --all-targets
+          -- -D clippy::correctness -D clippy::suspicious
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: 'ubuntu-22.04'
+            target: 'x86_64-unknown-linux-gnu'
+          - platform: 'macos-latest'
+            target: 'aarch64-apple-darwin'
+          - platform: 'macos-latest'
+            target: 'x86_64-apple-darwin'
+          - platform: 'windows-latest'
+            target: 'x86_64-pc-windows-msvc'
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml pins the version; this adds the target to it.
+      - name: install Rust
+        run: rustup target add ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: install dependencies (ubuntu only)
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake \
+            libdbus-1-dev \
+            libfontconfig-dev \
+            libfreetype-dev \
+            libwayland-dev \
+            libx11-xcb-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev
+
+      - name: build
+        run: cargo build --locked -p memoire-gpui --target ${{ matrix.target }}
+
+      # One Mac is enough to test on; the other is built only.
+      - name: test
+        if: matrix.target != 'x86_64-apple-darwin'
+        run: cargo test --locked -p memoire-gpui -p editor-core -p memoire-core --target ${{ matrix.target }}

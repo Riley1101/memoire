@@ -74,7 +74,6 @@
 <ul>
   <li><strong>Your writing</strong>, as Markdown files in <code>~/.memorie/content</code>, including codex sheets and scene details.</li>
   <li><strong>Version history</strong>, the search index and settings, elsewhere in <code>~/.memorie</code>.</li>
-  <li><strong>Downloaded AI models</strong>, if you turn on local AI.</li>
   <li><strong>Logs</strong>, which help with bug reports. They are written locally and only leave your computer if you attach them to a report yourself.</li>
 </ul>
 <p>Access tokens and API keys are kept in your operating system's secure store: Keychain on macOS, Credential Manager on Windows, and the Secret Service on Linux. They are never sent to us.</p>
@@ -89,8 +88,8 @@
     <thead><tr><th>Feature</th><th>When it connects</th><th>What is sent</th><th>Sent to</th></tr></thead>
     <tbody>
       <tr><td>Update check</td><td>In the background, when the app runs</td><td>A request for the latest version number. No writing, no identifiers.</td><td>GitHub</td></tr>
-      <tr><td>Local AI</td><td>Only after you turn AI on and choose a model</td><td>A download request for the model files. After that, AI runs on your device and nothing is sent.</td><td>Hugging Face</td></tr>
-      <tr><td>Hosted AI</td><td>Only when you add your own OpenRouter key and ask the assistant something</td><td>Your question, the passages it needs, and any codex sheets it includes.</td><td>OpenRouter and the model provider you choose</td></tr>
+      <tr><td>AI assistant</td><td>Only when you add your own OpenRouter key and ask the assistant something</td><td>Your question, the passages it needs, and any codex sheets it includes.</td><td>OpenRouter and the model provider you choose</td></tr>
+      <tr><td>Note search</td><td>Only after you turn AI on and add your own OpenRouter key, when notes change or you search</td><td>The text of your notes, in passages, to build the search index; your search, and the passages it found, to rank them. The index itself stays on your device.</td><td>OpenRouter, OpenAI (embeddings) and Cohere (ranking)</td></tr>
       <tr><td>Git sync</td><td>Only after you connect GitHub, when you sync</td><td>Your writing files, as commits to the repository you choose.</td><td>GitHub</td></tr>
       <tr><td>Dropbox sync</td><td>Only after you connect Dropbox, when you push or pull</td><td>Your writing files, to and from the folder you choose.</td><td>Dropbox</td></tr>
     </tbody>

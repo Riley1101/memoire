@@ -1,0 +1,210 @@
+[package]
+name = "memoire-gpui"
+version.workspace = true
+edition = "2024"
+description = "Memoire on GPUI: the desktop app."
+license = "MIT"
+
+# Named as the Tauri app's binary was: installs being updated from it run
+# `memoire`, and the Windows installers relaunch `memoire.exe`.
+[lib]
+name = "memoire_gpui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "memoire"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+# The desktop app is the default. Without `desktop` the crate is the editor
+# and what it shows (theme, UI kit, contents rail, find, spelling, stats),
+# which the browser build (`crates/web`) runs.
+[features]
+default = ["desktop"]
+desktop = [
+    "memoire-core/desktop",
+    "dep:arboard",
+    "dep:cargo-packager-updater",
+    "dep:interprocess",
+    "dep:rusqlite",
+    "dep:tokio",
+    "dep:gpui_platform",
+    "dep:libc",
+    "dep:windows-sys",
+    "dep:rusty-leveldb",
+    "gpui_platform/wayland",
+    "gpui_platform/x11",
+    # The macOS text system: without it the Mac build draws no text.
+    "gpui_platform/font-kit",
+]
+
+[dependencies]
+dirs = "6"
+editor-core = { path = "../editor-core" }
+# What the file picker answers with: GPUI's own channel.
+futures-channel = "0.3"
+memoire-core = { path = "../memoire-core", default-features = false }
+chrono = "0.4"
+gpui = "0.3"
+gpui_platform = { version = "0.3", default-features = false, optional = true }
+regex = "1"
+serde_json = "1"
+unicode-segmentation = "1.13"
+scraper = { version = "0.29", default-features = false }
+spellbook = "0.4"
+image = { version = "0.25", default-features = false }
+# The clock, which `std` doesn't have in the browser; `std`'s on the desktop.
+web-time = "1"
+rusqlite = { version = "0.44", features = ["bundled"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "sync"], optional = true }
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"], optional = true }
+cargo-packager-updater = { version = "0.2.3", optional = true }
+interprocess = { version = "2.4.11", default-features = false, optional = true }
+
+# The local time (the day's word count), read from the browser's clock;
+# whether the visitor's keys are a Mac's; the browser's file picker, and its
+# downloads (`files.rs`).
+[target.'cfg(target_family = "wasm")'.dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["wasmbind"] }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "Blob",
+    "Document",
+    "Element",
+    "EventTarget",
+    "File",
+    "FileList",
+    "HtmlAnchorElement",
+    "HtmlElement",
+    "HtmlInputElement",
+    "Navigator",
+    "Url",
+    "Window",
+    "console",
+] }
+
+# The log: pointing the error stream at its file.
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Foundation"], optional = true }
+# The Tauri app's settings on Windows: WebView2 keeps localStorage in LevelDB.
+rusty-leveldb = { version = "4.0.2", optional = true }
+
+[dev-dependencies]
+rusty-leveldb = "4.0.2"
+gpui = { version = "0.3", features = ["test-support"] }
+tempfile = "3"
+
+# Installers, made with `cargo packager --release` (cargo-packager 0.11.8;
+# see .github/workflows/release.yml). The name, identifier and binary match
+# the Tauri app's, so these install over it: same folders, same registry
+# entries, same bundle.
+[package.metadata.packager]
+product-name = "memoire"
+identifier = "com.memoire.app"
+description = "A writing app for long-form fiction."
+binaries = [{ path = "memoire", main = true }]
+icons = [
+    "icons/32x32.png",
+    "icons/128x128.png",
+    "icons/128x128@2x.png",
+    "icons/icon.icns",
+    "icons/icon.ico",
+]
+category = "Productivity"
+out-dir = "../../target/packages"
+
+# "Open with" for everything import takes. The app is offered for these
+# types, never made their default: on macOS it's a viewer of them, on
+# Windows one of the type's "Open with" apps, on Linux in the desktop's
+# list. Opening one shows import with it listed. A .scriv is a folder on
+# Windows and Linux, so there the .scrivx inside it stands for it.
+[[package.metadata.packager.file-associations]]
+extensions = ["docx"]
+mime-type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+name = "Word document"
+description = "Word document"
+role = "viewer"
+
+[[package.metadata.packager.file-associations]]
+extensions = ["rtf"]
+mime-type = "application/rtf"
+name = "Rich text document"
+description = "Rich text document"
+role = "viewer"
+
+[[package.metadata.packager.file-associations]]
+extensions = ["md", "markdown"]
+mime-type = "text/markdown"
+name = "Markdown document"
+description = "Markdown document"
+role = "viewer"
+
+[[package.metadata.packager.file-associations]]
+extensions = ["txt"]
+mime-type = "text/plain"
+name = "Plain text document"
+description = "Plain text document"
+role = "viewer"
+
+[[package.metadata.packager.file-associations]]
+extensions = ["scriv", "scrivx"]
+mime-type = "application/x-scrivener-project"
+name = "Scrivener project"
+description = "Scrivener project"
+role = "viewer"
+
+[package.metadata.packager.macos]
+minimum-system-version = "10.15.7"
+
+[package.metadata.packager.wix]
+template = "packaging/wix/main.wxs"
+
+# The display stack comes from the system, never the AppImage: copies built
+# on the CI's Ubuntu 22.04 shadow the host's and break newer Mesa on Wayland
+# (EGL_BAD_PARAMETER) on Arch, Fedora, NixOS and openSUSE (tauri#15976).
+[package.metadata.packager.appimage]
+excluded-libraries = [
+    "libwayland-client.so*",
+    "libwayland-cursor.so*",
+    "libwayland-egl.so*",
+    "libwayland-server.so*",
+    "libxkbcommon.so*",
+    "libxkbcommon-x11.so*",
+    "libxcb-randr.so*",
+    "libxcb-render.so*",
+    "libxcb-shm.so*",
+    "libXau.so*",
+    "libXdmcp.so*",
+]
+
+[package.metadata.packager.deb]
+depends = ["libxkbcommon0", "libxkbcommon-x11-0", "libfontconfig1", "libfreetype6", "libdbus-1-3"]
+# shared-mime-info picks this up when it's installed.
+files = { "packaging/linux/memoire-mime.xml" = "usr/share/mime/packages/memoire.xml" }
+
+# The RPM, made with cargo-generate-rpm (cargo-packager has no RPM format):
+# the same package name and binary path as the Tauri app's, so `rpm -U`
+# upgrades it.
+[package.metadata.generate-rpm]
+name = "memoire"
+summary = "A writing app for long-form fiction"
+license = "MIT"
+assets = [
+    { source = "target/release/memoire", dest = "/usr/bin/memoire", mode = "755" },
+    { source = "packaging/linux/memoire.desktop", dest = "/usr/share/applications/memoire.desktop", mode = "644" },
+    { source = "packaging/linux/memoire-mime.xml", dest = "/usr/share/mime/packages/memoire.xml", mode = "644" },
+    { source = "icons/128x128.png", dest = "/usr/share/icons/hicolor/128x128/apps/memoire.png", mode = "644" },
+    { source = "icons/128x128@2x.png", dest = "/usr/share/icons/hicolor/256x256/apps/memoire.png", mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+libxkbcommon = "*"
+fontconfig = "*"
+freetype = "*"
+dbus-libs = "*"

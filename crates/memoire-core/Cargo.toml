@@ -1,0 +1,76 @@
+[package]
+name = "memoire-core"
+version.workspace = true
+edition = "2021"
+description = "Memoire's backend: writings, version history, codex, search, export, sync and AI, with no UI framework."
+license = "MIT"
+
+# `desktop` is everything the desktop apps need beyond the writing itself: the
+# note database, AI, sync, the file watcher and PDF. Without it the crate is
+# what a browser build can use: codex, search, import, the other exports.
+[features]
+default = ["desktop"]
+desktop = [
+    "pdf",
+    "dep:dashmap",
+    "dep:futures-util",
+    "dep:surrealdb",
+    "dep:tokio",
+    "dep:tokio-util",
+    "dep:git2",
+    "dep:keyring",
+    "dep:reqwest",
+    "dep:notify-debouncer-mini",
+]
+pdf = ["dep:typst", "dep:typst-pdf", "dep:typst-kit", "dep:typst-layout"]
+
+[dependencies]
+chrono = "0.4.42"
+dashmap = { version = "6.1.0", optional = true }
+dirs = "6.0.0"
+futures-util = { version = "0.3.31", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9.34"
+surrealdb = { version = "3.3.4", features = ["kv-mem", "kv-surrealkv"], optional = true }
+thiserror = "2.0.16"
+# The clock: `std`'s own on the desktop, the browser's on the web.
+web-time = "1"
+tokio = { version = "1.47.1", features = ["full"], optional = true }
+tokio-util = { version = "0.7.16", optional = true }
+uuid = { version = "1", features = ["v4", "serde"] }
+sha2 = "0.10.9"
+hex = { version = "0.4.3", features = ["serde"] }
+
+# git2 0.21 ships with no default features: `https` must be explicit or every
+# network op (import, sync, push) fails with "there is no TLS stream available".
+# It selects WinHTTP on Windows, SecureTransport on macOS and OpenSSL on Linux.
+git2 = { version = "0.21", features = ["https", "vendored-libgit2", "vendored-openssl"], optional = true }
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"], optional = true }
+reqwest = { version = "0.12", features = ["json", "stream"], optional = true }
+pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
+editor-core = { path = "../editor-core" }
+# Pictures in exports: their format and size, and PNG for Word. The codecs
+# come from docx-rs and Typst, which already need them.
+image = { version = "0.25", default-features = false }
+base64 = "0.22"
+docx-rs = "0.4"
+epub-builder = { version = "0.8", default-features = false, features = ["zip-library"] }
+regex = "1"
+aho-corasick = "1"
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+quick-xml = "0.42"
+typst = { version = "0.15", optional = true }
+typst-pdf = { version = "0.15", optional = true }
+typst-kit = { version = "0.15", default-features = false, features = ["embedded-fonts", "scan-fonts"], optional = true }
+typst-layout = { version = "0.15", optional = true }
+notify-debouncer-mini = { version = "0.7.0", optional = true }
+
+# In a browser, version ids take their randomness from `crypto.getRandomValues`.
+[target.'cfg(target_family = "wasm")'.dependencies]
+uuid = { version = "1", features = ["js"] }
+# The clock, read from the browser: EPUB's zip stamps its files with it.
+time = { version = "0.3", features = ["wasm-bindgen"] }
+
+[dev-dependencies]
+tempfile = "3.23.0"
