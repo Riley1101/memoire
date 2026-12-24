@@ -62,9 +62,11 @@ pub struct Shell {
     /// The library open over home or the trash, the window too narrow to
     /// dock it there. Going anywhere puts it away.
     home_sheet: bool,
-    /// Folders the writer opened or closed in the library sidebar by their
-    /// chevron; the rest open only on the way to where the window is.
-    folds: std::collections::HashMap<String, bool>,
+    /// The library sidebar's folds, sections, favourites, and its menu and
+    /// rename while they show.
+    sidebar: library::SidebarUi,
+    /// The sidebar's rename field's events, while it shows.
+    sidebar_rename: Option<Subscription>,
     /// Focus mode: only the paper, its chrome faded, the panels away.
     focus_mode: bool,
     /// Focus mode took the window full screen, so leaving it gives it back.
@@ -112,7 +114,11 @@ impl Shell {
             shortcuts: None,
             toasts,
             home_sheet: false,
-            folds: Default::default(),
+            sidebar: cx
+                .try_global::<Store>()
+                .map(library::SidebarUi::load)
+                .unwrap_or_default(),
+            sidebar_rename: None,
             focus_mode: false,
             entered_fullscreen: false,
         }
@@ -488,7 +494,232 @@ impl Shell {
     /// Opens or closes a folder in the library sidebar, `open` being how it
     /// shows now.
     pub fn toggle_folder(&mut self, path: String, open: bool, cx: &mut Context<Self>) {
-        self.folds.insert(path, !open);
+        self.sidebar.folds.insert(path, !open);
+        self.save_sidebar(cx);
+    }
+
+    /// Closes every folder in the library sidebar.
+    pub fn collapse_folders(&mut self, cx: &mut Context<Self>) {
+        for folder in &self.library.folders {
+            self.sidebar.folds.insert(folder.clone(), false);
+        }
+        self.save_sidebar(cx);
+    }
+
+    /// Puts the sidebar's favourites, or its binders, away or back.
+    pub fn toggle_section(&mut self, favourites: bool, cx: &mut Context<Self>) {
+        let hidden = if favourites {
+            &mut self.sidebar.favourites_hidden
+        } else {
+            &mut self.sidebar.binders_hidden
+        };
+        *hidden = !*hidden;
+        self.save_sidebar(cx);
+    }
+
+    fn save_sidebar(&mut self, cx: &mut Context<Self>) {
+        let ui = &self.sidebar;
+        cx.update_global::<Store, _>(|store, _| ui.save(store));
+        cx.notify();
+    }
+
+    pub fn open_sidebar_menu(
+        &mut self,
+        entry: library::Entry,
+        at: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar.menu = Some((entry, at));
+        cx.notify();
+    }
+
+    pub fn close_sidebar_menu(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar.menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Does what was chosen in the sidebar's right-click menu.
+    pub fn sidebar_act(
+        &mut self,
+        act: library::MenuAct,
+        entry: library::Entry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use library::{Entry, MenuAct};
+        self.sidebar.menu = None;
+        let folder = entry.is_folder();
+        let path = entry.path().to_string();
+        match act {
+            MenuAct::Open => match &entry {
+                Entry::Folder(_) => self.go_home(Some(path), window, cx),
+                Entry::Writing(name) => {
+                    if let Some(writing) = self.library.find(name) {
+                        let file = writing.path.clone();
+                        self.open(file, path, window, cx);
+                    }
+                }
+            },
+            MenuAct::Favourite => {
+                self.sidebar.toggle_favourite(entry);
+                self.save_sidebar(cx);
+            }
+            MenuAct::NewWriting => {
+                self.sidebar.folds.insert(path.clone(), true);
+                self.save_sidebar(cx);
+                self.create(&path, "Untitled", window, cx);
+            }
+            MenuAct::NewFolder => {
+                if let Some(made) = self.new_folder(Some(&path), cx) {
+                    self.sidebar.folds.insert(path, true);
+                    self.save_sidebar(cx);
+                    self.start_sidebar_rename(Entry::Folder(made), window, cx);
+                }
+            }
+            MenuAct::Rename => self.start_sidebar_rename(entry, window, cx),
+            MenuAct::Duplicate => {
+                self.duplicate(&path, cx);
+            }
+            MenuAct::Move => {
+                if self.close_if_inside(&path, folder, window, cx) {
+                    self.pick_move(path, folder, window, cx);
+                }
+            }
+            MenuAct::Status => self.pick_status(path, window, cx),
+            MenuAct::Reveal => self.reveal(&path, cx),
+            MenuAct::Trash => {
+                if self.close_if_inside(&path, folder, window, cx) {
+                    self.trash_item(&path, folder, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// The open writing's name, if it's `path` or inside the folder `path`.
+    fn open_inside(&self, path: &str, folder: bool) -> Option<String> {
+        self.open_name.clone().filter(|open| {
+            open == path || (folder && open.strip_prefix(path).is_some_and(|r| r.starts_with('/')))
+        })
+    }
+
+    /// Before the sidebar moves, renames or trashes `path`: saves and closes
+    /// the open writing if it's that or in it, going to the folder it was
+    /// in, so its editor doesn't keep a path that's gone. False if it
+    /// couldn't be saved.
+    fn close_if_inside(
+        &mut self,
+        path: &str,
+        folder: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(open) = self.open_inside(path, folder) else {
+            return true;
+        };
+        if self.leave_writing(cx).is_err() {
+            return false;
+        }
+        let dir = open.rsplit_once('/').map(|(dir, _)| dir.to_string());
+        self.go_home(dir, window, cx);
+        true
+    }
+
+    /// Puts a field in place of a sidebar row's name, the name selected.
+    fn start_sidebar_rename(
+        &mut self,
+        entry: library::Entry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = match &entry {
+            library::Entry::Folder(path) => path.rsplit('/').next().unwrap_or(path).to_string(),
+            library::Entry::Writing(name) => crate::manuscript::label_of(name),
+        };
+        let field = cx.new(|cx| {
+            let mut field = crate::ui::field::TextField::new("Name", cx);
+            field.set_text(&current, cx);
+            field
+        });
+        let events = cx.subscribe_in(&field, window, |shell, field, event, window, cx| {
+            use crate::ui::field::FieldEvent;
+            match event {
+                FieldEvent::Submit => {
+                    let text = field.read(cx).text().trim().to_string();
+                    shell.finish_sidebar_rename(text, window, cx);
+                }
+                FieldEvent::Cancel => {
+                    shell.sidebar.renaming = None;
+                    shell.sidebar_rename = None;
+                    shell.focus(window, cx);
+                    cx.notify();
+                }
+                _ => {}
+            }
+        });
+        field.focus_handle(cx).focus(window, cx);
+        field.update(cx, |field, cx| field.select_all_text(cx));
+        self.sidebar.renaming = Some((entry, field));
+        self.sidebar_rename = Some(events);
+        cx.notify();
+    }
+
+    /// Gives the sidebar row being renamed the name typed, unless it's empty.
+    pub fn finish_sidebar_rename(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((entry, _)) = self.sidebar.renaming.take() else {
+            return;
+        };
+        self.sidebar_rename = None;
+        let (path, folder) = (entry.path().to_string(), entry.is_folder());
+        let current = match &entry {
+            library::Entry::Folder(path) => path.rsplit('/').next().unwrap_or(path).to_string(),
+            library::Entry::Writing(name) => crate::manuscript::label_of(name),
+        };
+        if text.is_empty() || text == current {
+            self.focus(window, cx);
+            cx.notify();
+            return;
+        }
+        // The open writing, if it's renamed or in the folder renamed, is
+        // closed first and opened again under its new name.
+        let open = self.open_inside(&path, folder);
+        if open.is_some() && !self.close_if_inside(&path, folder, window, cx) {
+            return;
+        }
+        let dir = path.rsplit_once('/').map(|(dir, _)| dir);
+        let target = match (folder, dir) {
+            (true, Some(dir)) => format!("{dir}/{text}"),
+            (true, None) => text.clone(),
+            (false, Some(dir)) => format!("{dir}/{text}.md"),
+            (false, None) => format!("{text}.md"),
+        };
+        if folder {
+            self.rename_folder(&path, &text, cx);
+        } else {
+            self.rename_writing(&path, &text, cx);
+        }
+        if let Some(open) = open {
+            let renamed = if open == path {
+                target
+            } else {
+                format!("{target}{}", &open[path.len()..])
+            };
+            // Under its new name, or its old one if the rename didn't happen.
+            let found = [renamed, open]
+                .into_iter()
+                .find_map(|name| self.library.find(&name).map(|w| (w.path.clone(), name)));
+            if let Some((file, name)) = found {
+                self.open(file, name, window, cx);
+                return;
+            }
+        }
+        self.focus(window, cx);
         cx.notify();
     }
 
@@ -1038,6 +1269,9 @@ impl Shell {
             })
         });
         relink_images(&root, from, to, folder, cx);
+        // Its favourites and folds in the sidebar follow it.
+        self.sidebar.follow(from, to, folder);
+        self.save_sidebar(cx);
         // The writing to come back to follows it.
         let last = cx.global::<Store>().get("lastWriting").map(str::to_string);
         if let Some(last) = last {
@@ -1365,6 +1599,8 @@ impl Shell {
         cx.update_global::<Versions, _>(|versions, _| {
             versions.update(|history| memoire_core::trash::stash_history(&entry, history))
         });
+        self.sidebar.forget(name, folder);
+        self.save_sidebar(cx);
         self.reload_library(cx);
         let description = match entry.kind {
             TrashKind::Folder => format!(
@@ -1494,7 +1730,7 @@ impl Render for Shell {
                 &theme,
                 store,
                 place,
-                &self.folds,
+                &self.sidebar,
                 sync.clone(),
                 cx.weak_entity(),
                 &palette_key,
@@ -1520,7 +1756,7 @@ impl Render for Shell {
                         &theme,
                         store,
                         place,
-                        &self.folds,
+                        &self.sidebar,
                         sync,
                         cx.weak_entity(),
                         &palette_key,

@@ -3,9 +3,11 @@
 //! Docked as a well beside the paper from 1024px wide.
 
 use gpui::{
-    AnyElement, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Rgba,
-    SharedString, StatefulInteractiveElement, Styled, WeakEntity, div, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Rgba, SharedString,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, deferred, div, px,
 };
+use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use web_time::{Duration, SystemTime, UNIX_EPOCH};
@@ -15,6 +17,7 @@ use crate::shell::Shell;
 use crate::store::Store;
 use crate::theme::{self, Colors, Theme};
 use crate::ui::Chrome;
+use crate::ui::field::TextField;
 
 /// One writing in the library.
 pub struct Writing {
@@ -277,6 +280,17 @@ pub(crate) fn row(
     lead: AnyElement,
     label: String,
 ) -> gpui::Stateful<Div> {
+    let label = div().flex_1().min_w_0().truncate().child(label);
+    row_with(theme, id, lead, label.into_any_element())
+}
+
+/// A [`row`] whose label is any element: the field renaming it.
+fn row_with(
+    theme: &Theme,
+    id: impl Into<SharedString>,
+    lead: AnyElement,
+    label: AnyElement,
+) -> gpui::Stateful<Div> {
     let c = theme.colors();
     let l = theme.layout();
     let fill = c.fill;
@@ -292,7 +306,7 @@ pub(crate) fn row(
         .text_color(c.foreground)
         .hover(move |s| s.bg(fill))
         .child(lead)
-        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(label)
 }
 
 pub(crate) fn row_icon(theme: &Theme, name: IconName) -> AnyElement {
@@ -316,6 +330,173 @@ pub enum Place<'a> {
     Codex,
 }
 
+/// Something in the library sidebar: a binder or folder by its path, or a
+/// writing by its name.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Entry {
+    Folder(String),
+    Writing(String),
+}
+
+impl Entry {
+    pub fn path(&self) -> &str {
+        match self {
+            Self::Folder(path) | Self::Writing(path) => path,
+        }
+    }
+
+    pub fn is_folder(&self) -> bool {
+        matches!(self, Self::Folder(_))
+    }
+}
+
+/// What an item of the sidebar's right-click menu does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MenuAct {
+    Open,
+    Favourite,
+    NewWriting,
+    NewFolder,
+    Rename,
+    Duplicate,
+    Move,
+    Status,
+    Reveal,
+    Trash,
+}
+
+/// Where the sidebar keeps what the writer set in it.
+const SIDEBAR_KEY: &str = "sidebar";
+
+/// The sidebar's own state: the folders opened or closed by their chevron,
+/// the sections put away, the favourites (kept in the store), and the
+/// right-click menu and rename while they show.
+#[derive(Default)]
+pub struct SidebarUi {
+    pub folds: HashMap<String, bool>,
+    pub binders_hidden: bool,
+    pub favourites_hidden: bool,
+    /// In the order they were added.
+    pub favourites: Vec<Entry>,
+    pub menu: Option<(Entry, Point<Pixels>)>,
+    pub renaming: Option<(Entry, Entity<TextField>)>,
+}
+
+impl SidebarUi {
+    pub fn load(store: &Store) -> Self {
+        let saved = store.object(SIDEBAR_KEY);
+        let flag = |key: &str| saved.get(key).and_then(Value::as_bool).unwrap_or(false);
+        let folds = saved
+            .get("folds")
+            .and_then(Value::as_object)
+            .map(|map| {
+                map.iter()
+                    .filter_map(|(path, open)| Some((path.clone(), open.as_bool()?)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let favourites = saved
+            .get("favourites")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(|item| {
+                        let path = item.get("path")?.as_str()?.to_string();
+                        let folder = item.get("folder").and_then(Value::as_bool);
+                        Some(if folder.unwrap_or(false) {
+                            Entry::Folder(path)
+                        } else {
+                            Entry::Writing(path)
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            folds,
+            binders_hidden: flag("bindersHidden"),
+            favourites_hidden: flag("favouritesHidden"),
+            favourites,
+            menu: None,
+            renaming: None,
+        }
+    }
+
+    pub fn save(&self, store: &mut Store) {
+        let folds: serde_json::Map<String, Value> = self
+            .folds
+            .iter()
+            .map(|(path, open)| (path.clone(), Value::Bool(*open)))
+            .collect();
+        let favourites: Vec<Value> = self
+            .favourites
+            .iter()
+            .map(|e| serde_json::json!({ "path": e.path(), "folder": e.is_folder() }))
+            .collect();
+        let saved = serde_json::json!({
+            "folds": folds,
+            "bindersHidden": self.binders_hidden,
+            "favouritesHidden": self.favourites_hidden,
+            "favourites": favourites,
+        });
+        store.set(SIDEBAR_KEY, saved.to_string());
+    }
+
+    pub fn is_favourite(&self, entry: &Entry) -> bool {
+        self.favourites.contains(entry)
+    }
+
+    pub fn toggle_favourite(&mut self, entry: Entry) {
+        match self.favourites.iter().position(|e| *e == entry) {
+            Some(i) => {
+                self.favourites.remove(i);
+            }
+            None => self.favourites.push(entry),
+        }
+    }
+
+    /// `from` (a folder with `folder`) moved to `to`: its favourites and
+    /// folds, and those of everything in it, follow.
+    pub fn follow(&mut self, from: &str, to: &str, folder: bool) {
+        let moved = |path: &str| -> Option<String> {
+            if path == from {
+                Some(to.to_string())
+            } else if folder {
+                path.strip_prefix(from)
+                    .filter(|rest| rest.starts_with('/'))
+                    .map(|rest| format!("{to}{rest}"))
+            } else {
+                None
+            }
+        };
+        for entry in &mut self.favourites {
+            let (Entry::Folder(path) | Entry::Writing(path)) = entry;
+            if let Some(to) = moved(path) {
+                *path = to;
+            }
+        }
+        if folder {
+            self.folds = self
+                .folds
+                .drain()
+                .map(|(path, open)| (moved(&path).unwrap_or(path), open))
+                .collect();
+        }
+    }
+
+    /// `path` (a folder with `folder`) went to the trash: it, and what was
+    /// in it, are no longer favourites.
+    pub fn forget(&mut self, path: &str, folder: bool) {
+        let gone = |p: &str| {
+            p == path || (folder && p.strip_prefix(path).is_some_and(|r| r.starts_with('/')))
+        };
+        self.favourites.retain(|e| !gone(e.path()));
+        if folder {
+            self.folds.retain(|p, _| !gone(p));
+        }
+    }
+}
+
 /// Where Publish goes, and how it stands: the sidebar's sync button.
 #[derive(Clone)]
 pub struct SyncTarget {
@@ -333,8 +514,7 @@ pub fn sidebar(
     theme: &Theme,
     store: &Store,
     place: Place,
-    // Folders the writer opened or closed by their chevron.
-    folds: &HashMap<String, bool>,
+    ui: &SidebarUi,
     sync: Option<SyncTarget>,
     shell: WeakEntity<Shell>,
     // The command menu's key, shown on the search row.
@@ -443,6 +623,16 @@ pub fn sidebar(
         codex = codex.raised(theme).font_weight(FontWeight::MEDIUM);
     }
 
+    let rows = Rows {
+        theme,
+        store,
+        library,
+        ui,
+        shell: shell.clone(),
+        current,
+        open_writing,
+        at_home: matches!(place, Place::Home(_)),
+    };
     let mut nav = div()
         .flex()
         .flex_col()
@@ -450,147 +640,99 @@ pub fn sidebar(
         .pt(px(8.))
         .pb(px(12.))
         .child(home)
-        .child(codex)
-        .child(head(theme, "Binders"));
-    // Each binder, and the folders down to the one showing, opened; the
-    // writer opens or closes any other by its chevron, and an open folder
-    // lists its writings under its folders.
-    enum Item<'a> {
-        Folder(String),
-        Writing(&'a Writing),
-    }
-    let mut stack: Vec<(Item, usize)> = library
-        .binders
+        .child(codex);
+
+    // The favourites, in the order they were added; gone ones are skipped.
+    let favourites: Vec<AnyElement> = ui
+        .favourites
         .iter()
-        .rev()
-        .map(|(name, _)| (Item::Folder(name.clone()), 0))
+        .filter_map(|entry| match entry {
+            Entry::Folder(path) => library
+                .folders
+                .contains(path)
+                .then(|| rows.folder_row(path, 0, None, true)),
+            Entry::Writing(name) => library
+                .find(name)
+                .map(|writing| rows.writing_row(writing, 0, true)),
+        })
         .collect();
-    while let Some((item, depth)) = stack.pop() {
-        let indent = px(l.row_pad_x + depth as f32 * 14.);
-        let path = match item {
-            Item::Folder(path) => path,
-            Item::Writing(writing) => {
-                let binder = writing.binder.as_deref().unwrap_or_default();
-                let colour = binder_colour(binder, store, c);
-                let lead = div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(div().w(px(12.)).flex_none())
-                    .child(icon(IconName::FileText, 15., 1.8).text_color(colour))
-                    .into_any_element();
-                let open = {
-                    let shell = shell.clone();
-                    let path = writing.path.clone();
-                    let name = writing.name.clone();
-                    move |_: &gpui::ClickEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
-                        shell
-                            .update(cx, |shell, cx| {
-                                shell.open(path.clone(), name.clone(), window, cx)
-                            })
-                            .ok();
-                    }
-                };
-                let mut entry = row(
-                    theme,
-                    format!("writing:{}", writing.name),
-                    lead,
-                    writing.title(),
-                )
-                .pl(indent)
-                .on_click(open);
-                if writing.left_out {
-                    entry = entry.text_color(c.muted_foreground);
-                }
-                if open_writing == Some(writing.name.as_str()) {
-                    entry = entry.raised(theme).font_weight(FontWeight::MEDIUM);
-                }
-                nav = nav.child(entry);
-                continue;
-            }
-        };
-        let binder = path.split('/').next().unwrap_or(&path);
-        let colour = binder_colour(binder, store, c);
-        let on_the_way =
-            current.is_some_and(|dir| dir == path || dir.starts_with(&format!("{path}/")));
-        let open = folds.get(&path).copied().unwrap_or(on_the_way);
-        let here = matches!(place, Place::Home(_)) && current == Some(path.as_str());
-        let count = library.inside(&path).count();
-        let name = path.rsplit('/').next().unwrap_or(&path).to_string();
-        let (folders, writings) = library.children(&path);
-        let chevron = if folders.is_empty() && writings.is_empty() {
-            div().w(px(12.)).flex_none().into_any_element()
-        } else {
-            let shell = shell.clone();
-            let target = path.clone();
-            let placeholder = c.placeholder;
-            div()
-                .id(gpui::ElementId::Name(format!("fold:{path}").into()))
-                .flex_none()
-                .rounded(px(3.))
-                .text_color(placeholder)
-                .hover(move |s| s.text_color(foreground))
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    shell
-                        .update(cx, |shell, cx| shell.toggle_folder(target.clone(), open, cx))
-                        .ok();
-                })
-                .child(icon(
-                    if open {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    },
-                    12.,
-                    2.,
-                ))
-                .into_any_element()
-        };
-        let lead = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(6.))
-            .child(chevron)
-            .child(icon(IconName::Folder, 15., 1.8).text_color(colour))
-            .into_any_element();
-        let target = path.clone();
-        let drop_shell = shell.clone();
-        let drop_fill = c.selection;
-        let mut entry = row(theme, format!("dir:{path}"), lead, name)
-            .pl(indent)
-            .on_click(go(Some(path.clone())))
-            .drag_over::<crate::home::Dragged>(move |s, _, _, _| s.bg(drop_fill))
-            .on_drop(move |dragged: &crate::home::Dragged, _, cx| {
-                drop_shell
-                    .update(cx, |shell, cx| {
-                        shell.move_writing(&dragged.name, &target, cx)
-                    })
-                    .ok();
-            });
-        if here {
-            entry = entry.raised(theme).font_weight(FontWeight::MEDIUM);
+    if !favourites.is_empty() {
+        let hidden = ui.favourites_hidden;
+        nav = nav.child(section_head(
+            theme,
+            "favourites",
+            "Favourites",
+            hidden,
+            None,
+            rows.shell_do(|shell, _, cx| shell.toggle_section(true, cx)),
+        ));
+        if !hidden {
+            nav = nav.children(favourites);
         }
-        nav = nav.child(
-            entry.child(
-                div()
-                    .ml_auto()
-                    .text_size(px(12.))
-                    .text_color(c.muted_foreground)
-                    .child(count.to_string()),
-            ),
-        );
-        if open {
-            for writing in writings.into_iter().rev() {
-                stack.push((Item::Writing(writing), depth + 1));
-            }
-            for folder in folders.into_iter().rev() {
-                stack.push((Item::Folder(folder.to_string()), depth + 1));
+    }
+
+    // The binders, the folders opened in them, and an open folder's
+    // writings under its folders.
+    let collapse_all = (!ui.binders_hidden && !library.folders.is_empty()).then(|| {
+        let fill = c.fill;
+        let shell = shell.clone();
+        div()
+            .id("collapse-folders")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(18.))
+            .rounded(px(4.))
+            .hover(move |s| s.bg(fill))
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                shell
+                    .update(cx, |shell, cx| shell.collapse_folders(cx))
+                    .ok();
+            })
+            .child(icon(IconName::ChevronsDownUp, 12., 2.).text_color(c.muted_foreground))
+            .into_any_element()
+    });
+    nav = nav.child(section_head(
+        theme,
+        "binders",
+        "Binders",
+        ui.binders_hidden,
+        collapse_all,
+        rows.shell_do(|shell, _, cx| shell.toggle_section(false, cx)),
+    ));
+    if !ui.binders_hidden {
+        let mut stack: Vec<(Entry, usize)> = library
+            .binders
+            .iter()
+            .rev()
+            .map(|(name, _)| (Entry::Folder(name.clone()), 0))
+            .collect();
+        while let Some((entry, depth)) = stack.pop() {
+            match entry {
+                Entry::Writing(name) => {
+                    if let Some(writing) = library.find(&name) {
+                        nav = nav.child(rows.writing_row(writing, depth, false));
+                    }
+                }
+                Entry::Folder(path) => {
+                    let open = rows.is_open(&path);
+                    let (folders, writings) = library.children(&path);
+                    let has_any = !folders.is_empty() || !writings.is_empty();
+                    nav = nav.child(rows.folder_row(&path, depth, has_any.then_some(open), false));
+                    if open && has_any {
+                        for writing in writings.into_iter().rev() {
+                            stack.push((Entry::Writing(writing.name.clone()), depth + 1));
+                        }
+                        for folder in folders.into_iter().rev() {
+                            stack.push((Entry::Folder(folder.to_string()), depth + 1));
+                        }
+                    }
+                }
             }
         }
     }
+    let menu = sidebar_menu(ui, theme, &shell);
 
     // The footer: settings, the trash and cloud sync as one strip of
     // icons. Sync wears its state as a badge: changes to publish, or a dot
@@ -689,11 +831,415 @@ pub fn sidebar(
                 .child(nav),
         )
         .child(bottom)
+        .children(menu)
+}
+
+/// A section's head (`.sb-head`) that puts the section away or brings it
+/// back, with `extra` showing on hover.
+fn section_head(
+    theme: &Theme,
+    id: &str,
+    label: &'static str,
+    hidden: bool,
+    extra: Option<AnyElement>,
+    on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let c = theme.colors();
+    let l = theme.layout();
+    let group = SharedString::from(format!("head-{id}"));
+    div()
+        .id(gpui::ElementId::Name(format!("head:{id}").into()))
+        .group(group.clone())
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .pt(px(l.section_pad_top))
+        .px(px(l.row_pad_x))
+        .pb(px(6.))
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(c.muted_foreground)
+        .cursor_pointer()
+        .on_click(on_toggle)
+        .child(div().flex_1().child(label))
+        .children(extra.map(|extra| {
+            div()
+                .opacity(0.)
+                .group_hover(group, |s| s.opacity(1.))
+                .child(extra)
+        }))
+        .child(
+            icon(
+                if hidden {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronDown
+                },
+                12.,
+                2.,
+            )
+            .text_color(c.placeholder),
+        )
+        .into_any_element()
+}
+
+/// The right-click menu over a sidebar row.
+fn sidebar_menu(ui: &SidebarUi, theme: &Theme, shell: &WeakEntity<Shell>) -> Option<AnyElement> {
+    let (entry, at) = ui.menu.as_ref()?;
+    let folder = entry.is_folder();
+    let favourite = if ui.is_favourite(entry) {
+        "Remove from favourites"
+    } else {
+        "Add to favourites"
+    };
+    let mut items: Vec<(&str, MenuAct)> =
+        vec![("Open", MenuAct::Open), (favourite, MenuAct::Favourite)];
+    if folder {
+        items.push(("New writing here", MenuAct::NewWriting));
+        items.push(("New folder here", MenuAct::NewFolder));
+    }
+    items.push(("Rename", MenuAct::Rename));
+    if !folder {
+        items.push(("Duplicate", MenuAct::Duplicate));
+    }
+    items.push(("Move to…", MenuAct::Move));
+    if !folder {
+        items.push(("Set status…", MenuAct::Status));
+    }
+    if crate::files::CAN_REVEAL {
+        items.push(("Show in folder", MenuAct::Reveal));
+    }
+    items.push(("Move to trash", MenuAct::Trash));
+    let mut list = crate::ui::menu(theme)
+        .id("sidebar-menu")
+        .occlude()
+        .on_mouse_down_out({
+            let shell = shell.clone();
+            move |_, _, cx| {
+                shell
+                    .update(cx, |shell, cx| shell.close_sidebar_menu(cx))
+                    .ok();
+            }
+        });
+    for (i, (label, act)) in items.into_iter().enumerate() {
+        let danger = act == MenuAct::Trash;
+        if danger {
+            list = list.child(crate::ui::menu_rule(theme));
+        }
+        let shell = shell.clone();
+        let entry = entry.clone();
+        list = list.child(crate::ui::menu_item(i, label, "", danger, theme).on_click(
+            move |_, window, cx| {
+                shell
+                    .update(cx, |shell, cx| {
+                        shell.sidebar_act(act, entry.clone(), window, cx)
+                    })
+                    .ok();
+            },
+        ));
+    }
+    Some(
+        deferred(anchored().position(*at).snap_to_window().child(list))
+            .with_priority(1)
+            .into_any_element(),
+    )
+}
+
+/// What the sidebar's rows are drawn from.
+struct Rows<'a> {
+    theme: &'a Theme,
+    store: &'a Store,
+    library: &'a Library,
+    ui: &'a SidebarUi,
+    shell: WeakEntity<Shell>,
+    /// The binder or folder showing, or holding the open writing.
+    current: Option<&'a str>,
+    open_writing: Option<&'a str>,
+    /// Home or a folder is showing, rather than a writing or another screen.
+    at_home: bool,
+}
+
+impl Rows<'_> {
+    /// Opened or closed by its chevron, or else open on the way to where
+    /// the window is.
+    fn is_open(&self, path: &str) -> bool {
+        let on_the_way = self
+            .current
+            .is_some_and(|dir| dir == path || dir.starts_with(&format!("{path}/")));
+        self.ui.folds.get(path).copied().unwrap_or(on_the_way)
+    }
+
+    fn shell_do(
+        &self,
+        f: impl Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let shell = self.shell.clone();
+        move |_, window, cx| {
+            shell.update(cx, |shell, cx| f(shell, window, cx)).ok();
+        }
+    }
+
+    fn menu_on(&self, entry: Entry) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+        let shell = self.shell.clone();
+        move |event, _, cx| {
+            cx.stop_propagation();
+            shell
+                .update(cx, |shell, cx| {
+                    shell.open_sidebar_menu(entry.clone(), event.position, cx)
+                })
+                .ok();
+        }
+    }
+
+    fn indent(&self, depth: usize) -> Pixels {
+        px(self.theme.layout().row_pad_x + depth as f32 * 14.)
+    }
+
+    /// A favourite's star, where a folder's chevron goes.
+    fn star(&self) -> AnyElement {
+        icon(IconName::Star, 12., 2.)
+            .text_color(self.theme.colors().warning)
+            .into_any_element()
+    }
+
+    fn spacer() -> AnyElement {
+        div().w(px(12.)).flex_none().into_any_element()
+    }
+
+    /// The row's name, or the field renaming it: and whether it's that.
+    fn label(&self, entry: &Entry, name: String) -> (AnyElement, bool) {
+        let Some((_, field)) = self.ui.renaming.as_ref().filter(|(e, _)| e == entry) else {
+            let label = div().flex_1().min_w_0().truncate().child(name);
+            return (label.into_any_element(), false);
+        };
+        let c = self.theme.colors();
+        let shell = self.shell.clone();
+        let typed = field.clone();
+        // A click anywhere else keeps the name typed, as Finder does.
+        let editor = div()
+            .id("sidebar-rename")
+            .flex()
+            .items_center()
+            .flex_1()
+            .min_w_0()
+            .h(px(22.))
+            .px(px(4.))
+            .rounded(px(5.))
+            .bg(c.page)
+            .border_1()
+            .border_color(c.ring)
+            .on_mouse_down_out(move |_, window, cx| {
+                let text = typed.read(cx).text().trim().to_string();
+                shell
+                    .update(cx, |shell, cx| {
+                        shell.finish_sidebar_rename(text, window, cx)
+                    })
+                    .ok();
+            })
+            .child(field.clone());
+        (editor.into_any_element(), true)
+    }
+
+    fn menu_open_on(&self, entry: &Entry) -> bool {
+        self.ui.menu.as_ref().is_some_and(|(e, _)| e == entry)
+    }
+
+    fn writing_row(&self, writing: &Writing, depth: usize, favourite: bool) -> AnyElement {
+        let c = self.theme.colors();
+        let entry = Entry::Writing(writing.name.clone());
+        let binder = writing.binder.as_deref().unwrap_or_default();
+        let colour = binder_colour(binder, self.store, c);
+        let lead = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .child(if favourite {
+                self.star()
+            } else {
+                Self::spacer()
+            })
+            .child(icon(IconName::FileText, 15., 1.8).text_color(colour))
+            .into_any_element();
+        let (label, renaming) = self.label(&entry, writing.title());
+        let id = format!(
+            "{}writing:{}",
+            if favourite { "fav:" } else { "" },
+            writing.name
+        );
+        let mut row = row_with(self.theme, id, lead, label)
+            .pl(self.indent(depth))
+            .on_mouse_down(MouseButton::Right, self.menu_on(entry.clone()));
+        if !renaming {
+            let (path, name) = (writing.path.clone(), writing.name.clone());
+            row = row.on_click(self.shell_do(move |shell, window, cx| {
+                shell.open(path.clone(), name.clone(), window, cx)
+            }));
+        }
+        if writing.left_out {
+            row = row.text_color(c.muted_foreground);
+        }
+        if self.open_writing == Some(writing.name.as_str()) {
+            row = row.raised(self.theme).font_weight(FontWeight::MEDIUM);
+        } else if self.menu_open_on(&entry) {
+            row = row.bg(c.fill);
+        }
+        row.into_any_element()
+    }
+
+    /// A binder or folder. `open` is how its chevron shows, or none when
+    /// there is nothing in it to show; a favourite has its star instead.
+    fn folder_row(
+        &self,
+        path: &str,
+        depth: usize,
+        open: Option<bool>,
+        favourite: bool,
+    ) -> AnyElement {
+        let c = self.theme.colors();
+        let entry = Entry::Folder(path.to_string());
+        let binder = path.split('/').next().unwrap_or(path);
+        let colour = binder_colour(binder, self.store, c);
+        let slot = match (favourite, open) {
+            (true, _) => self.star(),
+            (false, None) => Self::spacer(),
+            (false, Some(open)) => {
+                let shell = self.shell.clone();
+                let target = path.to_string();
+                div()
+                    .id(gpui::ElementId::Name(format!("fold:{path}").into()))
+                    .flex_none()
+                    .rounded(px(3.))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        shell
+                            .update(cx, |shell, cx| {
+                                shell.toggle_folder(target.clone(), open, cx)
+                            })
+                            .ok();
+                    })
+                    .child(
+                        icon(
+                            if open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            },
+                            12.,
+                            2.,
+                        )
+                        .text_color(c.placeholder),
+                    )
+                    .into_any_element()
+            }
+        };
+        let lead = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .child(slot)
+            .child(icon(IconName::Folder, 15., 1.8).text_color(colour))
+            .into_any_element();
+        let name = path.rsplit('/').next().unwrap_or(path).to_string();
+        let (label, renaming) = self.label(&entry, name);
+        let id = format!("{}dir:{path}", if favourite { "fav:" } else { "" });
+        let target = path.to_string();
+        let drop_shell = self.shell.clone();
+        let drop_fill = c.selection;
+        let mut row = row_with(self.theme, id, lead, label)
+            .pl(self.indent(depth))
+            .on_mouse_down(MouseButton::Right, self.menu_on(entry.clone()))
+            .drag_over::<crate::home::Dragged>(move |s, _, _, _| s.bg(drop_fill))
+            .on_drop(move |dragged: &crate::home::Dragged, _, cx| {
+                drop_shell
+                    .update(cx, |shell, cx| {
+                        shell.move_writing(&dragged.name, &target, cx)
+                    })
+                    .ok();
+            });
+        if !renaming {
+            let path = path.to_string();
+            // In the tree a click opens the folder and shows it, or closes
+            // it back; a favourite only shows it.
+            row = row.on_click(self.shell_do(move |shell, window, cx| {
+                let open_now = open.unwrap_or(false);
+                if !favourite && open.is_some() {
+                    shell.toggle_folder(path.clone(), open_now, cx);
+                }
+                if favourite || !open_now {
+                    shell.go_home(Some(path.clone()), window, cx);
+                }
+            }));
+        }
+        if self.at_home && self.current == Some(path) {
+            row = row.raised(self.theme).font_weight(FontWeight::MEDIUM);
+        } else if self.menu_open_on(&entry) {
+            row = row.bg(c.fill);
+        }
+        let count = self.library.inside(path).count();
+        row.child(
+            div()
+                .ml_auto()
+                .text_size(px(12.))
+                .text_color(c.muted_foreground)
+                .child(count.to_string()),
+        )
+        .into_any_element()
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Library;
+    use super::{Entry, Library, SidebarUi};
+    use crate::store::Store;
+
+    #[test]
+    fn the_sidebar_keeps_its_favourites_and_folds() {
+        let mut ui = SidebarUi::default();
+        ui.toggle_favourite(Entry::Writing("Novel/One.md".into()));
+        ui.toggle_favourite(Entry::Folder("Novel/Notes".into()));
+        ui.folds.insert("Novel".into(), false);
+        ui.binders_hidden = true;
+        let mut store = Store::default();
+        ui.save(&mut store);
+        let back = SidebarUi::load(&store);
+        assert_eq!(back.favourites, ui.favourites);
+        assert_eq!(back.folds.get("Novel"), Some(&false));
+        assert!(back.binders_hidden);
+        assert!(!back.favourites_hidden);
+        // A second toggle takes it out again.
+        ui.toggle_favourite(Entry::Writing("Novel/One.md".into()));
+        assert_eq!(ui.favourites, vec![Entry::Folder("Novel/Notes".into())]);
+    }
+
+    #[test]
+    fn favourites_follow_a_move_and_leave_with_the_trash() {
+        let mut ui = SidebarUi::default();
+        ui.favourites = vec![
+            Entry::Writing("Novel/Notes/Idea.md".into()),
+            Entry::Folder("Novel/Notes".into()),
+            Entry::Writing("Novel/Notesy.md".into()),
+        ];
+        ui.folds.insert("Novel/Notes".into(), true);
+        ui.follow("Novel/Notes", "Novel/Ideas", true);
+        assert_eq!(
+            ui.favourites,
+            vec![
+                Entry::Writing("Novel/Ideas/Idea.md".into()),
+                Entry::Folder("Novel/Ideas".into()),
+                // Only what's inside the folder, not names that start alike.
+                Entry::Writing("Novel/Notesy.md".into()),
+            ]
+        );
+        assert_eq!(ui.folds.get("Novel/Ideas"), Some(&true));
+        ui.follow("Novel/Notesy.md", "Novel/Notes.md", false);
+        assert_eq!(ui.favourites[2], Entry::Writing("Novel/Notes.md".into()));
+        ui.forget("Novel/Ideas", true);
+        assert_eq!(ui.favourites, vec![Entry::Writing("Novel/Notes.md".into())]);
+        assert!(ui.folds.is_empty());
+    }
 
     #[test]
     fn what_a_binders_export_leaves_out_is_marked() {
