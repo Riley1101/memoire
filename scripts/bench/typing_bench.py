@@ -2,8 +2,8 @@
 """Typing cost per key and backlog, measured from outside the app.
 
 Linux and Hyprland only (hyprctl, wtype); it types into the focused window,
-so leave the machine alone while it runs. Results are in docs/gpui-rewrite.md
-("Typing in long writings"). Fresh HOME per run, open the article from the command line, Ctrl+End, a 3 s
+so leave the machine alone while it runs. The 0.4.0 medians are in charts.py.
+Fresh HOME per run, open the article from the command line, Ctrl+End, a 3 s
 idle baseline, 200 characters in one `wtype -d 40` call at the end, then CPU
 of the process tree from first key to idle (minus baseline) / 200, and the
 backlog from the last key sent until the tree stays under 5% of a core for

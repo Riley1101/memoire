@@ -8,8 +8,8 @@
 
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="website/assets/shots/style-paper-dark.webp">
-  <img src="website/assets/shots/style-paper-light.webp" alt="The Memoire editor showing a chapter called The Map That Moved on a warm paper page." width="900">
+  <source media="(prefers-color-scheme: dark)" srcset=".github/shots/style-paper-dark.webp">
+  <img src=".github/shots/style-paper-light.webp" alt="The Memoire editor showing a chapter called The Map That Moved on a warm paper page." width="900">
 </picture>
 </p>
 
@@ -43,8 +43,8 @@ versions word by word. They are on their way back.
 
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="website/assets/shots/inspector-dark.webp">
-  <img src="website/assets/shots/inspector-light.webp" alt="The scene panel beside the page, with the scene's status, synopsis and the codex entries it mentions." width="900">
+  <source media="(prefers-color-scheme: dark)" srcset=".github/shots/inspector-dark.webp">
+  <img src=".github/shots/inspector-light.webp" alt="The scene panel beside the page, with the scene's status, synopsis and the codex entries it mentions." width="900">
 </picture>
 </p>
 
@@ -60,8 +60,8 @@ versions word by word. They are on their way back.
 
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="website/assets/shots/palette-dark.webp">
-  <img src="website/assets/shots/palette-light.webp" alt="The command palette open over the editor." width="900">
+  <source media="(prefers-color-scheme: dark)" srcset=".github/shots/palette-dark.webp">
+  <img src=".github/shots/palette-light.webp" alt="The command palette open over the editor." width="900">
 </picture>
 </p>
 
@@ -73,14 +73,14 @@ versions word by word. They are on their way back.
 
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="website/assets/shots/library-dark.webp">
-  <img src="website/assets/shots/library-light.webp" alt="Home, with two binders, recent writings as pages, and the library sidebar showing favourites and the binder tree." width="900">
+  <source media="(prefers-color-scheme: dark)" srcset=".github/shots/library-dark.webp">
+  <img src=".github/shots/library-light.webp" alt="Home, with two binders, recent writings as pages, and the library sidebar showing favourites and the binder tree." width="900">
 </picture>
 </p>
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="website/assets/shots/codex-dark.webp">
-  <img src="website/assets/shots/codex-light.webp" alt="The codex for the book The Salt Atlas: entries by kind, and a chart of who appears in which chapter." width="900">
+  <source media="(prefers-color-scheme: dark)" srcset=".github/shots/codex-dark.webp">
+  <img src=".github/shots/codex-light.webp" alt="The codex for the book The Salt Atlas: entries by kind, and a chart of who appears in which chapter." width="900">
 </picture>
 </p>
 
@@ -92,8 +92,8 @@ versions word by word. They are on their way back.
 
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="website/assets/shots/history-dark.webp">
-  <img src="website/assets/shots/history-light.webp" alt="The branching history panel beside the page." width="900">
+  <source media="(prefers-color-scheme: dark)" srcset=".github/shots/history-dark.webp">
+  <img src=".github/shots/history-light.webp" alt="The branching history panel beside the page." width="900">
 </picture>
 </p>
 
@@ -104,7 +104,7 @@ versions word by word. They are on their way back.
 
 ## Install
 
-Download the build for your computer from [Releases](https://github.com/Riley1101/memorie/releases).
+Download the build for your computer from [Releases](https://github.com/Riley1101/memoire/releases).
 
 - **macOS** (Apple silicon or Intel): open the `.dmg` and drag **Memoire** into
   Applications. The app isn't notarized yet, so the first time, right-click it and
@@ -132,7 +132,7 @@ turn on GitHub or Dropbox sync.
 ## Feedback
 
 Found a bug or have an idea? Open an issue at
-[github.com/Riley1101/memorie/issues](https://github.com/Riley1101/memorie/issues).
+[github.com/Riley1101/memoire/issues](https://github.com/Riley1101/memoire/issues).
 
 Want to build Memoire from source or contribute? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -141,3 +141,9 @@ Want to build Memoire from source or contribute? See [CONTRIBUTING.md](CONTRIBUT
 A mobile companion is planned.
 
 A plugin API is being explored.
+
+## License
+
+Memoire is released under the [MIT License](LICENSE.md). The patched GPUI crates
+in `vendor/` are by Zed Industries, under Apache 2.0, and the bundled fonts and
+dictionary keep their own licenses.

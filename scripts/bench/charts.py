@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Redraws docs/images/typing-cpu-per-key.svg and typing-backlog.svg from the
-medians typing_bench.py printed.
+"""Draws typing-cpu-per-key.svg and typing-backlog.svg from the medians
+typing_bench.py printed, into the folder given.
 
-  scripts/bench/charts.py docs/images
+  scripts/bench/charts.py <out-dir>
 """
 import math, sys
 
