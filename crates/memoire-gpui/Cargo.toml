@@ -166,7 +166,12 @@ name = "Scrivener project"
 description = "Scrivener project"
 role = "viewer"
 
+# "-" signs the bundle ad hoc. Without it only the binary carries the linker's
+# signature, the bundle fails verification, and macOS can call a downloaded copy
+# damaged instead of offering "Open Anyway". Replace it with a Developer ID to
+# notarize.
 [package.metadata.packager.macos]
+signing-identity = "-"
 minimum-system-version = "10.15.7"
 
 [package.metadata.packager.wix]

@@ -10,14 +10,14 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::codex::{CodexEvent, CodexScreen};
-use crate::editor::{EditorView, OpenCodexEntry, OpenWriting, PickFormat, Saved};
+use crate::editor::{CaretPlace, EditorView, OpenCodexEntry, OpenWriting, PickFormat, Saved};
 use crate::export_dialog::{ExportDialog, ExportEvent};
 use crate::history::{HistoryEvent, HistoryPanel};
 use crate::home::HomeScreen;
 use crate::import_dialog::{ImportDialog, ImportEvent};
 use crate::library::{self, Library, Place};
 use crate::palette::{Choice, Mode, Palette, PaletteEvent};
-use crate::scene_panel::ScenePanel;
+use crate::scene_panel::{self, SceneEvent, ScenePanel};
 use crate::settings::SettingsScreen;
 use crate::shortcuts::Shortcuts;
 use crate::store::{Store, key};
@@ -33,6 +33,9 @@ mod render;
 mod sidebar;
 
 pub use crate::actions::*;
+
+const PANEL_GAP: f32 = 12.;
+const MIN_EDITOR_WIDTH: f32 = 480.;
 
 pub struct Shell {
     content_dir: Option<PathBuf>,
@@ -64,6 +67,7 @@ enum Page {
     },
     Codex {
         screen: Entity<CodexScreen>,
+        came_from: Option<(String, CaretPlace)>,
         _events: Subscription,
     },
 }
@@ -148,6 +152,14 @@ impl Shell {
         self.show_writing(path, name, text, window, cx);
     }
 
+    fn open_named(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(path) = self.library.find(name).map(|w| w.path.clone()) else {
+            return false;
+        };
+        self.open(path, name.to_string(), window, cx);
+        true
+    }
+
     fn show_writing(
         &mut self,
         path: PathBuf,
@@ -185,16 +197,14 @@ impl Shell {
         cx.subscribe_in(
             &editor,
             window,
-            |shell, _, OpenWriting(name), window, cx| match shell.library.find(name) {
-                Some(writing) => {
-                    let path = writing.path.clone();
-                    shell.open(path, name.clone(), window, cx);
+            |shell, _, OpenWriting(name), window, cx| {
+                if !shell.open_named(name, window, cx) {
+                    toast::error(
+                        "That link goes nowhere",
+                        format!("There's no writing called “{name}”."),
+                        cx,
+                    );
                 }
-                None => toast::error(
-                    "That link goes nowhere",
-                    format!("There's no writing called “{name}”."),
-                    cx,
-                ),
             },
         )
         .detach();
@@ -202,10 +212,7 @@ impl Shell {
             &editor,
             window,
             |shell, _, OpenCodexEntry(path), window, cx| {
-                shell.open_codex(window, cx);
-                if let Some(Page::Codex { screen: codex, .. }) = &shell.page {
-                    codex.update(cx, |codex, cx| codex.show_entry(path, window, cx));
-                }
+                shell.show_beside_writing(path, window, cx);
             },
         )
         .detach();
@@ -226,7 +233,8 @@ impl Shell {
         self.page = None;
         self.open_name = Some(name.clone());
         self.scene = None;
-        if cx.global::<Store>().flag(key::OUTLINE_OPEN) {
+        let store = cx.global::<Store>();
+        if store.flag(key::OUTLINE_OPEN) && !self.scene_floats(store, window) {
             self.open_scene(window, cx);
         }
         cx.update_global::<Store, _>(|store, _| store.set(key::LAST_WRITING, name));
@@ -258,17 +266,58 @@ impl Shell {
         if self.leave_focus_mode(self.scene.is_some(), window, cx) {
             return;
         }
-        let open = self.scene.is_none();
-        cx.update_global::<Store, _>(|store, _| store.set_flag(key::OUTLINE_OPEN, open));
+        let floats = self.scene_floats(cx.global::<Store>(), window);
+        let behind_history = floats && self.history.is_some();
+        let open = self.scene.is_none() || behind_history;
+        if behind_history {
+            self.history = None;
+        }
+        if !floats {
+            cx.update_global::<Store, _>(|store, _| store.set_flag(key::OUTLINE_OPEN, open));
+        }
         if open {
             self.open_scene(window, cx);
         } else {
+            self.save_synopsis(cx);
             self.scene = None;
         }
-        if let Some(screen) = &self.writing {
-            screen.update(cx, |_, cx| cx.notify());
-        }
+        self.sync_toolbar(cx);
         cx.notify();
+    }
+
+    fn scene_floats(&self, store: &Store, window: &Window) -> bool {
+        let beside = if self.history.is_some() || library::docked_beside_writing(store, window) {
+            library::SIDE_PANEL_WIDTH + PANEL_GAP
+        } else {
+            0.
+        };
+        let panels = beside + scene_panel::saved_width(store) + PANEL_GAP * 3.;
+        f32::from(window.viewport_size().width) - panels < MIN_EDITOR_WIDTH
+    }
+
+    fn scene_sheet_open(&self, store: &Store, window: &Window) -> bool {
+        self.writing.is_some()
+            && self.scene.is_some()
+            && !self.focus_mode
+            && self.history.is_none()
+            && !self.library_sheet_open(store, window)
+            && self.scene_floats(store, window)
+    }
+
+    fn save_synopsis(&self, cx: &mut Context<Self>) {
+        if let Some((panel, _)) = &self.scene {
+            panel.update(cx, ScenePanel::save_synopsis);
+        }
+    }
+
+    fn show_beside_writing(&mut self, entry: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_focus_mode(false, window, cx);
+        if self.scene.is_none() {
+            self.toggle_scene(window, cx);
+        }
+        if let Some((panel, _)) = &self.scene {
+            panel.update(cx, |panel, cx| panel.open_entry(entry.to_string(), cx));
+        }
     }
 
     fn open_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -286,10 +335,15 @@ impl Shell {
         let content_dir = self.content_dir.clone();
         let panel = cx.new(|cx| ScenePanel::new(editor, content_dir, name, files, window, cx));
         let subscription =
-            cx.subscribe_in(&panel, window, |shell, _, OpenWriting(name), window, cx| {
-                if let Some(writing) = shell.library.find(name) {
-                    let path = writing.path.clone();
-                    shell.open(path, name.clone(), window, cx);
+            cx.subscribe_in(&panel, window, |shell, _, event, window, cx| match event {
+                SceneEvent::OpenWriting(name) => {
+                    shell.open_named(name, window, cx);
+                }
+                SceneEvent::OpenEntry(path) => shell.open_codex_entry(path, window, cx),
+                SceneEvent::Jumped => {
+                    if shell.scene_sheet_open(cx.global::<Store>(), window) {
+                        shell.toggle_scene(window, cx);
+                    }
                 }
             });
         self.scene = Some((panel, subscription));
@@ -310,7 +364,6 @@ impl Shell {
             shell.restore(*id, window, cx);
         });
         self.history = Some((panel, subscription));
-        cx.update_global::<Store, _>(|store, _| store.set_flag(key::LIBRARY_OPEN, false));
         self.refresh_history(cx);
         self.sync_toolbar(cx);
         cx.notify();
@@ -324,7 +377,7 @@ impl Shell {
             }
             return;
         }
-        let open = cx.global::<Store>().flag(key::LIBRARY_OPEN);
+        let open = cx.global::<Store>().flag(key::LIBRARY_OPEN) && self.history.is_none();
         if self.leave_focus_mode(open, window, cx) {
             return;
         }
@@ -421,22 +474,26 @@ impl Shell {
         else {
             return;
         };
+        let (history, scene) = (self.history.is_some(), self.scene.is_some());
         if self.leave_writing(cx).is_err() {
             return;
         }
-        let history = self.history.is_some();
         let text = cx.update_global::<Versions, _>(|versions, _| pick(versions, &name));
         let Some(text) = text else { return };
         self.show_writing(path, name, text, window, cx);
+        if scene && self.scene.is_none() {
+            self.open_scene(window, cx);
+        }
         if history && self.history.is_none() {
             self.toggle_history(window, cx);
         }
+        self.sync_toolbar(cx);
     }
 
     fn sync_toolbar(&self, cx: &mut Context<Self>) {
-        let open = self.history.is_some();
+        let (history, scene) = (self.history.is_some(), self.scene.is_some());
         if let Some(screen) = &self.writing {
-            screen.update(cx, |screen, cx| screen.set_history_open(open, cx));
+            screen.update(cx, |screen, cx| screen.set_panels_open(history, scene, cx));
         }
     }
 
@@ -456,6 +513,10 @@ impl Shell {
     }
 
     pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.page, Some(Page::Codex { .. })) {
+            self.leave_codex(window, cx);
+            return;
+        }
         let Some(name) = self.open_name.clone() else {
             return;
         };
@@ -464,6 +525,7 @@ impl Shell {
     }
 
     pub fn save_writing(&mut self, cx: &mut Context<Self>) -> bool {
+        self.save_synopsis(cx);
         let Some(screen) = &self.writing else {
             return true;
         };
@@ -472,6 +534,7 @@ impl Shell {
     }
 
     pub fn leave_writing(&mut self, cx: &mut Context<Self>) -> Result<bool, SaveFailed> {
+        self.save_synopsis(cx);
         let Some(screen) = &self.writing else {
             return Ok(false);
         };

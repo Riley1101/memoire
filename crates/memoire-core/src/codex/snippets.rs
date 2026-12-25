@@ -159,6 +159,11 @@ pub(super) fn snippet(
     }
 }
 
+pub fn excerpt(paragraph: &str, hit: std::ops::Range<usize>) -> Vec<SnippetPart> {
+    let (from, to) = sentence_bounds(paragraph, hit.start, hit.end);
+    snippet(paragraph, 1, from, to, &[(hit.start, hit.end)]).parts
+}
+
 pub fn mention_snippets(
     entities: &[Entity],
     path: &str,

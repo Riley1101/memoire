@@ -227,6 +227,8 @@ pub fn binder_colour(name: &str, store: &Store, c: &Colors) -> Rgba {
     }
 }
 
+pub(crate) const SIDE_PANEL_WIDTH: f32 = 264.;
+
 pub(crate) fn head(theme: &Theme, label: &'static str) -> Div {
     let c = theme.colors();
     let l = theme.layout();
@@ -768,7 +770,7 @@ pub fn sidebar(sidebar: Sidebar) -> Div {
         .well(theme)
         .flex()
         .flex_col()
-        .w(px(264.))
+        .w(px(SIDE_PANEL_WIDTH))
         .flex_none()
         .h_full()
         .p(px(12.))

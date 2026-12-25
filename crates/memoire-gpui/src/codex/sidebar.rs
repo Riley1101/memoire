@@ -1,5 +1,5 @@
 //! The codex's sidebar, in the library's place as Settings has one: the way
-//! home, the binder whose codex shows, the overview, and every entry by kind
+//! back (home, or the writing it was opened from), the binder whose codex shows, the overview, and every entry by kind
 //! with how often the writing names it.
 
 use gpui::{
@@ -26,7 +26,7 @@ impl CodexScreen {
                 .flex_none()
                 .text_color(c.muted_foreground)
                 .into_any_element(),
-            "Home".to_string(),
+            self.came_from.clone().unwrap_or("Home".into()),
         )
         .text_color(c.muted_foreground)
         .on_click(cx.listener(|screen, _, _, cx| {

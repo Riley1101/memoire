@@ -571,7 +571,7 @@ pub fn menu(theme: &Theme) -> Div {
 
 pub fn menu_item(
     id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
+    label: impl gpui::IntoElement,
     key: impl Into<SharedString>,
     danger: bool,
     theme: &Theme,
@@ -587,7 +587,7 @@ pub fn menu_item(
         .rounded(px(6.))
         .hover(move |s| s.bg(fill))
         .text_color(if danger { c.destructive } else { c.foreground })
-        .child(div().flex_1().child(label.into()))
+        .child(div().flex_1().child(label))
         .child(
             div()
                 .text_size(px(11.5))

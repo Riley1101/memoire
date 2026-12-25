@@ -11,17 +11,18 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::Duration;
 
-use editor_core::{Block, BlockKind};
+use editor_core::{Block, BlockId, BlockKind};
 use gpui::{
     Anchor, AnyElement, Bounds, Context, Hsla, InteractiveElement, IntoElement, ParentElement,
     Pixels, Point, StatefulInteractiveElement, Styled, Task, TextLayout, Window, anchored,
     deferred, div, fill, point, prelude::*, px, size,
 };
-use memoire_core::codex::{Entity, Matcher};
+use memoire_core::codex::{self, Entity, Matcher, SnippetPart};
 
-use super::{EditorView, figure, range_rects, text};
+use super::{EditorView, figure, range_rects, text, text_block_refs};
 
 pub(super) struct Codex {
     entities: Vec<Entity>,
@@ -35,11 +36,17 @@ impl Codex {
     }
 }
 
+pub struct Mention {
+    pub block: BlockId,
+    pub end: usize,
+    pub excerpt: Vec<SnippetPart>,
+}
+
 pub(super) type Mentioned = (Block, Vec<(Range<usize>, usize)>);
 
 impl EditorView {
     pub fn set_codex(&mut self, entities: Vec<Entity>, cx: &mut gpui::Context<Self>) {
-        self.codex = Some(std::rc::Rc::new(Codex::new(entities)));
+        self.codex = Some(Rc::new(Codex::new(entities)));
         self.mentioned.borrow_mut().clear();
         self.named.borrow_mut().take();
         cx.notify();
@@ -136,9 +143,57 @@ impl EditorView {
             .map_or_else(Vec::new, |codex| codex.entities.clone())
     }
 
-    pub fn named_entries(&self) -> Vec<(Entity, usize)> {
-        let Some(codex) = &self.codex else {
+    pub fn entry(&self, path: &str) -> Option<&Entity> {
+        self.codex
+            .as_ref()?
+            .entities
+            .iter()
+            .find(|entity| entity.path == path)
+    }
+
+    pub fn mentions_of(&self, path: &str) -> Vec<Mention> {
+        let Some(target) = self
+            .codex
+            .as_ref()
+            .and_then(|codex| codex.entities.iter().position(|e| e.path == path))
+        else {
             return Vec::new();
+        };
+        let mut mentions = Vec::new();
+        for block in text_block_refs(self.editor.document()) {
+            let mut here = self.mentions_in(block);
+            here.retain(|(_, entity)| *entity == target);
+            if here.is_empty() {
+                continue;
+            }
+            let text = text::engine_text(block).unwrap_or_default();
+            mentions.extend(here.into_iter().map(|(range, _)| {
+                let bytes =
+                    text::char_to_byte(&text, range.start)..text::char_to_byte(&text, range.end);
+                Mention {
+                    block: block.id,
+                    end: range.end,
+                    excerpt: codex::excerpt(&text, bytes),
+                }
+            }));
+        }
+        mentions
+    }
+
+    pub fn paragraphs(&self) -> Vec<BlockId> {
+        text_block_refs(self.editor.document())
+            .into_iter()
+            .flat_map(|block| {
+                let text = text::engine_text(block).unwrap_or_default();
+                let count = text.split("\n\n").filter(|p| !p.trim().is_empty()).count();
+                std::iter::repeat_n(block.id, count)
+            })
+            .collect()
+    }
+
+    pub fn named_entries(&self) -> Rc<[(Entity, usize)]> {
+        let Some(codex) = &self.codex else {
+            return Rc::default();
         };
         let revision = self.editor.revision();
         if let Some((at, named)) = &*self.named.borrow()
@@ -147,7 +202,7 @@ impl EditorView {
             return named.clone();
         }
         let mut counts: HashMap<usize, usize> = HashMap::new();
-        for block in self.editor.document().blocks() {
+        for block in text_block_refs(self.editor.document()) {
             for (_, entity) in self.mentions_in(block) {
                 *counts.entry(entity).or_default() += 1;
             }
@@ -157,22 +212,20 @@ impl EditorView {
             .filter_map(|(i, n)| Some((codex.entities.get(i)?.clone(), n)))
             .collect();
         named.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.name.cmp(&b.0.name)));
+        let named: Rc<[(Entity, usize)]> = named.into();
         *self.named.borrow_mut() = Some((revision, named.clone()));
         named
     }
 
-    pub fn plain_text(&self) -> std::rc::Rc<str> {
+    pub fn plain_text(&self) -> Rc<str> {
         let revision = self.editor.revision();
         if let Some((at, text)) = &*self.plain.borrow()
             && *at == revision
         {
             return text.clone();
         }
-        let text: std::rc::Rc<str> = self
-            .editor
-            .document()
-            .blocks()
-            .iter()
+        let text: Rc<str> = text_block_refs(self.editor.document())
+            .into_iter()
             .filter_map(text::engine_text)
             .collect::<Vec<_>>()
             .join("\n\n")
@@ -375,8 +428,8 @@ mod tests {
                 let named = view.named_entries();
                 assert_eq!(view.named_entries().len(), named.len());
                 named
-                    .into_iter()
-                    .map(|(entity, n)| (entity.name, n))
+                    .iter()
+                    .map(|(entity, n)| (entity.name.clone(), *n))
                     .collect::<Vec<_>>()
             })
         };
