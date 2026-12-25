@@ -1,6 +1,6 @@
 //! Memoire on GPUI.
 //!
-//! See `docs/gpui-rewrite.md`. Opens on home, the library beside it. Files
+//! Opens on home, the library beside it. Files
 //! named on the command line (or by "Open with") open too: a writing in the
 //! library as itself, `cargo run -p memoire-gpui -- ~/Writing/Draft.md`, and
 //! anything else in import.

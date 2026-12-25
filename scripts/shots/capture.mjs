@@ -4,7 +4,7 @@
 //
 // They go into the website's public/assets/shots/ (memoire-web beside this
 // repo), or into SHOTS_OUT. The full-size ones the README shows are also
-// written to docs/images/shots/.
+// written to .github/shots/.
 //
 //   crates/web/build.sh /tmp/shots/site/write
 //   PLAYWRIGHT=/path/to/node_modules/playwright/index.mjs \
@@ -26,7 +26,7 @@ const root = join(here, "../..");
 const site = process.argv[2] ?? "/tmp/shots/site";
 const only = process.argv[3];
 const out = process.env.SHOTS_OUT ?? join(root, "../memoire-web/public/assets/shots");
-const readmeOut = join(root, "docs/images/shots");
+const readmeOut = join(root, ".github/shots");
 const README_SHOTS = ["style-paper", "inspector", "palette", "library", "codex", "history"];
 
 // 1440 × 900 CSS pixels at 1.25×: 1800 × 1125, the old shots' size.

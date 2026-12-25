@@ -8,8 +8,8 @@
 
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/shots/style-paper-dark.webp">
-  <img src="docs/images/shots/style-paper-light.webp" alt="The Memoire editor showing a chapter called The Map That Moved on a warm paper page." width="900">
+  <source media="(prefers-color-scheme: dark)" srcset=".github/shots/style-paper-dark.webp">
+  <img src=".github/shots/style-paper-light.webp" alt="The Memoire editor showing a chapter called The Map That Moved on a warm paper page." width="900">
 </picture>
 </p>
 
@@ -43,8 +43,8 @@ versions word by word. They are on their way back.
 
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/shots/inspector-dark.webp">
-  <img src="docs/images/shots/inspector-light.webp" alt="The scene panel beside the page, with the scene's status, synopsis and the codex entries it mentions." width="900">
+  <source media="(prefers-color-scheme: dark)" srcset=".github/shots/inspector-dark.webp">
+  <img src=".github/shots/inspector-light.webp" alt="The scene panel beside the page, with the scene's status, synopsis and the codex entries it mentions." width="900">
 </picture>
 </p>
 
@@ -60,8 +60,8 @@ versions word by word. They are on their way back.
 
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/shots/palette-dark.webp">
-  <img src="docs/images/shots/palette-light.webp" alt="The command palette open over the editor." width="900">
+  <source media="(prefers-color-scheme: dark)" srcset=".github/shots/palette-dark.webp">
+  <img src=".github/shots/palette-light.webp" alt="The command palette open over the editor." width="900">
 </picture>
 </p>
 
@@ -73,14 +73,14 @@ versions word by word. They are on their way back.
 
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/shots/library-dark.webp">
-  <img src="docs/images/shots/library-light.webp" alt="Home, with two binders, recent writings as pages, and the library sidebar showing favourites and the binder tree." width="900">
+  <source media="(prefers-color-scheme: dark)" srcset=".github/shots/library-dark.webp">
+  <img src=".github/shots/library-light.webp" alt="Home, with two binders, recent writings as pages, and the library sidebar showing favourites and the binder tree." width="900">
 </picture>
 </p>
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/shots/codex-dark.webp">
-  <img src="docs/images/shots/codex-light.webp" alt="The codex for the book The Salt Atlas: entries by kind, and a chart of who appears in which chapter." width="900">
+  <source media="(prefers-color-scheme: dark)" srcset=".github/shots/codex-dark.webp">
+  <img src=".github/shots/codex-light.webp" alt="The codex for the book The Salt Atlas: entries by kind, and a chart of who appears in which chapter." width="900">
 </picture>
 </p>
 
@@ -92,8 +92,8 @@ versions word by word. They are on their way back.
 
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/shots/history-dark.webp">
-  <img src="docs/images/shots/history-light.webp" alt="The branching history panel beside the page." width="900">
+  <source media="(prefers-color-scheme: dark)" srcset=".github/shots/history-dark.webp">
+  <img src=".github/shots/history-light.webp" alt="The branching history panel beside the page." width="900">
 </picture>
 </p>
 
@@ -141,3 +141,9 @@ Want to build Memoire from source or contribute? See [CONTRIBUTING.md](CONTRIBUT
 A mobile companion is planned.
 
 A plugin API is being explored.
+
+## License
+
+Memoire is released under the [MIT License](LICENSE.md). The patched GPUI crates
+in `vendor/` are by Zed Industries, under Apache 2.0, and the bundled fonts and
+dictionary keep their own licenses.
