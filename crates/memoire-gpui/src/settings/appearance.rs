@@ -1,8 +1,9 @@
-//! The appearance pane: light or dark, the palette, the reading style and
-//! density.
+//! The appearance pane: light or dark, the palette, the reading style,
+//! density and page width.
 
 use super::*;
 use crate::store::key;
+use crate::theme::PageWidth;
 
 impl SettingsScreen {
     pub(super) fn appearance_pane(
@@ -57,6 +58,19 @@ impl SettingsScreen {
                 seg_button(format!("density-{id}"), on, theme)
                     .child(name)
                     .on_click(choose("density", id, cx)),
+            );
+        }
+
+        let mut page_width = segmented(theme);
+        for width in PageWidth::ALL {
+            page_width = page_width.child(
+                seg_button(
+                    format!("page-width-{}", width.id()),
+                    theme.page_width == width,
+                    theme,
+                )
+                .child(width.name())
+                .on_click(choose(key::PAGE_WIDTH, width.id(), cx)),
             );
         }
 
@@ -138,6 +152,14 @@ impl SettingsScreen {
                             Some("Text size and spacing of the writing."),
                         ))
                         .child(density)
+                        .into_any_element(),
+                    inset_row(theme)
+                        .child(row_label(
+                            theme,
+                            "Page width",
+                            Some("How much of the window the page fills."),
+                        ))
+                        .child(page_width)
                         .into_any_element(),
                     inset_row(theme)
                         .flex_wrap()

@@ -35,7 +35,7 @@ use gpui::{
     EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Hsla, ListAlignment, ListOffset,
     ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
     ScrollHandle, StrikethroughStyle, StyledText, Subscription, TextRun, TextStyle, UnderlineStyle,
-    Window, actions, canvas, div, fill, font, list, point, prelude::*, px, size,
+    Window, actions, canvas, div, fill, list, point, prelude::*, px, size,
 };
 use prose::Prose;
 use regex::Regex;
@@ -47,7 +47,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use text::{BlockDisplay, Composition, Decoration, Span};
 
-use crate::theme::{self, Flavour, Theme};
+use crate::theme::{self, Flavour, PageWidth, Theme};
 use crate::ui::field::{FieldEvent, TextField};
 use crate::ui::{seg_button, segmented};
 use editor_core::fountain;
@@ -177,6 +177,7 @@ pub struct EditorView {
     reveal_frames: u8,
     byline: String,
     wide: bool,
+    page_width: PageWidth,
     words: Cell<Option<(u64, usize)>>,
     pages: Cell<Option<(u64, f32)>>,
     block_words: RefCell<HashMap<BlockId, (Block, usize)>>,
@@ -330,6 +331,7 @@ impl EditorView {
             decorations: RefCell::new(None),
             byline: String::new(),
             wide: true,
+            page_width: PageWidth::default(),
             drawn: Rc::default(),
             saved_revision,
             menu: Menu::default(),
