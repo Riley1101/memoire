@@ -1,0 +1,21 @@
+pkgname=memoire-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='A writing app for long-form fiction'
+arch=('x86_64')
+url='https://memoirewriter.app'
+license=('MIT')
+depends=('dbus' 'fontconfig' 'freetype2' 'gcc-libs' 'glibc' 'hicolor-icon-theme' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'vulkan-icd-loader' 'wayland' 'zlib')
+provides=('memoire')
+conflicts=('memoire')
+options=('!strip' '!debug')
+source=("https://github.com/Riley1101/memoire/releases/download/app-v${pkgver}/memoire_${pkgver}_amd64.deb"
+        'LICENSE.md')
+noextract=("memoire_${pkgver}_amd64.deb")
+sha256sums=('@SHA256_DEB@'
+            '@SHA256_LICENSE@')
+
+package() {
+  bsdtar -xOf "memoire_${pkgver}_amd64.deb" data.tar.gz | bsdtar -xf - -C "$pkgdir" --no-same-owner
+  install -Dm644 LICENSE.md "$pkgdir/usr/share/licenses/$pkgname/LICENSE.md"
+}

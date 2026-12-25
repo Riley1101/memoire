@@ -19,7 +19,7 @@ use crate::shell::Shell;
 use crate::toast::{self, Toast};
 
 const ENDPOINT: &str =
-    "https://github.com/Riley1101/memorie/releases/latest/download/latest-gpui.json";
+    "https://github.com/Riley1101/memoire/releases/latest/download/latest-gpui.json";
 const PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY1NTQ2MDdDODlFQUI3REEKUldUYXQrcUpmR0JVWlNVNjNFMHpscVJhaFdFWEtORXdidlVOUHZZY2FVNXFnc2tqd1pIcmtQSGkK";
 const FIRST_CHECK: Duration = Duration::from_secs(10);
 const RECHECK: Duration = Duration::from_secs(6 * 60 * 60);
