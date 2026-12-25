@@ -11,27 +11,22 @@ use gpui::{App, BorrowAppContext, Global};
 use spellbook::Dictionary;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::store::Store;
+use crate::store::{Store, key};
 
 const BUNDLED_AFF: &str = include_str!("../assets/dictionaries/en_US.aff");
 const BUNDLED_DIC: &str = include_str!("../assets/dictionaries/en_US.dic");
 
-/// How many corrections the menu offers.
 const SUGGESTIONS: usize = 5;
 
 pub struct Spell {
-    /// None until it has loaded, off the main thread, or if none would.
     dictionary: Option<Arc<Dictionary>>,
-    /// The bundled English one: it can't judge words in another script.
     latin_only: bool,
     personal: Arc<HashSet<String>>,
-    /// Bumped when what counts as misspelled changes, so cached checks go.
     version: u64,
 }
 
 impl Global for Spell {}
 
-/// Starts loading the dictionary; until it's ready nothing is underlined.
 pub fn init(cx: &mut App) {
     let personal = personal_words(cx.global::<Store>());
     cx.set_global(Spell {
@@ -51,12 +46,11 @@ pub fn init(cx: &mut App) {
                 }
             });
             cx.refresh_windows();
-        })
+        });
     })
     .detach();
 }
 
-/// The checker for this frame, when spellcheck is on and ready.
 pub fn checker(cx: &App) -> Option<Checker> {
     if !cx.try_global::<Store>()?.writing_flag("spellcheck", true) {
         return None;
@@ -70,7 +64,6 @@ pub fn checker(cx: &App) -> Option<Checker> {
     })
 }
 
-/// Learns `word`: never underlined again, here or in any writing.
 pub fn add_word(word: &str, cx: &mut App) {
     let word = normalise(word);
     cx.update_global::<Spell, _>(|spell, _| {
@@ -82,14 +75,14 @@ pub fn add_word(word: &str, cx: &mut App) {
     let mut words: Vec<String> = cx.global::<Spell>().personal.iter().cloned().collect();
     words.sort();
     cx.update_global::<Store, _>(|store, _| {
-        store.set_in("writing", "personalDictionary", words.into())
+        store.set_in("writing", "personalDictionary", words.into());
     });
     cx.refresh_windows();
 }
 
 fn personal_words(store: &Store) -> HashSet<String> {
     store
-        .object("writing")
+        .object(key::WRITING)
         .get("personalDictionary")
         .and_then(serde_json::Value::as_array)
         .map(|words| {
@@ -101,8 +94,6 @@ fn personal_words(store: &Store) -> HashSet<String> {
         .unwrap_or_default()
 }
 
-/// The system's dictionary for the writer's language, else the bundled
-/// English one; and whether it's that one.
 fn load() -> Option<(Dictionary, bool)> {
     if let Some(found) = system_dictionary() {
         return Some((found, false));
@@ -116,7 +107,6 @@ fn load() -> Option<(Dictionary, bool)> {
     }
 }
 
-/// `/usr/share/hunspell/de_DE.dic` and the like, for `LANG=de_DE.UTF-8`.
 fn system_dictionary() -> Option<Dictionary> {
     if !cfg!(target_os = "linux") {
         return None;
@@ -141,8 +131,6 @@ fn system_dictionary() -> Option<Dictionary> {
     })
 }
 
-/// A word as the dictionary and the personal list keep it: a typographer's
-/// apostrophe is a typewriter one.
 fn normalise(word: &str) -> String {
     word.replace('\u{2019}', "'")
 }
@@ -156,8 +144,6 @@ pub struct Checker {
 }
 
 impl Checker {
-    /// The misspelled words in `text`, as char ranges, leaving out those
-    /// that touch `skip` (code and links).
     pub fn misspelled(&self, text: &str, skip: &[Range<usize>]) -> Vec<Range<usize>> {
         let mut out = Vec::new();
         let mut at = 0;
@@ -178,8 +164,6 @@ impl Checker {
         out
     }
 
-    /// Words worth judging: letters only (an apostrophe allowed), more than
-    /// one, and in the dictionary's script.
     fn checkable(&self, word: &str) -> bool {
         let mut letters = 0;
         for c in word.chars() {
@@ -202,7 +186,6 @@ impl Checker {
             || self.dictionary.check(&word)
     }
 
-    /// What the word might have been meant to be, best first.
     pub fn suggest(&self, word: &str) -> Vec<String> {
         let mut out = Vec::new();
         self.dictionary.suggest(&normalise(word), &mut out);
@@ -211,7 +194,6 @@ impl Checker {
     }
 }
 
-/// Latin letters, accented ones included.
 fn is_latin(c: char) -> bool {
     c.is_ascii_alphabetic()
         || matches!(c, '\u{00C0}'..='\u{024F}' | '\u{1E00}'..='\u{1EFF}')

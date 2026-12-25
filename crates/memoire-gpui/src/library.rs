@@ -19,49 +19,33 @@ use crate::theme::{self, Colors, Theme};
 use crate::ui::Chrome;
 use crate::ui::field::TextField;
 
-/// One writing in the library.
 pub struct Writing {
-    /// Its path inside the library, as the history index and `lastWriting`
-    /// name it: `Test Books/The Odyssey.md`.
     pub name: String,
     pub path: PathBuf,
     pub binder: Option<String>,
-    /// When the writer last saved it.
     pub edited: SystemTime,
-    /// Its `status` and `order` from the front matter.
     pub status: Option<String>,
     pub order: Option<String>,
-    /// Its opening words, for the page its tile draws.
     pub opening: String,
-    /// Its binder's export leaves it out, by name or by status.
     pub left_out: bool,
     pub words: usize,
 }
 
 impl Writing {
-    /// The file name without `.md`, which is the writing's title.
     pub fn title(&self) -> String {
-        let file = self.name.rsplit('/').next().unwrap_or(&self.name);
-        file.strip_suffix(".md").unwrap_or(file).to_string()
+        memoire_core::name::title(&self.name).to_string()
     }
 }
 
-/// Every writing, most recently edited first, and the binders (top-level
-/// folders) with how many writings each holds anywhere inside it, as
-/// `fileManager` counts them.
 #[derive(Default)]
 pub struct Library {
     pub writings: Vec<Writing>,
     pub binders: Vec<(String, usize)>,
-    /// Every folder, binders included, content-relative.
     pub folders: Vec<String>,
-    /// Folders their binder's export leaves out.
     pub left_out: std::collections::HashSet<String>,
 }
 
 impl Library {
-    /// The writings in `content_dir`, dated by their versions in `history_dir`.
-    /// `exclude_statuses` are the writer's own, for binders with none saved.
     pub fn load(
         content_dir: Option<&Path>,
         history_dir: Option<&Path>,
@@ -71,7 +55,7 @@ impl Library {
             return Self::default();
         };
         let edits = history_dir.map(last_edits).unwrap_or_default();
-        let mut writings: Vec<Writing> = memoire_core::fs::get_recent(dir)
+        let mut writings: Vec<Writing> = memoire_core::library::recent_writings(dir)
             .unwrap_or_default()
             .into_iter()
             .map(|file| {
@@ -102,7 +86,7 @@ impl Library {
                 *counts.entry(binder).or_default() += 1;
             }
         }
-        let binders = memoire_core::fs::list_binders(dir)
+        let binders = memoire_core::library::list_binders(dir)
             .unwrap_or_default()
             .into_iter()
             .map(|name| {
@@ -110,7 +94,7 @@ impl Library {
                 (name, count)
             })
             .collect();
-        let folders = memoire_core::fs::list_folders(dir).unwrap_or_default();
+        let folders = memoire_core::library::list_folders(dir).unwrap_or_default();
         let mut library = Self {
             writings,
             binders,
@@ -121,9 +105,6 @@ impl Library {
         library
     }
 
-    /// Marks what each binder's export leaves out, as the export dialog
-    /// reads its book settings: writings (or folders) unticked there, and
-    /// writings whose status it leaves out.
     fn mark_left_out(&mut self, dir: &Path, exclude_statuses: &[String]) {
         for (binder, _) in &self.binders {
             let saved = memoire_core::export::read_compile_settings(dir, binder)
@@ -175,8 +156,6 @@ impl Library {
         self.writings.iter().find(|w| w.name == name)
     }
 
-    /// What sits directly in `dir`: its folders by name, then its writings
-    /// in book order, as the export lists them.
     pub fn children(&self, dir: &str) -> (Vec<&str>, Vec<&Writing>) {
         let entries = crate::manuscript::outline(
             self.writings.iter().map(|w| w.name.as_str()),
@@ -198,7 +177,6 @@ impl Library {
         (folders, writings)
     }
 
-    /// The writings anywhere inside `dir`.
     pub fn inside<'a>(&'a self, dir: &'a str) -> impl Iterator<Item = &'a Writing> + 'a {
         self.writings.iter().filter(move |w| {
             w.name
@@ -208,12 +186,8 @@ impl Library {
     }
 }
 
-/// How much of a writing's opening its page shows.
 const OPENING: usize = 240;
 
-/// When each writing was last saved by the writer: its version history's
-/// file is rewritten on every save, while the writing's own file is also
-/// touched by sync, which would make every writing look edited today.
 fn last_edits(history: &Path) -> HashMap<String, SystemTime> {
     let index: HashMap<String, String> =
         memoire_core::disk::read_to_string(history.join("index.json"))
@@ -231,8 +205,6 @@ fn last_edits(history: &Path) -> HashMap<String, SystemTime> {
         .collect()
 }
 
-/// A binder's colour: the writer's pick (`binderColours`), or one hashed
-/// from the name so it stays put between launches (`AppState.binderColour`).
 pub fn binder_colour(name: &str, store: &Store, c: &Colors) -> Rgba {
     const PALETTE: [&str; 6] = ["teal", "primary", "info", "success", "warning", "accent"];
     let chosen = store
@@ -240,7 +212,6 @@ pub fn binder_colour(name: &str, store: &Store, c: &Colors) -> Rgba {
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
         .and_then(|map| map.get(name)?.as_str().map(str::to_string));
     let colour = chosen.unwrap_or_else(|| {
-        // JavaScript's charCodeAt counts UTF-16 units.
         let hash = name
             .encode_utf16()
             .fold(0u32, |h, unit| h.wrapping_mul(31).wrapping_add(unit as u32));
@@ -256,7 +227,6 @@ pub fn binder_colour(name: &str, store: &Store, c: &Colors) -> Rgba {
     }
 }
 
-/// `.sb-head`: a section's small label.
 pub(crate) fn head(theme: &Theme, label: &'static str) -> Div {
     let c = theme.colors();
     let l = theme.layout();
@@ -273,7 +243,6 @@ pub(crate) fn head(theme: &Theme, label: &'static str) -> Div {
         .child(label)
 }
 
-/// `.sb-row`: one line of the panel, with its icon or swatch in front.
 pub(crate) fn row(
     theme: &Theme,
     id: impl Into<SharedString>,
@@ -284,7 +253,6 @@ pub(crate) fn row(
     row_with(theme, id, lead, label.into_any_element())
 }
 
-/// A [`row`] whose label is any element: the field renaming it.
 fn row_with(
     theme: &Theme,
     id: impl Into<SharedString>,
@@ -318,20 +286,14 @@ pub(crate) fn row_icon(theme: &Theme, name: IconName) -> AnyElement {
 
 pub use crate::writing::{DOCK_WIDTH, docked_beside_writing};
 
-/// Where the window is, for the row that shows as current.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Place<'a> {
-    /// Home, or the binder or folder showing.
     Home(Option<&'a str>),
-    /// The open writing, by its name in the library.
     Writing(&'a str),
-    /// Recently deleted.
     Trash,
     Codex,
 }
 
-/// Something in the library sidebar: a binder or folder by its path, or a
-/// writing by its name.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Entry {
     Folder(String),
@@ -350,7 +312,6 @@ impl Entry {
     }
 }
 
-/// What an item of the sidebar's right-click menu does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MenuAct {
     Open,
@@ -366,21 +327,15 @@ pub enum MenuAct {
     Trash,
 }
 
-/// Where the sidebar keeps what the writer set in it.
 const SIDEBAR_KEY: &str = "sidebar";
 
-/// The sidebar's own state: the folders opened or closed by their chevron,
-/// the sections put away, the favourites (kept in the store), and the
-/// right-click menu and rename while they show.
 #[derive(Default)]
 pub struct SidebarUi {
     pub folds: HashMap<String, bool>,
     pub binders_hidden: bool,
     pub favourites_hidden: bool,
-    /// In the order they were added.
     pub favourites: Vec<Entry>,
     pub menu: Option<(Entry, Point<Pixels>)>,
-    /// Whether that menu offers a new screenplay, as of when it opened.
     pub screenplays: bool,
     pub renaming: Option<(Entry, Entity<TextField>)>,
 }
@@ -459,8 +414,6 @@ impl SidebarUi {
         }
     }
 
-    /// `from` (a folder with `folder`) moved to `to`: its favourites and
-    /// folds, and those of everything in it, follow.
     pub fn follow(&mut self, from: &str, to: &str, folder: bool) {
         let moved = |path: &str| -> Option<String> {
             if path == from {
@@ -488,8 +441,6 @@ impl SidebarUi {
         }
     }
 
-    /// `path` (a folder with `folder`) went to the trash: it, and what was
-    /// in it, are no longer favourites.
     pub fn forget(&mut self, path: &str, folder: bool) {
         let gone = |p: &str| {
             p == path || (folder && p.strip_prefix(path).is_some_and(|r| r.starts_with('/')))
@@ -501,29 +452,37 @@ impl SidebarUi {
     }
 }
 
-/// Where Publish goes, and how it stands: the sidebar's sync button.
 #[derive(Clone)]
 pub struct SyncTarget {
     pub provider: memoire_core::config::SyncProvider,
     pub label: &'static str,
-    /// Signed in, with a repository or folder chosen.
     pub ready: bool,
-    /// Files a publish would send.
     pub pending: usize,
     pub busy: bool,
 }
 
-pub fn sidebar(
-    library: &Library,
-    theme: &Theme,
-    store: &Store,
-    place: Place,
-    ui: &SidebarUi,
-    sync: Option<SyncTarget>,
-    shell: WeakEntity<Shell>,
-    // The command menu's key, shown on the search row.
-    palette_key: &str,
-) -> Div {
+pub struct Sidebar<'a> {
+    pub library: &'a Library,
+    pub theme: &'a Theme,
+    pub store: &'a Store,
+    pub place: Place<'a>,
+    pub ui: &'a SidebarUi,
+    pub sync: Option<SyncTarget>,
+    pub shell: WeakEntity<Shell>,
+    pub palette_key: &'a str,
+}
+
+pub fn sidebar(sidebar: Sidebar) -> Div {
+    let Sidebar {
+        library,
+        theme,
+        store,
+        place,
+        ui,
+        sync,
+        shell,
+        palette_key,
+    } = sidebar;
     let search = {
         let shell = shell.clone();
         move |_: &gpui::ClickEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
@@ -591,7 +550,7 @@ pub fn sidebar(
 
     let current = match place {
         Place::Home(dir) => dir,
-        Place::Writing(name) => name.rsplit_once('/').map(|(dir, _)| dir),
+        Place::Writing(name) => memoire_core::name::parent(name),
         Place::Trash | Place::Codex => None,
     };
     let open_writing = match place {
@@ -646,7 +605,6 @@ pub fn sidebar(
         .child(home)
         .child(codex);
 
-    // The favourites, in the order they were added; gone ones are skipped.
     let favourites: Vec<AnyElement> = ui
         .favourites
         .iter()
@@ -675,8 +633,6 @@ pub fn sidebar(
         }
     }
 
-    // The binders, the folders opened in them, and an open folder's
-    // writings under its folders.
     let collapse_all = (!ui.binders_hidden && !library.folders.is_empty()).then(|| {
         let fill = c.fill;
         let shell = shell.clone();
@@ -690,9 +646,7 @@ pub fn sidebar(
             .hover(move |s| s.bg(fill))
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                shell
-                    .update(cx, |shell, cx| shell.collapse_folders(cx))
-                    .ok();
+                shell.update(cx, super::shell::Shell::collapse_folders).ok();
             })
             .child(icon(IconName::ChevronsDownUp, 12., 2.).text_color(c.muted_foreground))
             .into_any_element()
@@ -738,9 +692,6 @@ pub fn sidebar(
     }
     let menu = sidebar_menu(ui, theme, &shell);
 
-    // The footer: settings, the trash and cloud sync as one strip of
-    // icons. Sync wears its state as a badge: changes to publish, or a dot
-    // while it's not set up; a click publishes, or opens its settings.
     let sync_button = sync
         .filter(|t| t.provider != memoire_core::config::SyncProvider::None)
         .map(|t| {
@@ -777,7 +728,7 @@ pub fn sidebar(
                             if t.ready {
                                 #[cfg(feature = "desktop")]
                                 if let Some(sync) = crate::sync::sync(cx) {
-                                    sync.update(cx, |sync, cx| sync.publish(cx));
+                                    sync.update(cx, super::sync::Sync::publish);
                                 }
                             } else {
                                 shell
@@ -838,8 +789,6 @@ pub fn sidebar(
         .children(menu)
 }
 
-/// A section's head (`.sb-head`) that puts the section away or brings it
-/// back, with `extra` showing on hover.
 fn section_head(
     theme: &Theme,
     id: &str,
@@ -888,7 +837,6 @@ fn section_head(
         .into_any_element()
 }
 
-/// The right-click menu over a sidebar row.
 fn sidebar_menu(ui: &SidebarUi, theme: &Theme, shell: &WeakEntity<Shell>) -> Option<AnyElement> {
     let (entry, at) = ui.menu.as_ref()?;
     let folder = entry.is_folder();
@@ -925,7 +873,7 @@ fn sidebar_menu(ui: &SidebarUi, theme: &Theme, shell: &WeakEntity<Shell>) -> Opt
             let shell = shell.clone();
             move |_, _, cx| {
                 shell
-                    .update(cx, |shell, cx| shell.close_sidebar_menu(cx))
+                    .update(cx, super::shell::Shell::close_sidebar_menu)
                     .ok();
             }
         });
@@ -940,7 +888,7 @@ fn sidebar_menu(ui: &SidebarUi, theme: &Theme, shell: &WeakEntity<Shell>) -> Opt
             move |_, window, cx| {
                 shell
                     .update(cx, |shell, cx| {
-                        shell.sidebar_act(act, entry.clone(), window, cx)
+                        shell.sidebar_act(act, entry.clone(), window, cx);
                     })
                     .ok();
             },
@@ -953,23 +901,18 @@ fn sidebar_menu(ui: &SidebarUi, theme: &Theme, shell: &WeakEntity<Shell>) -> Opt
     )
 }
 
-/// What the sidebar's rows are drawn from.
 struct Rows<'a> {
     theme: &'a Theme,
     store: &'a Store,
     library: &'a Library,
     ui: &'a SidebarUi,
     shell: WeakEntity<Shell>,
-    /// The binder or folder showing, or holding the open writing.
     current: Option<&'a str>,
     open_writing: Option<&'a str>,
-    /// Home or a folder is showing, rather than a writing or another screen.
     at_home: bool,
 }
 
 impl Rows<'_> {
-    /// Opened or closed by its chevron, or else open on the way to where
-    /// the window is.
     fn is_open(&self, path: &str) -> bool {
         let on_the_way = self
             .current
@@ -993,7 +936,7 @@ impl Rows<'_> {
             cx.stop_propagation();
             shell
                 .update(cx, |shell, cx| {
-                    shell.open_sidebar_menu(entry.clone(), event.position, cx)
+                    shell.open_sidebar_menu(entry.clone(), event.position, cx);
                 })
                 .ok();
         }
@@ -1003,7 +946,6 @@ impl Rows<'_> {
         px(self.theme.layout().row_pad_x + depth as f32 * 14.)
     }
 
-    /// A favourite's star, where a folder's chevron goes.
     fn star(&self) -> AnyElement {
         icon(IconName::Star, 12., 2.)
             .text_color(self.theme.colors().warning)
@@ -1014,7 +956,6 @@ impl Rows<'_> {
         div().w(px(12.)).flex_none().into_any_element()
     }
 
-    /// The row's name, or the field renaming it: and whether it's that.
     fn label(&self, entry: &Entry, name: String) -> (AnyElement, bool) {
         let Some((_, field)) = self.ui.renaming.as_ref().filter(|(e, _)| e == entry) else {
             let label = div().flex_1().min_w_0().truncate().child(name);
@@ -1023,7 +964,6 @@ impl Rows<'_> {
         let c = self.theme.colors();
         let shell = self.shell.clone();
         let typed = field.clone();
-        // A click anywhere else keeps the name typed, as Finder does.
         let editor = div()
             .id("sidebar-rename")
             .flex()
@@ -1040,7 +980,7 @@ impl Rows<'_> {
                 let text = typed.read(cx).text().trim().to_string();
                 shell
                     .update(cx, |shell, cx| {
-                        shell.finish_sidebar_rename(text, window, cx)
+                        shell.finish_sidebar_rename(text, window, cx);
                     })
                     .ok();
             })
@@ -1081,7 +1021,7 @@ impl Rows<'_> {
         if !renaming {
             let (path, name) = (writing.path.clone(), writing.name.clone());
             row = row.on_click(self.shell_do(move |shell, window, cx| {
-                shell.open(path.clone(), name.clone(), window, cx)
+                shell.open(path.clone(), name.clone(), window, cx);
             }));
         }
         if writing.left_out {
@@ -1095,8 +1035,6 @@ impl Rows<'_> {
         row.into_any_element()
     }
 
-    /// A binder or folder. `open` is how its chevron shows, or none when
-    /// there is nothing in it to show; a favourite has its star instead.
     fn folder_row(
         &self,
         path: &str,
@@ -1106,7 +1044,7 @@ impl Rows<'_> {
     ) -> AnyElement {
         let c = self.theme.colors();
         let entry = Entry::Folder(path.to_string());
-        let binder = path.split('/').next().unwrap_or(path);
+        let binder = memoire_core::name::top(path);
         let colour = binder_colour(binder, self.store, c);
         let slot = match (favourite, open) {
             (true, _) => self.star(),
@@ -1122,7 +1060,7 @@ impl Rows<'_> {
                         cx.stop_propagation();
                         shell
                             .update(cx, |shell, cx| {
-                                shell.toggle_folder(target.clone(), open, cx)
+                                shell.toggle_folder(target.clone(), open, cx);
                             })
                             .ok();
                     })
@@ -1149,7 +1087,7 @@ impl Rows<'_> {
             .child(slot)
             .child(icon(IconName::Folder, 15., 1.8).text_color(colour))
             .into_any_element();
-        let name = path.rsplit('/').next().unwrap_or(path).to_string();
+        let name = memoire_core::name::base(path).to_string();
         let (label, renaming) = self.label(&entry, name);
         let id = format!("{}dir:{path}", if favourite { "fav:" } else { "" });
         let target = path.to_string();
@@ -1162,14 +1100,12 @@ impl Rows<'_> {
             .on_drop(move |dragged: &crate::home::Dragged, _, cx| {
                 drop_shell
                     .update(cx, |shell, cx| {
-                        shell.move_writing(&dragged.name, &target, cx)
+                        shell.move_writing(&dragged.name, &target, cx);
                     })
                     .ok();
             });
         if !renaming {
             let path = path.to_string();
-            // In the tree a click opens the folder and shows it, or closes
-            // it back; a favourite only shows it.
             row = row.on_click(self.shell_do(move |shell, window, cx| {
                 let open_now = open.unwrap_or(false);
                 if !favourite && open.is_some() {
@@ -1216,19 +1152,20 @@ mod tests {
         assert_eq!(back.folds.get("Novel"), Some(&false));
         assert!(back.binders_hidden);
         assert!(!back.favourites_hidden);
-        // A second toggle takes it out again.
         ui.toggle_favourite(Entry::Writing("Novel/One.md".into()));
         assert_eq!(ui.favourites, vec![Entry::Folder("Novel/Notes".into())]);
     }
 
     #[test]
     fn favourites_follow_a_move_and_leave_with_the_trash() {
-        let mut ui = SidebarUi::default();
-        ui.favourites = vec![
-            Entry::Writing("Novel/Notes/Idea.md".into()),
-            Entry::Folder("Novel/Notes".into()),
-            Entry::Writing("Novel/Notesy.md".into()),
-        ];
+        let mut ui = SidebarUi {
+            favourites: vec![
+                Entry::Writing("Novel/Notes/Idea.md".into()),
+                Entry::Folder("Novel/Notes".into()),
+                Entry::Writing("Novel/Notesy.md".into()),
+            ],
+            ..SidebarUi::default()
+        };
         ui.folds.insert("Novel/Notes".into(), true);
         ui.follow("Novel/Notes", "Novel/Ideas", true);
         assert_eq!(
@@ -1236,7 +1173,6 @@ mod tests {
             vec![
                 Entry::Writing("Novel/Ideas/Idea.md".into()),
                 Entry::Folder("Novel/Ideas".into()),
-                // Only what's inside the folder, not names that start alike.
                 Entry::Writing("Novel/Notesy.md".into()),
             ]
         );
@@ -1267,7 +1203,6 @@ mod tests {
         assert!(!left_out("Novel/One.md"));
         assert!(left_out("Novel/Two.md"));
         assert!(left_out("Novel/Notes/Idea.md"));
-        // Outside any binder there is no book to leave it out of.
         assert!(!left_out("Loose.md"));
         assert!(library.left_out.contains("Novel/Notes"));
         std::fs::remove_dir_all(&root).unwrap();

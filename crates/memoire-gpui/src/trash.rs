@@ -24,13 +24,10 @@ use crate::versions::Versions;
 actions!(trash, [Up, Down, PutBack, DeleteForever, Toggle, Cancel]);
 
 pub enum TrashEvent {
-    /// Something came back: the library needs reading again.
     Restored,
-    /// Back to where the writer came from.
     Close,
 }
 
-/// What waits on a "delete forever" answer.
 #[derive(Clone)]
 enum Confirm {
     One(TrashEntry),
@@ -41,10 +38,8 @@ pub struct TrashScreen {
     content_dir: PathBuf,
     entries: Vec<TrashEntry>,
     selected: usize,
-    /// The row under the pointer, which shows its buttons too.
     hovered: Option<usize>,
     confirming: Option<Confirm>,
-    /// While asking: whether Delete, not Cancel, is the lit button.
     armed: bool,
     scroll: ScrollHandle,
     focus: FocusHandle,
@@ -52,8 +47,6 @@ pub struct TrashScreen {
 
 impl EventEmitter<TrashEvent> for TrashScreen {}
 
-/// Takes an item out of the trash to where it was, its versions with it:
-/// what to tell the writer, either way.
 pub fn put_back(
     content_dir: &std::path::Path,
     entry: &TrashEntry,
@@ -62,9 +55,8 @@ pub fn put_back(
     let name = label(&entry.original_path);
     match trash::restore(content_dir, &entry.id) {
         Ok(path) => {
-            // Its versions come back with it, under the name it came back as.
             cx.update_global::<Versions, _>(|versions, _| {
-                versions.update(|history| trash::unstash_history(entry, &path, history))
+                versions.update(|history| trash::unstash_history(entry, &path, history));
             });
             Ok(if path == entry.original_path {
                 format!("Put “{name}” back.")
@@ -79,9 +71,8 @@ pub fn put_back(
     }
 }
 
-/// "Chapters/Draft.md" → "Draft".
 pub fn label(path: &str) -> String {
-    let base = path.rsplit('/').next().unwrap_or(path);
+    let base = memoire_core::name::base(path);
     base.strip_suffix(".md")
         .or_else(|| base.strip_suffix(".MD"))
         .unwrap_or(base)
@@ -108,7 +99,6 @@ impl TrashScreen {
         screen
     }
 
-    /// Reads the trash again: something was put back from elsewhere.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.refresh(cx);
         cx.notify();
@@ -116,10 +106,7 @@ impl TrashScreen {
 
     fn refresh(&mut self, cx: &mut App) {
         self.entries = trash::list(&self.content_dir).unwrap_or_else(|error| {
-            toast::show(
-                Toast::error("Couldn't read the trash").description(error.to_string()),
-                cx,
-            );
+            toast::error("Couldn't read the trash", error, cx);
             Vec::new()
         });
         self.selected = self.selected.min(self.entries.len().saturating_sub(1));
@@ -166,7 +153,7 @@ impl TrashScreen {
                 Confirm::One(entry) => match trash::purge(&self.content_dir, &entry.id) {
                     Ok(_) => {
                         cx.update_global::<Versions, _>(|versions, _| {
-                            versions.update(|history| trash::forget_history(&entry.id, history))
+                            versions.update(|history| trash::forget_history(&entry.id, history));
                         });
                         tidy_pictures(&self.content_dir, cx.global::<Versions>().dir());
                         Toast::success(format!("Deleted “{}” forever", label(&entry.original_path)))
@@ -178,7 +165,7 @@ impl TrashScreen {
                 Confirm::All => match trash::purge_all(&self.content_dir) {
                     Ok(n) => {
                         cx.update_global::<Versions, _>(|versions, _| {
-                            versions.update(trash::forget_all_histories)
+                            versions.update(trash::forget_all_histories);
                         });
                         tidy_pictures(&self.content_dir, cx.global::<Versions>().dir());
                         Toast::success(format!("Trash emptied: {} removed", plural(n, "item")))
@@ -245,8 +232,6 @@ impl TrashScreen {
             TrashKind::File => IconName::FileText,
         };
         let busy = self.confirming.is_some();
-        // Quiet text, shown on the row in hand: Put back in the accent,
-        // Delete red only under the pointer.
         let actions = (lit && !busy).then(|| {
             let (destructive, primary_hover) = (c.destructive, c.primary_hover);
             let link = |id: (&'static str, usize), text: &'static str| {
@@ -364,7 +349,6 @@ impl TrashScreen {
             .into_any_element()
     }
 
-    /// The question at the foot of the page, or what was just done.
     fn status(&self) -> Option<(String, bool)> {
         match &self.confirming {
             Some(Confirm::One(entry)) => Some((
@@ -434,7 +418,6 @@ impl TrashScreen {
             .into_any_element()
     }
 
-    /// The bar at the foot: the question with its answers, or the notice.
     fn footer(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = theme.colors();
         let (text, warn) = self.status()?;
@@ -474,8 +457,6 @@ impl TrashScreen {
     }
 }
 
-/// A push button; `default` is the one ↵ presses. A destructive one fills
-/// red only once it's the default, until then its label alone is red.
 fn button(
     theme: &Theme,
     id: &'static str,
@@ -492,7 +473,6 @@ fn button(
     crate::ui::button(id, None, label, kind, true, theme)
         .min_w(px(76.))
         .when(destructive && !default, |b| b.text_color(c.destructive))
-        // The lit plain button wears the accent ring, so ↵'s target shows.
         .when(default && !destructive, |b| {
             b.border_1().border_color(c.primary)
         })
@@ -583,10 +563,6 @@ impl Render for TrashScreen {
     }
 }
 
-/// Once something has left the trash for good: removes, off the main thread,
-/// the pictures no writing or version uses any more
-/// (`memoire_core::images::remove_unused` says which). A browser has the
-/// one thread, and its disk is in memory: there it's done straight away.
 pub fn tidy_pictures(content_dir: &std::path::Path, history: Option<std::path::PathBuf>) {
     let content_dir = content_dir.to_path_buf();
     let tidy = move || {

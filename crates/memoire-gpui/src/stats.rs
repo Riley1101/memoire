@@ -16,25 +16,20 @@ use crate::theme::{self, Theme};
 use crate::ui::Chrome;
 use crate::ui::field::{FieldEvent, TextField};
 
-/// Silent reading speed minutes are counted at.
 const WORDS_PER_MINUTE: usize = 238;
 
 pub enum StatsEvent {
-    /// Closed; by a press outside it, where that press was.
     Close(Option<gpui::Point<Pixels>>),
 }
 
 pub struct StatsPopover {
     editor: Entity<EditorView>,
-    /// The writing's name, and the binder it's in.
     name: Option<String>,
     binder: Option<String>,
-    /// Words in the binder's other writings, as the library last read them.
     others: usize,
     daily: Entity<TextField>,
     scene: Entity<TextField>,
     project: Entity<TextField>,
-    /// The goal fields are showing; otherwise only the goals that are set.
     editing: bool,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -83,7 +78,6 @@ impl StatsPopover {
         }
     }
 
-    /// A goal is saved as it's typed; Enter and Escape close.
     fn field_event(
         &mut self,
         field: Entity<TextField>,
@@ -109,7 +103,6 @@ impl StatsPopover {
         }
     }
 
-    /// A goal that's set: its name, how far along, and a bar.
     fn progress(theme: &Theme, title: String, value: usize, goal: usize) -> AnyElement {
         div()
             .flex()
@@ -132,7 +125,6 @@ impl StatsPopover {
             .into_any_element()
     }
 
-    /// A goal's name and its field, while editing.
     fn goal_field(theme: &Theme, title: String, field: &Entity<TextField>) -> AnyElement {
         let c = theme.colors();
         div()
@@ -159,7 +151,6 @@ impl StatsPopover {
     }
 }
 
-/// The goal worth showing beside the count: this writing's, else today's.
 pub fn active_goal(
     store: &Store,
     name: Option<&str>,
@@ -173,7 +164,6 @@ pub fn active_goal(
     (daily > 0).then(|| ("Today".into(), goals::today_words(store), daily))
 }
 
-/// "1,234": words read the way a person writes them.
 pub fn grouped(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();
@@ -186,7 +176,6 @@ pub fn grouped(n: usize) -> String {
     out
 }
 
-/// "1 word", "18,430 words".
 pub fn words_label(words: usize) -> String {
     match words {
         1 => "1 word".into(),
@@ -194,7 +183,6 @@ pub fn words_label(words: usize) -> String {
     }
 }
 
-/// "271 min" reads better as "4 h 31 min" past the hour.
 fn reading_label(words: usize) -> String {
     match reading_minutes(words) {
         m if m < 60 => format!("{m} min"),
@@ -220,7 +208,6 @@ fn goal_colour(value: usize, goal: usize, theme: &Theme) -> Hsla {
     }
 }
 
-/// A thin bar filling toward the goal; green once it's met.
 fn progress_bar(value: usize, goal: usize, theme: &Theme) -> AnyElement {
     let c = theme.colors();
     let done = goals::percent(value, goal) as f32 / 100.;
@@ -240,7 +227,6 @@ fn progress_bar(value: usize, goal: usize, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// The small ring beside the count: progress, not a scoreboard.
 pub fn ring(value: usize, goal: usize, theme: &Theme) -> AnyElement {
     let track: Hsla = crate::ui::mix(theme.colors().foreground.into(), 15.);
     let fill = goal_colour(value, goal, theme);
@@ -256,7 +242,6 @@ pub fn ring(value: usize, goal: usize, theme: &Theme) -> AnyElement {
                 let mut path = PathBuilder::stroke(width);
                 let steps = ((to - from) * 48.).ceil().max(1.) as usize;
                 for i in 0..=steps {
-                    // From twelve o'clock, clockwise.
                     let t = from + (to - from) * i as f32 / steps as f32;
                     let angle = t * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
                     let p = point(
@@ -318,8 +303,6 @@ impl Render for StatsPopover {
             .map(|b| (b.clone(), goals::project(&store, b)));
         let total = self.others + words;
 
-        // Editing: a field for each goal. Otherwise only the goals that are
-        // set, with a way in to the rest.
         let mut goals_part = div().flex().flex_col().gap(px(12.));
         if self.editing {
             goals_part =
@@ -362,7 +345,7 @@ impl Render for StatsPopover {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(c.primary)
                         .cursor_pointer()
-                        .hover(|s| s.underline())
+                        .hover(gpui::Styled::underline)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.editing = true;
                             this.daily.focus_handle(cx).focus(window, cx);
@@ -385,7 +368,7 @@ impl Render for StatsPopover {
             .line_height(px(18.))
             .font_family(theme::system_ui())
             .on_mouse_down_out(cx.listener(|_, event: &gpui::MouseDownEvent, _, cx| {
-                cx.emit(StatsEvent::Close(Some(event.position)))
+                cx.emit(StatsEvent::Close(Some(event.position)));
             }))
             .child(
                 div()

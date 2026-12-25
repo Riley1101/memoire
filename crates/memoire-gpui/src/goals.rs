@@ -6,12 +6,10 @@
 use gpui::{App, BorrowAppContext};
 use serde_json::{Map, Value};
 
-use crate::store::Store;
+use crate::store::{Store, key};
 
-/// How many days of the log are kept.
 const LOG_DAYS: i64 = 90;
 
-/// Today as the log keys it: the local date, `YYYY-MM-DD`.
 pub fn today() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
 }
@@ -23,36 +21,32 @@ fn number(value: Option<&Value>) -> usize {
         .map_or(0, |n| n.round() as usize)
 }
 
-/// Words a day; 0 is no goal.
 pub fn daily(store: &Store) -> usize {
-    number(store.object("writing").get("dailyGoal"))
+    number(store.object(key::WRITING).get("dailyGoal"))
 }
 
-/// The target for one writing, by its name in the library.
 pub fn scene(store: &Store, name: &str) -> usize {
     number(
         store
-            .object("writing")
+            .object(key::WRITING)
             .get("sceneGoals")
             .and_then(|goals| goals.get(name)),
     )
 }
 
-/// The target for a binder.
 pub fn project(store: &Store, binder: &str) -> usize {
     number(
         store
-            .object("writing")
+            .object(key::WRITING)
             .get("projectGoals")
             .and_then(|goals| goals.get(binder)),
     )
 }
 
-/// Words written today, net.
 pub fn today_words(store: &Store) -> usize {
     number(
         store
-            .object("writing")
+            .object(key::WRITING)
             .get("log")
             .and_then(|log| log.get(today())),
     )
@@ -70,10 +64,9 @@ pub fn set_project(binder: &str, words: usize, cx: &mut App) {
     set_keyed("projectGoals", binder, words, cx);
 }
 
-/// One entry of a goals object; 0 clears it.
 fn set_keyed(entry: &str, key: &str, words: usize, cx: &mut App) {
     cx.update_global::<Store, _>(|store, _| {
-        let mut goals = match store.object("writing").remove(entry) {
+        let mut goals = match store.object(key::WRITING).remove(entry) {
             Some(Value::Object(goals)) => goals,
             _ => Map::new(),
         };
@@ -86,7 +79,6 @@ fn set_keyed(entry: &str, key: &str, words: usize, cx: &mut App) {
     });
 }
 
-/// Adds `delta` words to today in the log.
 pub fn record(delta: isize, cx: &mut App) {
     if delta == 0 {
         return;
@@ -97,7 +89,7 @@ pub fn record(delta: isize, cx: &mut App) {
         .format("%Y-%m-%d")
         .to_string();
     cx.update_global::<Store, _>(|store, _| {
-        let mut log = match store.object("writing").remove("log") {
+        let mut log = match store.object(key::WRITING).remove("log") {
             Some(Value::Object(log)) => log,
             _ => Map::new(),
         };
@@ -106,15 +98,12 @@ pub fn record(delta: isize, cx: &mut App) {
     });
 }
 
-/// The log with `delta` added to `today`, never below zero (cutting old text
-/// shouldn't hide what was written today), and days before `cutoff` gone.
 fn add(log: &mut Map<String, Value>, today: &str, delta: isize, cutoff: &str) {
     let was = number(log.get(today)) as isize;
     log.insert(today.to_string(), (was + delta).max(0).into());
     log.retain(|day, _| day.as_str() >= cutoff);
 }
 
-/// How far along, 0 to 100.
 pub fn percent(value: usize, goal: usize) -> usize {
     if goal == 0 {
         0
@@ -123,7 +112,6 @@ pub fn percent(value: usize, goal: usize) -> usize {
     }
 }
 
-/// A goal typed in a field: digits only, anything else none.
 pub fn parse(text: &str) -> usize {
     text.trim().replace([',', ' '], "").parse().unwrap_or(0)
 }

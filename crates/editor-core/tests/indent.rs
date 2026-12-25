@@ -1,14 +1,13 @@
 //! Indenting and outdenting list items: ⇥ and ⇧⇥.
 
 use editor_core::{
-    markdown, BlockId, Editor, EditorCommand, EditorError, Position, SelectionRange,
+    BlockId, Editor, EditorCommand, EditorError, Position, SelectionRange, markdown,
 };
 
 fn open(source: &str) -> Editor {
     Editor::new(markdown::parse("test.md", source))
 }
 
-/// The caret in the nth block a caret can go in, in document order.
 fn caret_in(editor: &mut Editor, nth: usize) -> BlockId {
     let id = editor.document().text_block_ids()[nth];
     editor
@@ -30,8 +29,6 @@ fn outdent(editor: &mut Editor) -> Result<(), EditorError> {
 fn text(editor: &Editor) -> String {
     markdown::to_markdown(editor.document())
 }
-
-// --- indent -----------------------------------------------------------------
 
 #[test]
 fn indenting_makes_the_item_a_child_of_the_one_above() {
@@ -56,8 +53,6 @@ fn indenting_twice_in_a_row_gives_one_nested_list() {
     let mut editor = open("- one\n- two\n- three");
     caret_in(&mut editor, 1);
     indent(&mut editor).unwrap();
-    // `three` is now the second item of the outer list, so it indents into the
-    // nested list that `two` is already in rather than making a second one.
     caret_in(&mut editor, 2);
     indent(&mut editor).unwrap();
 
@@ -71,8 +66,6 @@ fn the_only_item_of_a_nested_list_cannot_indent_further() {
     indent(&mut editor).unwrap();
     assert_eq!(text(&editor), "- one\n- two\n  - three\n");
 
-    // It is now the only item of the nested list, so there is nothing beside
-    // it at that level to become a child of.
     caret_in(&mut editor, 2);
     assert_eq!(indent(&mut editor), Err(EditorError::NothingToDo));
 }
@@ -92,7 +85,6 @@ fn indenting_keeps_the_caret_where_it_was() {
     let id = caret_in(&mut editor, 1);
     indent(&mut editor).unwrap();
 
-    // The block moved in the tree; its id, and so the caret, did not.
     assert_eq!(editor.selection().head.block, id);
     assert!(editor.document().block(id).is_some());
 }
@@ -121,8 +113,6 @@ fn a_numbered_item_does_not_indent_into_a_bulleted_nest() {
     caret_in(&mut editor, 2);
     indent(&mut editor).unwrap();
 
-    // The bulleted list under `one` is a different list, not the numbered one
-    // a level down, so `two` gets a numbered list of its own.
     assert_eq!(text(&editor), "1. one\n   - bulleted\n   1. two\n");
 }
 
@@ -136,8 +126,6 @@ fn indenting_outside_a_list_is_refused() {
         Err(EditorError::Unsupported(_))
     ));
 }
-
-// --- outdent ----------------------------------------------------------------
 
 #[test]
 fn outdenting_a_nested_item_joins_the_list_around_it() {
@@ -154,7 +142,6 @@ fn outdenting_the_only_nested_item_takes_the_empty_list_with_it() {
     caret_in(&mut editor, 1);
     outdent(&mut editor).unwrap();
 
-    // No empty nested list left behind under `one`.
     assert_eq!(text(&editor), "- one\n- two\n- three\n");
 }
 
@@ -164,8 +151,6 @@ fn outdenting_keeps_the_items_below_it_below_it() {
     caret_in(&mut editor, 1);
     outdent(&mut editor).unwrap();
 
-    // `two` came out a level; `three` and `four` stay under it rather than
-    // jumping out with it.
     assert_eq!(text(&editor), "- one\n- two\n  - three\n  - four\n");
 }
 
@@ -211,7 +196,6 @@ fn outdenting_a_top_level_item_brings_its_nest_out_as_a_list() {
     caret_in(&mut editor, 0);
     outdent(&mut editor).unwrap();
 
-    // The level comes off the item, not off everything under it.
     assert_eq!(text(&editor), "one\n\n- under one\n");
 }
 
@@ -235,8 +219,6 @@ fn outdenting_outside_a_list_is_refused() {
         Err(EditorError::Unsupported(_))
     ));
 }
-
-// --- the two together -------------------------------------------------------
 
 #[test]
 fn indent_then_outdent_gives_back_what_was_there() {

@@ -2,7 +2,7 @@
 //! Return and element keys a screenwriter expects.
 
 use editor_core::{
-    markdown, BlockKind, Editor, EditorCommand, Position, ScriptElement, SelectionRange,
+    BlockKind, Editor, EditorCommand, Position, ScriptElement, SelectionRange, markdown,
 };
 
 const FILE: &str = "\
@@ -60,10 +60,12 @@ fn a_screenplay_file_round_trips_byte_for_byte() {
 #[test]
 fn a_writing_without_the_format_stays_markdown() {
     let document = markdown::parse("a.md", "INT. MAP ROOM - DAY\n\nADA\nHello.\n");
-    assert!(document
-        .blocks()
-        .iter()
-        .all(|b| matches!(b.kind, BlockKind::Paragraph { .. })));
+    assert!(
+        document
+            .blocks()
+            .iter()
+            .all(|b| matches!(b.kind, BlockKind::Paragraph { .. }))
+    );
 }
 
 #[test]
@@ -154,7 +156,6 @@ fn a_parenthetical_brings_its_brackets() {
         (ScriptElement::Parenthetical, "(beat)".into())
     );
 
-    // And takes them away again.
     editor
         .apply(EditorCommand::SetScriptElement(ScriptElement::Dialogue))
         .unwrap();
@@ -241,7 +242,6 @@ fn return_inside_a_parenthetical_starts_the_speech() {
             ScriptElement::Parenthetical,
         ))
         .unwrap();
-    // The caret sits between the brackets.
     typed(&mut editor, "dry");
     editor.apply(EditorCommand::SplitBlock).unwrap();
     typed(&mut editor, "Chart's a promise.");
@@ -298,12 +298,10 @@ fn an_untouched_writing_can_change_format_and_back() {
     assert!(is_untouched(&parse(&script)));
     assert_eq!(choose_format(&script, false), "");
 
-    // Other front matter stays through both.
     let kept = choose_format("---\nstatus: draft\n---\n\n", true);
     assert!(kept.starts_with("---\nformat: screenplay\nstatus: draft\n---"));
     assert_eq!(choose_format(&kept, false), "---\nstatus: draft\n---\n\n");
 
-    // Anything written settles it.
     assert!(!is_untouched(&parse("Hello\n")));
     assert!(!is_untouched(&parse("# \n")));
     assert!(!is_untouched(&parse(&script.replace(".\n", "INT. HALL\n"))));

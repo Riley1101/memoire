@@ -26,9 +26,7 @@ pub use crate::time::when;
 use crate::ui::field::{FieldEvent, TextField};
 use crate::ui::{Chrome, tb_btn};
 
-/// How many writings Home shows under the binders.
 const RECENT: usize = 10;
-/// A tile's width, round its picture.
 const FOLDER_TILE: f32 = 200.;
 const PAGE_TILE: f32 = 140.;
 const GAP: f32 = 12.;
@@ -41,7 +39,6 @@ gpui::actions!(
         SelectUp,
         SelectDown,
         OpenSelected,
-        /// Up to the folder this one is in.
         ParentFolder,
         RenameSelected,
         MoveToTrash,
@@ -49,22 +46,18 @@ gpui::actions!(
     ]
 );
 
-/// Something on the screen a writer can open: a binder or folder by its
-/// content-relative path, or a writing by its name.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tile {
     Folder(String),
     Writing(String),
 }
 
-/// A writing being dragged to a folder.
 #[derive(Clone)]
 pub struct Dragged {
     pub name: String,
     pub title: String,
 }
 
-/// What follows the pointer while a page is dragged.
 pub struct Ghost(String);
 
 impl Render for Ghost {
@@ -99,20 +92,12 @@ pub struct HomeScreen {
     library: Rc<Library>,
     shell: WeakEntity<Shell>,
     focus: FocusHandle,
-    /// The binder or folder showing; Home when none.
     dir: Option<String>,
-    /// The tile the keys are on.
     selected: Option<usize>,
-    /// The tile under the pointer, which shows its word count.
     hovered: Option<usize>,
-    /// The ⋯ menu: which tile, and where it opens.
     menu: Option<(usize, Point<Pixels>)>,
-    /// The trail's "…" menu, where it opens; and where the press that
-    /// closed it from outside was, so that press doesn't reopen it.
     fold: Option<Point<Pixels>>,
     fold_closed_at: Option<Point<Pixels>>,
-    /// While a page is dragged over another in a binder: that page's tile,
-    /// and whether it would go before it.
     drop_at: Option<(usize, bool)>,
     renaming: Option<Rename>,
 }
@@ -135,7 +120,6 @@ impl HomeScreen {
     }
 
     pub fn set_library(&mut self, library: Rc<Library>, cx: &mut Context<Self>) {
-        // A folder that went away (renamed, trashed) leaves for the one above.
         while let Some(dir) = &self.dir {
             if library.folders.iter().any(|f| f == dir) {
                 break;
@@ -150,7 +134,6 @@ impl HomeScreen {
         cx.notify();
     }
 
-    /// Shows a binder or a folder in one, or Home.
     pub fn show(&mut self, dir: Option<String>, cx: &mut Context<Self>) {
         self.dir = dir;
         self.selected = None;
@@ -161,19 +144,14 @@ impl HomeScreen {
         cx.notify();
     }
 
-    /// The binder or folder showing, if not Home.
     pub fn dir(&self) -> Option<&str> {
         self.dir.as_deref()
     }
 
-    /// The binder showing, or holding the folder showing.
     pub fn binder(&self) -> Option<&str> {
-        self.dir
-            .as_deref()
-            .map(|d| d.split('/').next().unwrap_or(d))
+        self.dir.as_deref().map(memoire_core::name::top)
     }
 
-    /// Folders first, then writings, as they're drawn.
     fn tiles(&self) -> (Vec<Tile>, Vec<Tile>) {
         let library = &self.library;
         match &self.dir {
@@ -211,8 +189,6 @@ impl HomeScreen {
         folders.into_iter().chain(writings).collect()
     }
 
-    /// Asks the shell to do something once this screen is done updating:
-    /// most of what it does comes back here (a reload, a new place).
     fn with_shell(
         &self,
         window: &mut Window,
@@ -230,7 +206,7 @@ impl HomeScreen {
             Tile::Folder(path) => {
                 let path = path.clone();
                 self.with_shell(window, cx, move |shell, window, cx| {
-                    shell.go_home(Some(path), window, cx)
+                    shell.go_home(Some(path), window, cx);
                 });
             }
             Tile::Writing(name) => {
@@ -239,7 +215,7 @@ impl HomeScreen {
                 };
                 let (path, name) = (writing.path.clone(), writing.name.clone());
                 self.with_shell(window, cx, move |shell, window, cx| {
-                    shell.open(path, name, window, cx)
+                    shell.open(path, name, window, cx);
                 });
             }
         }
@@ -249,14 +225,14 @@ impl HomeScreen {
         if let Some(dir) = &self.dir {
             let target = parent(dir);
             self.with_shell(window, cx, move |shell, window, cx| {
-                shell.go_home(target, window, cx)
+                shell.go_home(target, window, cx);
             });
         }
     }
 
     fn start_rename(&mut self, tile: Tile, window: &mut Window, cx: &mut Context<Self>) {
         let current = match &tile {
-            Tile::Folder(path) => path.rsplit('/').next().unwrap_or(path).to_string(),
+            Tile::Folder(path) => memoire_core::name::base(path).to_string(),
             Tile::Writing(name) => crate::manuscript::label_of(name),
         };
         let field = cx.new(|cx| {
@@ -281,7 +257,7 @@ impl HomeScreen {
             },
         );
         field.focus_handle(cx).focus(window, cx);
-        field.update(cx, |field, cx| field.select_all_text(cx));
+        field.update(cx, super::ui::field::TextField::select_all_text);
         self.renaming = Some(Rename {
             tile,
             field,
@@ -291,7 +267,6 @@ impl HomeScreen {
         cx.notify();
     }
 
-    /// Gives the tile being renamed the name typed, unless it's empty.
     fn finish_rename(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rename) = self.renaming.take() else {
             return;
@@ -312,11 +287,10 @@ impl HomeScreen {
             Tile::Writing(name) => (name.clone(), false),
         };
         self.with_shell(window, cx, move |shell, _, cx| {
-            shell.trash_item(&name, folder, cx)
+            shell.trash_item(&name, folder, cx);
         });
     }
 
-    /// A copy beside it, which then has the keys.
     fn duplicate(&mut self, tile: &Tile, window: &mut Window, cx: &mut Context<Self>) {
         let Tile::Writing(name) = tile else { return };
         let name = name.clone();
@@ -334,7 +308,7 @@ impl HomeScreen {
             Tile::Writing(name) => (name.clone(), false),
         };
         self.with_shell(window, cx, move |shell, window, cx| {
-            shell.pick_move(name, folder, window, cx)
+            shell.pick_move(name, folder, window, cx);
         });
     }
 
@@ -342,11 +316,10 @@ impl HomeScreen {
         let Tile::Writing(name) = tile else { return };
         let name = name.clone();
         self.with_shell(window, cx, move |shell, window, cx| {
-            shell.pick_status(name, window, cx)
+            shell.pick_status(name, window, cx);
         });
     }
 
-    /// Puts the keys on `tile`, if it's showing.
     fn select(&mut self, tile: &Tile, cx: &mut Context<Self>) {
         self.selected = self.all_tiles().iter().position(|t| t == tile);
         cx.notify();
@@ -361,8 +334,6 @@ impl HomeScreen {
         self.with_shell(window, cx, move |shell, _, cx| shell.reveal(&path, cx));
     }
 
-    /// The selected tile, unless a name is being typed: then the keys are
-    /// the field's.
     fn selected_tile(&self, cx: &mut Context<Self>) -> Option<Tile> {
         if self.renaming.is_some() {
             cx.propagate();
@@ -375,7 +346,6 @@ impl HomeScreen {
         tile
     }
 
-    /// An arrow key: the first tile, or the next one that way.
     fn move_selection(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.renaming.is_some() || self.all_tiles().is_empty() {
             return cx.propagate();
@@ -420,7 +390,6 @@ impl HomeScreen {
         }
         self.up(window, cx);
     }
-    /// Esc shuts an open menu, or else goes up a folder.
     fn escape(&mut self, _: &crate::shell::Escape, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.is_some() || self.fold.is_some() {
             self.menu = None;
@@ -430,21 +399,18 @@ impl HomeScreen {
             self.parent_folder(&ParentFolder, window, cx);
         }
     }
-    /// ⇧⌘N: a new folder here, its name ready to type.
     fn new_folder(&mut self, _: &NewFolder, window: &mut Window, cx: &mut Context<Self>) {
         let dir = self.dir.clone();
         let home = cx.entity();
         self.with_shell(window, cx, move |shell, window, cx| {
             if let Some(path) = shell.new_folder(dir.as_deref(), cx) {
                 home.update(cx, |home, cx| {
-                    home.start_rename(Tile::Folder(path), window, cx)
+                    home.start_rename(Tile::Folder(path), window, cx);
                 });
             }
         });
     }
 
-    /// The tile an arrow key moves to: along the row, or to the nearest one
-    /// in the row above or below, across the folders and the pages.
     fn step(&self, from: usize, key: &str, window: &Window) -> usize {
         let (folders, writings) = self.tiles();
         let count = folders.len() + writings.len();
@@ -453,7 +419,6 @@ impl HomeScreen {
             "right" => return (from + 1).min(count - 1),
             _ => {}
         }
-        // Each tile's (row, middle) as the grid wraps them.
         let width = f32::from(window.viewport_size().width) - 264. - 36. - 2. * 36.;
         let per_row = |tile: f32| (((width + GAP) / (tile + GAP)).floor() as usize).max(1);
         let mut places = Vec::with_capacity(count);
@@ -482,9 +447,6 @@ impl HomeScreen {
             .map_or(from, |(i, _)| i)
     }
 
-    // ----- drawing -------------------------------------------------------
-
-    /// `narrow`: the library doesn't fit beside home, so a button opens it.
     fn top_bar(&self, narrow: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let c = theme.colors();
         let l = theme.layout();
@@ -512,16 +474,14 @@ impl HomeScreen {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let target = target.clone();
                             this.with_shell(window, cx, move |shell, window, cx| {
-                                shell.go_home(target, window, cx)
+                                shell.go_home(target, window, cx);
                             });
                         }))
                 };
                 let slash = || div().flex_none().text_color(c.placeholder).child("/");
-                // Past three, the middle folds into a "…" that lists it.
                 let last = parts.len() - 1;
                 let folded = parts.len() > 3;
                 for (i, part) in parts.iter().enumerate() {
-                    // The "…" stands for 1..last - 1, at 1.
                     if folded && i > 1 && i < last - 1 {
                         continue;
                     }
@@ -543,7 +503,6 @@ impl HomeScreen {
                             div()
                                 .id("crumb-fold")
                                 .flex_none()
-                                // Room for the pressed fill, not more gap.
                                 .px(px(4.))
                                 .mx(px(-4.))
                                 .rounded(px(4.))
@@ -590,7 +549,7 @@ impl HomeScreen {
             tb_btn("export", IconName::Share, "Export…")
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.with_shell(window, cx, move |shell, window, cx| {
-                        shell.open_export(window, cx)
+                        shell.open_export(window, cx);
                     });
                 }))
                 .render(theme)
@@ -613,7 +572,7 @@ impl HomeScreen {
             .on_click(cx.listener(move |this, _, window, cx| {
                 let dir = in_dir.clone().unwrap_or_default();
                 this.with_shell(window, cx, move |shell, window, cx| {
-                    shell.create(&dir, "Untitled", window, cx)
+                    shell.create(&dir, "Untitled", window, cx);
                 });
             }))
             .render(theme);
@@ -634,7 +593,7 @@ impl HomeScreen {
                     crate::keymap::with_hint("Library", &crate::shell::ToggleLibrary, cx),
                 )
                 .on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(crate::shell::ToggleLibrary), cx)
+                    window.dispatch_action(Box::new(crate::shell::ToggleLibrary), cx);
                 })
                 .render(theme)
             }))
@@ -669,7 +628,6 @@ impl HomeScreen {
             .into_any_element()
     }
 
-    /// A tile's frame: its highlight, hover, click, right-click and menu.
     fn tile_frame(
         &self,
         index: usize,
@@ -679,8 +637,6 @@ impl HomeScreen {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let c = theme.colors();
-        // Selected wears a ring, hovered only the fill, so the two read
-        // apart; the ⋯ button shows on either.
         let selected = self.selected == Some(index) || self.menu.is_some_and(|(i, _)| i == index);
         let lit = selected || self.hovered == Some(index);
         let open = tile.clone();
@@ -732,7 +688,6 @@ impl HomeScreen {
                     cx.stop_propagation();
                 }),
             )
-            // The ⋯ button, on the tile the pointer is over.
             .when(lit, |d| {
                 d.child(
                     div()
@@ -758,7 +713,6 @@ impl HomeScreen {
             })
     }
 
-    /// The tile's name, or the field renaming it.
     fn name_line(
         &self,
         tile: &Tile,
@@ -769,7 +723,6 @@ impl HomeScreen {
     ) -> AnyElement {
         let c = theme.colors();
         if let Some(rename) = self.renaming.as_ref().filter(|r| r.tile == *tile) {
-            // A click anywhere else keeps the name typed, as Finder does.
             let field = rename.field.clone();
             return div()
                 .id("rename")
@@ -831,7 +784,7 @@ impl HomeScreen {
     ) -> AnyElement {
         let c = theme.colors();
         let library = &self.library;
-        let binder = path.split('/').next().unwrap_or(path);
+        let binder = memoire_core::name::top(path);
         let colour: Hsla = binder_colour(binder, store, c).into();
         let count = library.inside(path).count();
         let words: usize = library.inside(path).map(|w| w.words).sum();
@@ -843,7 +796,7 @@ impl HomeScreen {
             meta.push_str(&format!(" · {}", words_label(words)));
         }
         let tile = Tile::Folder(path.to_string());
-        let label = path.rsplit('/').next().unwrap_or(path).to_string();
+        let label = memoire_core::name::base(path).to_string();
         let target = path.to_string();
         let drop_fill = c.selection;
         self.tile_frame(index, &tile, FOLDER_TILE, theme, cx)
@@ -851,7 +804,7 @@ impl HomeScreen {
             .on_drop(cx.listener(move |this, dragged: &Dragged, window, cx| {
                 let (name, target) = (dragged.name.clone(), target.clone());
                 this.with_shell(window, cx, move |shell, _, cx| {
-                    shell.move_writing(&name, &target, cx)
+                    shell.move_writing(&name, &target, cx);
                 });
             }))
             .child(faded(
@@ -878,7 +831,6 @@ impl HomeScreen {
         if self.dir.is_none() {
             meta.extend(writing.binder.clone());
         }
-        // The pointer swaps when it was edited for how long it is.
         if hovered {
             meta.push(words_label(writing.words));
             if writing.left_out {
@@ -901,7 +853,6 @@ impl HomeScreen {
             .on_drag(dragged, |dragged, _, _, cx| {
                 cx.new(|_| Ghost(dragged.title.clone()))
             });
-        // In a binder, pages dropped on pages change the book's order.
         if let Some(dir) = self.dir.clone() {
             let target = writing.name.clone();
             let this_page = target.clone();
@@ -931,7 +882,7 @@ impl HomeScreen {
                     cx.notify();
                     let (dir, moved, target) = (dir.clone(), dragged.name.clone(), target.clone());
                     this.with_shell(window, cx, move |shell, _, cx| {
-                        shell.reorder(&dir, &moved, &target, before, cx)
+                        shell.reorder(&dir, &moved, &target, before, cx);
                     });
                 }));
             if let Some((_, before)) = self.drop_at.filter(|(i, _)| *i == index) {
@@ -942,7 +893,6 @@ impl HomeScreen {
                     .w(px(3.))
                     .rounded(px(2.))
                     .bg(c.primary);
-                // In the gap between the tiles.
                 let bar = if before {
                     bar.left(px(-GAP / 2. - 3.5))
                 } else {
@@ -1047,7 +997,6 @@ impl HomeScreen {
 }
 
 impl HomeScreen {
-    /// The folders the trail folded away, under its "…".
     fn fold_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let at = self.fold?;
         let parts: Vec<&str> = self.dir.as_deref()?.split('/').collect();
@@ -1067,7 +1016,7 @@ impl HomeScreen {
                         this.fold = None;
                         let target = target.clone();
                         this.with_shell(window, cx, move |shell, window, cx| {
-                            shell.go_home(Some(target), window, cx)
+                            shell.go_home(Some(target), window, cx);
                         });
                     }),
                 ),
@@ -1092,8 +1041,6 @@ impl Focusable for HomeScreen {
     }
 }
 
-/// What the export leaves out shows faded, as in its contents: under a
-/// wash of the page, since opacity would show its layers through each other.
 fn faded(tile: impl IntoElement, faded: bool, theme: &Theme) -> AnyElement {
     if !faded {
         return tile.into_any_element();
@@ -1106,9 +1053,8 @@ fn faded(tile: impl IntoElement, faded: bool, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// The folder above `dir`, or Home above a binder.
 fn parent(dir: &str) -> Option<String> {
-    dir.rsplit_once('/').map(|(up, _)| up.to_string())
+    memoire_core::name::parent(dir).map(str::to_string)
 }
 
 fn writings_label(count: usize) -> String {
@@ -1118,7 +1064,6 @@ fn writings_label(count: usize) -> String {
     }
 }
 
-/// A folder's badge: "Edited 2h" today, else the day it was.
 fn edited_badge(time: SystemTime) -> String {
     let then: DateTime<Local> = crate::time::local(time);
     let now = Local::now();
@@ -1147,9 +1092,6 @@ impl Render for HomeScreen {
         let (folders, writings) = self.tiles();
 
         let mut body = div().flex().flex_col().px(px(36.)).pt(px(8.)).pb(px(48.));
-        // Home heads its binders and its recent writings. In a folder the
-        // tiles' look tells folders from writings, and with one kind the
-        // grid speaks for itself, so neither is headed.
         let headed = self.dir.is_none() && !folders.is_empty() && !writings.is_empty();
         body = body.when(!headed, |b| b.pt(px(20.)));
         if !folders.is_empty() {
@@ -1211,13 +1153,11 @@ impl Render for HomeScreen {
             .on_action(cx.listener(Self::parent_folder))
             .on_action(cx.listener(Self::escape))
             .on_action(cx.listener(Self::new_folder))
-            // Files and folders dropped here open import, ready to go in
-            // where home is showing.
             .on_drop(
                 cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
                     let paths = paths.paths().to_vec();
                     this.with_shell(window, cx, move |shell, window, cx| {
-                        shell.open_import(paths, window, cx)
+                        shell.open_import(paths, window, cx);
                     });
                 }),
             )

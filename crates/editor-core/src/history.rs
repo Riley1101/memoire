@@ -1,6 +1,6 @@
 //! Branching edit history.
 //!
-//! The shape is deliberately the same as Memorie's `undotree`: an arena of
+//! The shape is deliberately the same as Memoire's `undotree`: an arena of
 //! nodes, each with a parent and children, a `current` pointer, and a
 //! session-only redo stack; undoing and then editing again branches instead of
 //! throwing the old line of work away, and redo follows the newest branch.
@@ -23,18 +23,14 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct NodeIndex(pub usize);
 
-/// One recorded edit: how to undo it, and how to do it again.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entry {
     pub undo: Transaction,
     pub redo: Transaction,
     pub parent: Option<NodeIndex>,
     pub children: Vec<NodeIndex>,
-    /// Milliseconds since the epoch, supplied by the host so the engine stays
-    /// deterministic under test.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<i64>,
-    /// What the edit was, for a history UI ("Typing", "Bold", "Paste").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 }
@@ -43,7 +39,6 @@ pub struct Entry {
 pub struct History {
     nodes: Vec<Entry>,
     current: Option<NodeIndex>,
-    /// Cleared whenever an edit branches, so linear redo never jumps lines.
     #[serde(skip, default)]
     redo_stack: Vec<NodeIndex>,
 }
@@ -65,7 +60,6 @@ impl History {
         self.nodes.is_empty()
     }
 
-    /// Records an applied edit as a child of the current node and moves to it.
     pub fn record(
         &mut self,
         undo: Transaction,
@@ -91,16 +85,6 @@ impl History {
         index
     }
 
-    /// Folds another edit into the current node instead of recording a new
-    /// one, so a burst of typing is one undo step rather than one per
-    /// character. Returns false when the edit doesn't belong with it, and the
-    /// caller records it normally.
-    ///
-    /// An edit belongs with the current node when it has the same label, its
-    /// selection carries on from where that node left off, that node has no
-    /// branches hanging off it, and it happened within `window_ms`. Without
-    /// timestamps on both, nothing is folded: guessing is worse than an extra
-    /// undo step.
     pub fn coalesce(
         &mut self,
         undo: Transaction,
@@ -130,21 +114,11 @@ impl History {
         true
     }
 
-    /// Folds an edit into the current node whatever it is, without the checks
-    /// [`History::coalesce`] makes. For a command that needs two transactions
-    /// to carry it out — a paste over a selection deletes before it splices,
-    /// because the delete rewrites the block list the splice is built from —
-    /// and should still be one press of undo.
-    ///
-    /// Returns false at the root, where there is no node to fold into and the
-    /// caller has to record instead.
     pub fn fold(&mut self, undo: Transaction, redo: Transaction) -> bool {
         let Some(current) = self.current else {
             return false;
         };
         let entry = &mut self.nodes[current.0];
-        // Redoing runs the old operations then the new ones; undoing runs the
-        // new inverses first, then the old ones.
         entry.redo.operations.extend(redo.operations);
         entry.redo.selection_after = redo.selection_after;
         let mut inverse = undo.operations;
@@ -154,8 +128,6 @@ impl History {
         true
     }
 
-    /// The transaction that undoes the current edit, and the node to move to.
-    /// Returns `None` at the root.
     pub fn undo(&mut self) -> Option<Transaction> {
         let current = self.current?;
         let undo = self.nodes[current.0].undo.clone();
@@ -164,8 +136,6 @@ impl History {
         Some(undo)
     }
 
-    /// The transaction that redoes the edit undone last, or — after branching
-    /// away from a linear line — the newest child of the current node.
     pub fn redo(&mut self) -> Option<Transaction> {
         let target = match self.redo_stack.pop() {
             Some(index) => index,
@@ -176,8 +146,6 @@ impl History {
         Some(redo)
     }
 
-    /// Children of a node (or the roots, for `None`), newest first. Nodes are
-    /// only ever appended, so a higher index means a later edit.
     pub fn children_newest_first(&self, node: Option<NodeIndex>) -> Vec<NodeIndex> {
         let mut children: Vec<NodeIndex> = match node {
             Some(node) => self

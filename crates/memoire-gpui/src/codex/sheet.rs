@@ -8,8 +8,6 @@ use memoire_core::codex::{
 
 use crate::ui::field::TextField;
 
-/// A sheet as it would be saved, trimmed and with empty rows dropped, to
-/// tell whether it changed (`normalized`, `comparable`).
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Draft {
     pub scope: Option<String>,
@@ -50,7 +48,6 @@ impl Draft {
         }
     }
 
-    /// A new sheet with nothing typed into it: fine to drop.
     pub fn is_blank(&self) -> bool {
         self.name.is_empty()
             && self.aliases.is_empty()
@@ -89,7 +86,6 @@ impl Draft {
         }
     }
 
-    /// The entry as it stands, filed at `path`: what the assistant reads.
     pub fn entry(&self, path: &str) -> Entry {
         let input = self.input();
         Entry {
@@ -108,24 +104,19 @@ impl Draft {
     }
 }
 
-/// One entry being edited: its fields as text fields.
 pub(super) struct Sheet {
-    /// Where it was read from; none until a new sheet is first saved.
     pub path: Option<String>,
-    /// What it was when opened or last saved.
     pub saved: Draft,
     pub kind: EntityKind,
     pub scope: Option<String>,
     pub match_mode: MatchMode,
     pub pinned: bool,
     pub name: Entity<TextField>,
-    /// Its other names, split by commas.
     pub aliases: Entity<TextField>,
     pub summary: Entity<TextField>,
     pub notes: Entity<TextField>,
     pub fields: Vec<(Entity<TextField>, Entity<TextField>)>,
     pub relationships: Vec<(Entity<TextField>, Entity<TextField>)>,
-    /// Asking whether to delete it.
     pub confirming: bool,
     pub _subscriptions: Vec<Subscription>,
 }
@@ -167,7 +158,6 @@ impl Sheet {
         self.path.is_none() || self.draft(cx) != self.saved
     }
 
-    /// The fields with a name but nothing in them yet: what a draft fills.
     pub fn empty_fields(&self, cx: &App) -> Vec<String> {
         self.fields
             .iter()
@@ -210,7 +200,6 @@ mod tests {
         assert_eq!(draft.name, "Ari");
         assert_eq!(draft.fields, vec![("role".to_string(), "hero".to_string())]);
         assert!(!draft.is_blank());
-        // An empty template field doesn't make a sheet differ from its file.
         assert_eq!(draft, Draft::of(&entry(&[("role", "hero")])));
         assert_eq!(Draft::of(&draft.entry("Codex/Characters/Ari.md")), draft);
     }

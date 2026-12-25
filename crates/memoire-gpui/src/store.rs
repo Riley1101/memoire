@@ -1,7 +1,7 @@
 //! Small saved state: the theme and
 //! reading style, panel widths, the daily word log, goals, binder colours, the
 //! last writing. The keys and JSON values are those 0.3 kept
-//! in `localStorage`, so they carry over.
+//! in its browser storage, so they carry over.
 //!
 //! Where the values are kept is the host's: on the desktop a file beside the
 //! library (`desktop.rs`), in the browser the page's own storage.
@@ -14,7 +14,6 @@ use gpui::Global;
 #[cfg(feature = "desktop")]
 mod desktop;
 
-/// Keeps the values wherever the host keeps them, after every change.
 pub type Persist = Rc<dyn Fn(&BTreeMap<String, String>)>;
 
 #[derive(Clone, Default)]
@@ -33,9 +32,20 @@ impl std::fmt::Debug for Store {
 
 impl Global for Store {}
 
+pub mod key {
+    pub const THEME: &str = "theme";
+    pub const THEME_PALETTE: &str = "themePalette";
+    pub const STYLE_FLAVOUR: &str = "styleFlavour";
+    pub const DENSITY: &str = "density";
+    pub const FONT_SIZE: &str = "fontSize";
+    pub const LIBRARY_OPEN: &str = "libraryOpen";
+    pub const OUTLINE_OPEN: &str = "outlineOpen";
+    pub const LAST_WRITING: &str = "lastWriting";
+    pub const CODEX_IGNORED: &str = "codexIgnored";
+    pub const WRITING: &str = "writing";
+}
+
 impl Store {
-    /// `values` as the host last kept them, handed back to `persist` after
-    /// every change.
     pub fn new(values: BTreeMap<String, String>, persist: Persist) -> Self {
         Self {
             values,
@@ -47,13 +57,19 @@ impl Store {
         self.values.get(key).map(String::as_str)
     }
 
+    pub fn flag(&self, key: &str) -> bool {
+        self.get(key) == Some("true")
+    }
+
+    pub fn set_flag(&mut self, key: &str, on: bool) {
+        self.set(key, on.to_string());
+    }
+
     pub fn set(&mut self, key: &str, value: impl Into<String>) {
         self.values.insert(key.to_string(), value.into());
         self.save();
     }
 
-    /// The JSON object stored under `key` (`writing`, `export`), or an empty
-    /// one when there is none or it can't be read.
     pub fn object(&self, key: &str) -> serde_json::Map<String, serde_json::Value> {
         self.get(key)
             .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
@@ -64,24 +80,19 @@ impl Store {
             .unwrap_or_default()
     }
 
-    /// Sets one entry of the JSON object under `key`, keeping every other
-    /// entry as it was: there may be more there than is read.
     pub fn set_in(&mut self, key: &str, entry: &str, value: serde_json::Value) {
         let mut object = self.object(key);
         object.insert(entry.to_string(), value);
         self.set(key, serde_json::Value::Object(object).to_string());
     }
 
-    /// A true-or-false preference in the `writing` object, `default` when unset.
     pub fn writing_flag(&self, entry: &str, default: bool) -> bool {
-        self.object("writing")
+        self.object(key::WRITING)
             .get(entry)
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(default)
     }
 
-    /// Whether the app offers to make screenplays. Off until asked for in
-    /// Settings; a writing that already is one opens as one either way.
     pub fn screenplays(&self) -> bool {
         self.writing_flag("screenplay", false)
     }

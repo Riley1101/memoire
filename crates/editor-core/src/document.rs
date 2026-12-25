@@ -10,17 +10,9 @@ use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
-/// Front matter, kept out of the block list so no edit can accidentally turn
-/// metadata into a thematic break (a real hazard with `---`).
-///
-/// `raw` is the block exactly as it was read. A save writes `raw` back
-/// unchanged while `fields` are untouched, so opening and saving a document
-/// never reformats somebody's YAML.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Frontmatter {
     pub raw: String,
-    /// Scalar fields the host understands (Memorie: `synopsis`, `status`,
-    /// `label`). Ordered so serializing is deterministic.
     #[serde(default)]
     pub fields: BTreeMap<String, String>,
 }
@@ -31,28 +23,17 @@ pub struct DocumentMetadata {
     pub frontmatter: Option<Frontmatter>,
 }
 
-/// A whole document: metadata plus a flat list of top-level blocks. Nesting
-/// (quotes, lists, tables) lives inside those blocks.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Document {
     pub id: DocumentId,
     pub metadata: DocumentMetadata,
     blocks: Vec<Block>,
     ids: IdGenerator,
-    /// Bumped by every applied transaction, so the frontend can tell whether
-    /// the state it holds is current without diffing it.
     revision: u64,
-    /// Where each block looked up by id was last found.
     #[serde(skip)]
     found_at: FoundAt,
 }
 
-/// The top-level index a block id was last found under, so looking a block
-/// up is not a search of the whole document every time: every command looks
-/// up a few, and a replace-all runs thousands of commands. Only a hint: a
-/// lookup checks the block it finds there is the one asked for, and searches
-/// (and remembers the answer) when it isn't, so an edit that moves blocks
-/// never needs to update it.
 #[derive(Default)]
 struct FoundAt(RefCell<HashMap<BlockId, usize>>);
 
@@ -69,7 +50,6 @@ impl std::fmt::Debug for FoundAt {
 }
 
 impl Document {
-    /// An empty document: one empty paragraph, so there is always somewhere to type.
     pub fn empty(id: impl Into<DocumentId>) -> Self {
         let mut document = Self {
             id: id.into(),
@@ -84,8 +64,6 @@ impl Document {
         document
     }
 
-    /// Builds a document from block kinds, handing out ids in order. The
-    /// Markdown parser and tests both come in this way.
     pub fn from_kinds(id: impl Into<DocumentId>, kinds: Vec<BlockKind>) -> Self {
         let mut document = Self {
             id: id.into(),
@@ -95,8 +73,6 @@ impl Document {
             revision: 0,
             found_at: FoundAt::default(),
         };
-        // Kinds may already contain blocks with ids (a quote holding
-        // paragraphs); ids handed out here must not collide with them.
         if let Some(max) = kinds.iter().filter_map(kind_max_id).max() {
             document.ids.reserve_above(max);
         }
@@ -113,9 +89,6 @@ impl Document {
         document
     }
 
-    /// Builds a document from blocks that already carry ids — what the
-    /// Markdown parser produces, since it needs ids for nested blocks too.
-    /// Ids handed out afterwards can't collide with them.
     pub fn from_blocks(id: impl Into<DocumentId>, blocks: Vec<Block>) -> Self {
         let mut document = Self {
             id: id.into(),
@@ -133,23 +106,14 @@ impl Document {
         document
     }
 
-    /// Wraps a kind in a block with a fresh id.
     pub fn new_block(&mut self, kind: BlockKind) -> Block {
         document_block(&mut self.ids, kind)
     }
 
-    /// Re-ids a tree of blocks from this document's generator.
-    ///
-    /// Blocks built outside the document — parsed from pasted Markdown, or
-    /// lifted off a clipboard — carry ids from whatever generator made them,
-    /// which will collide with ids already in use here. Adopting them first is
-    /// what makes a paste safe to splice in.
     pub fn adopt(&mut self, blocks: Vec<Block>) -> Vec<Block> {
         adopt_blocks(&mut self.ids, blocks)
     }
 
-    /// Makes sure ids handed out later can't collide with ones already in the
-    /// document, after loading it from a serialized form.
     pub fn reseal_ids(&mut self) {
         let max = self
             .blocks
@@ -166,9 +130,6 @@ impl Document {
         &self.blocks
     }
 
-    /// The top-level block list, for the structural operations in
-    /// [`crate::transaction`]. Not public: every change goes through a
-    /// transaction so history and revisions stay honest.
     pub(crate) fn blocks_mut(&mut self) -> &mut Vec<Block> {
         &mut self.blocks
     }
@@ -181,7 +142,6 @@ impl Document {
         self.revision += 1;
     }
 
-    /// Every block in document order, nested ones included.
     pub fn all_blocks(&self) -> Vec<&Block> {
         self.blocks.iter().flat_map(Block::descendants).collect()
     }
@@ -213,28 +173,18 @@ impl Document {
         self.blocks[ix].find_mut(id)
     }
 
-    /// Position of `id` in the top-level list, if it is a top-level block.
-    /// Swaps one block for another, wherever it sits, and returns the old one.
     pub(crate) fn replace_block(&mut self, id: BlockId, with: Block) -> Option<Block> {
         let slot = self.block_mut(id)?;
         Some(std::mem::replace(slot, with))
     }
 
-    /// The block `id` sits directly inside, if it isn't top level.
     pub fn parent_of(&self, id: BlockId) -> Option<BlockId> {
         self.all_blocks()
             .into_iter()
-            .find(|block| block.children().iter().any(|child| child.id == id))
+            .find(|block| block.children().any(|child| child.id == id))
             .map(|block| block.id)
     }
 
-    /// Where `id` sits among its siblings: the container holding it — `None`
-    /// at top level — the first block of that sibling list, which identifies
-    /// the list itself, and `id`'s index in it.
-    ///
-    /// Two blocks in the same list are edited together; two in different lists
-    /// of the same container — separate list items, separate table cells — are
-    /// not, which is why the list is named and not just the parent.
     pub fn sibling_position(&self, id: BlockId) -> Option<(Option<BlockId>, BlockId, usize)> {
         if let Some(index) = self.top_index(id) {
             let first = self.blocks.first()?.id;
@@ -246,7 +196,6 @@ impl Document {
         Some((Some(parent), list.first()?.id, index))
     }
 
-    /// The blocks `id` sits inside, innermost first.
     pub fn ancestors(&self, id: BlockId) -> Vec<BlockId> {
         let mut out = Vec::new();
         let mut at = id;
@@ -257,8 +206,6 @@ impl Document {
         out
     }
 
-    /// The top-level block `id` sits inside — `id` itself when it is already
-    /// top level.
     pub fn top_ancestor(&self, id: BlockId) -> Option<BlockId> {
         if self.top_index(id).is_some() {
             return Some(id);
@@ -266,13 +213,10 @@ impl Document {
         self.ancestors(id).into_iter().last()
     }
 
-    /// Position of `id` in document order, nested blocks included. Two blocks
-    /// anywhere in the tree are compared with this.
     pub fn order_index(&self, id: BlockId) -> Option<usize> {
         self.all_blocks().iter().position(|block| block.id == id)
     }
 
-    /// The innermost list around `id`, with the index of the item holding it.
     pub fn list_position(&self, id: BlockId) -> Option<(BlockId, usize)> {
         let candidates = std::iter::once(id).chain(self.ancestors(id));
         for candidate in candidates {
@@ -292,7 +236,6 @@ impl Document {
         None
     }
 
-    /// The innermost table around `id`, with the row and column holding it.
     pub fn table_position(&self, id: BlockId) -> Option<(BlockId, usize, usize)> {
         for block in self.all_blocks() {
             let BlockKind::Table { table } = &block.kind else {
@@ -318,8 +261,6 @@ impl Document {
         self.blocks.iter().position(|block| block.id == id)
     }
 
-    /// Ids of the blocks a caret can go in — inline content or a code block's
-    /// text — in document order. This is the sequence the caret moves along.
     pub fn text_block_ids(&self) -> Vec<BlockId> {
         self.all_blocks()
             .into_iter()
@@ -328,22 +269,18 @@ impl Document {
             .collect()
     }
 
-    /// The text block before `id`, for a backspace at the start of a block.
     pub fn text_block_before(&self, id: BlockId) -> Option<BlockId> {
         let ids = self.text_block_ids();
         let at = ids.iter().position(|candidate| *candidate == id)?;
         at.checked_sub(1).map(|before| ids[before])
     }
 
-    /// The text block after `id`, for a delete at the end of a block.
     pub fn text_block_after(&self, id: BlockId) -> Option<BlockId> {
         let ids = self.text_block_ids();
         let at = ids.iter().position(|candidate| *candidate == id)?;
         ids.get(at + 1).copied()
     }
 
-    /// Offset length of a block's text — inline content, or a code block's
-    /// code. 0 for a block that holds neither.
     pub fn block_len(&self, id: BlockId) -> usize {
         let Some(block) = self.block(id) else {
             return 0;
@@ -355,8 +292,6 @@ impl Document {
         }
     }
 
-    /// One character per offset unit in `id`, whether that is inline content or
-    /// code. This is what a view reports back after the browser changed it.
     pub fn offset_text(&self, id: BlockId) -> Option<String> {
         let block = self.block(id)?;
         match (block.content(), block.kind.code()) {
@@ -366,9 +301,6 @@ impl Document {
         }
     }
 
-    /// The document as plain text — what search, word counts, embeddings and
-    /// prompts should see. Blocks are separated by blank lines, as in Markdown,
-    /// so line-based tools still line up roughly with the source.
     pub fn plain_text(&self) -> String {
         let mut out = String::new();
         for block in &self.blocks {
@@ -380,8 +312,6 @@ impl Document {
         out
     }
 
-    /// Words in the document, counted without building its text first — this
-    /// runs on every keystroke in a host that shows a live count.
     pub fn word_count(&self) -> usize {
         fn count(block: &Block, total: &mut usize) {
             *total += block.own_text().split_whitespace().count();
@@ -396,7 +326,6 @@ impl Document {
         total
     }
 
-    /// Headings in document order, for the outline.
     pub fn outline(&self) -> Vec<Heading> {
         self.all_blocks()
             .into_iter()
@@ -412,7 +341,6 @@ impl Document {
     }
 }
 
-/// One entry of the document outline.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Heading {
     pub id: BlockId,
@@ -420,7 +348,6 @@ pub struct Heading {
     pub text: String,
 }
 
-/// The highest block id already inside a kind's nested blocks, if any.
 fn kind_max_id(kind: &BlockKind) -> Option<BlockId> {
     let nested: Vec<&Block> = match kind {
         BlockKind::Quote { blocks } => blocks.iter().collect(),
@@ -444,9 +371,6 @@ fn document_block(ids: &mut IdGenerator, kind: BlockKind) -> Block {
     Block::new(ids.next_id(), kind)
 }
 
-/// Hands every block in a tree a fresh id, depth first. A free function
-/// rather than a method so the recursion can hold the generator without
-/// holding the document.
 fn adopt_blocks(ids: &mut IdGenerator, blocks: Vec<Block>) -> Vec<Block> {
     let mut out = Vec::with_capacity(blocks.len());
     for mut block in blocks {

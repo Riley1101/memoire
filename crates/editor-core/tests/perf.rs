@@ -1,12 +1,12 @@
 //! Where the time goes on one keystroke.
 //!
 //! Not a benchmark harness — a test that prints numbers, so
-//! `cargo test --release --test perf -- --nocapture` answers "is the engine the
+//! `cargo test --release --test perf -- --ignored --nocapture` answers "is the engine the
 //! problem?" without adding a dependency. The shape of a real document matters
 //! more than the precision here: 800 blocks, ~116k characters, matching what
 //! the spike measured in the app.
 
-use editor_core::{markdown, BlockKind, Document, Editor, EditorCommand, SelectionRange};
+use editor_core::{BlockKind, Document, Editor, EditorCommand, SelectionRange, markdown};
 use std::time::Instant;
 
 fn big_document() -> String {
@@ -19,7 +19,6 @@ fn big_document() -> String {
 }
 
 fn time<T>(label: &str, iterations: usize, mut work: impl FnMut() -> T) -> f64 {
-    // One warm-up, then the median of `iterations` runs.
     work();
     let mut times = Vec::with_capacity(iterations);
     for _ in 0..iterations {
@@ -35,6 +34,7 @@ fn time<T>(label: &str, iterations: usize, mut work: impl FnMut() -> T) -> f64 {
 }
 
 #[test]
+#[ignore = "prints timings; run with --release --ignored --nocapture"]
 fn where_one_keystroke_goes() {
     let source = big_document();
     println!(
@@ -73,6 +73,7 @@ fn where_one_keystroke_goes() {
 }
 
 #[test]
+#[ignore = "prints timings; run with --release --ignored --nocapture"]
 fn a_small_document_is_not_the_problem() {
     let mut editor = Editor::new(Document::from_kinds(
         "small.md",

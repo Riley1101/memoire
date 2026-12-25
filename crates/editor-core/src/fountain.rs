@@ -33,10 +33,8 @@ use crate::ids::IdGenerator;
 use crate::inline::{Inline, InlineContent, MarkSet};
 use crate::node::{Block, BlockKind, ScriptElement};
 
-/// The front matter value that makes a writing a screenplay.
 pub const FORMAT: &str = "screenplay";
 
-/// Whether a document is a screenplay, by its front matter.
 pub fn is_screenplay(document: &Document) -> bool {
     document
         .metadata
@@ -46,14 +44,8 @@ pub fn is_screenplay(document: &Document) -> bool {
         .is_some_and(|format| is_screenplay_format(format))
 }
 
-/// Whether a front matter `format` value names a screenplay.
-/// The body a new screenplay starts with: `FADE IN:` and an empty scene
-/// heading.
 pub const STARTER: &str = "FADE IN:\n\n.\n";
 
-/// Whether nothing has been written yet, so the writer may still choose what
-/// it is: one empty paragraph with no `format` of its own, or a screenplay
-/// exactly as it starts.
 pub fn is_untouched(document: &Document) -> bool {
     let blocks = document.blocks();
     if is_screenplay(document) {
@@ -73,8 +65,6 @@ pub fn is_untouched(document: &Document) -> bool {
             BlockKind::Paragraph { content } if content.is_empty()))
 }
 
-/// The file of an untouched writing turned into a screenplay or back into
-/// prose. Whatever else its front matter says is kept.
 pub fn choose_format(text: &str, screenplay: bool) -> String {
     let (front, _) = crate::markdown::split_frontmatter(text);
     let mut fields: Vec<String> = front
@@ -106,10 +96,6 @@ pub fn is_screenplay_format(format: &str) -> bool {
     format.eq_ignore_ascii_case(FORMAT) || format.eq_ignore_ascii_case("fountain")
 }
 
-// --- parsing ----------------------------------------------------------------
-
-/// Parses a Fountain body (no front matter) into script blocks. An empty
-/// body is one empty line of action, somewhere for the caret to go.
 pub fn parse_blocks(body: &str, ids: &mut IdGenerator) -> Vec<Block> {
     let body = body.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = body.split('\n').collect();
@@ -133,53 +119,49 @@ pub fn parse_blocks(body: &str, ids: &mut IdGenerator) -> Vec<Block> {
         let after_blank = blank(at + 1);
         let trimmed = line.trim();
 
-        // A character cue: a name in capitals, its speech on the next line.
-        if before_blank && !after_blank {
-            if let Some(name) = character_cue(trimmed) {
-                push(ScriptElement::Character, parse_inline(name));
-                at += 1;
-                let mut speech: Vec<&str> = Vec::new();
-                let flush =
-                    |speech: &mut Vec<&str>, push: &mut dyn FnMut(ScriptElement, InlineContent)| {
-                        if !speech.is_empty() {
-                            push(ScriptElement::Dialogue, lines_to_inline(speech));
-                            speech.clear();
-                        }
-                    };
-                while at < lines.len() && !lines[at].trim().is_empty() {
-                    let text = lines[at].trim();
-                    if text.starts_with('(') && text.ends_with(')') {
-                        flush(&mut speech, &mut push);
-                        push(ScriptElement::Parenthetical, parse_inline(text));
-                    } else {
-                        speech.push(text);
+        if before_blank
+            && !after_blank
+            && let Some(name) = character_cue(trimmed)
+        {
+            push(ScriptElement::Character, parse_inline(name));
+            at += 1;
+            let mut speech: Vec<&str> = Vec::new();
+            let flush =
+                |speech: &mut Vec<&str>, push: &mut dyn FnMut(ScriptElement, InlineContent)| {
+                    if !speech.is_empty() {
+                        push(ScriptElement::Dialogue, lines_to_inline(speech));
+                        speech.clear();
                     }
-                    at += 1;
+                };
+            while at < lines.len() && !lines[at].trim().is_empty() {
+                let text = lines[at].trim();
+                if text.starts_with('(') && text.ends_with(')') {
+                    flush(&mut speech, &mut push);
+                    push(ScriptElement::Parenthetical, parse_inline(text));
+                } else {
+                    speech.push(text);
                 }
-                flush(&mut speech, &mut push);
-                continue;
-            }
-        }
-
-        // One line that is a heading, a transition or centred text.
-        if before_blank {
-            if let Some((element, text)) = single_line(trimmed, after_blank) {
-                push(element, parse_inline(text));
                 at += 1;
-                continue;
             }
+            flush(&mut speech, &mut push);
+            continue;
         }
 
-        // Action: the lines up to the next blank one, breaks kept.
+        if before_blank && let Some((element, text)) = single_line(trimmed, after_blank) {
+            push(element, parse_inline(text));
+            at += 1;
+            continue;
+        }
+
         let mut paragraph = Vec::new();
         while at < lines.len() && !lines[at].trim().is_empty() {
             paragraph.push(lines[at]);
             at += 1;
         }
-        if let Some(first) = paragraph.first_mut() {
-            if let Some(rest) = first.strip_prefix('!') {
-                *first = rest;
-            }
+        if let Some(first) = paragraph.first_mut()
+            && let Some(rest) = first.strip_prefix('!')
+        {
+            *first = rest;
         }
         push(ScriptElement::Action, lines_to_inline(&paragraph));
     }
@@ -196,7 +178,6 @@ pub fn parse_blocks(body: &str, ids: &mut IdGenerator) -> Vec<Block> {
     blocks
 }
 
-/// A line read as a character cue, without its forcing `@`.
 fn character_cue(line: &str) -> Option<&str> {
     if let Some(name) = line.strip_prefix('@') {
         return Some(name);
@@ -204,8 +185,6 @@ fn character_cue(line: &str) -> Option<&str> {
     looks_like_character(line).then_some(line)
 }
 
-/// Capitals, at least one letter, nothing lowercase outside an extension
-/// like `(cont'd)`, and not a transition.
 fn looks_like_character(line: &str) -> bool {
     let name = line.trim_end_matches('^').trim();
     let outside: String = {
@@ -231,11 +210,8 @@ fn looks_like_character(line: &str) -> bool {
         && scene_heading(line).is_none()
 }
 
-/// A scene heading, without its forcing `.`.
 fn scene_heading(line: &str) -> Option<&str> {
     if let Some(rest) = line.strip_prefix('.') {
-        // `...` is an ellipsis opening a line of action. A `.` on its own is
-        // a heading not yet written.
         return (!rest.starts_with('.')).then_some(rest);
     }
     let upper = line.to_uppercase();
@@ -254,7 +230,6 @@ fn looks_like_transition(line: &str) -> bool {
     line.ends_with("TO:") && !line.chars().any(char::is_lowercase)
 }
 
-/// The elements Fountain gives a line of its own.
 fn single_line(line: &str, after_blank: bool) -> Option<(ScriptElement, &str)> {
     if let Some(inner) = line.strip_prefix('>') {
         return Some(match inner.strip_suffix('<') {
@@ -274,7 +249,6 @@ fn single_line(line: &str, after_blank: bool) -> Option<(ScriptElement, &str)> {
     None
 }
 
-/// Lines of one element as inline content, a hard break between each.
 fn lines_to_inline(lines: &[&str]) -> InlineContent {
     let mut pieces = Vec::new();
     for (index, line) in lines.iter().enumerate() {
@@ -286,8 +260,6 @@ fn lines_to_inline(lines: &[&str]) -> InlineContent {
     InlineContent::new(pieces)
 }
 
-/// Fountain's emphasis: `*italic*`, `**bold**`, `***both***`, `\*` for a
-/// star. `_underline_` has no mark to be and stays as written.
 pub fn parse_inline(text: &str) -> InlineContent {
     let chars: Vec<char> = text.chars().collect();
     let mut pieces = Vec::new();
@@ -306,7 +278,6 @@ pub fn parse_inline(text: &str) -> InlineContent {
             at += 2;
             continue;
         }
-        // `/*` and `*/` fence the boneyard: stars, not emphasis.
         let fence = |at: usize| (at > 0 && chars[at - 1] == '/') || chars.get(at + 1) == Some(&'/');
         if c == '*' && !fence(at) {
             let stars = chars[at..].iter().take_while(|&&c| c == '*').count().min(3);
@@ -316,7 +287,6 @@ pub fn parse_inline(text: &str) -> InlineContent {
                 _ => MarkSet::BOLD.with(MarkSet::ITALIC),
             };
             let opening = !marks.contains(mark);
-            // Only a pair counts: an opening star needs a closing one ahead.
             let closes = !opening || {
                 let ahead: String = chars[at + stars..].iter().collect();
                 ahead.contains(&"*".repeat(stars))
@@ -339,29 +309,18 @@ pub fn parse_inline(text: &str) -> InlineContent {
     InlineContent::new(pieces)
 }
 
-// --- printing ---------------------------------------------------------------
-
-/// Prints script blocks as a Fountain body. Blocks that aren't script
-/// elements (a heading, say) print as the Markdown they are, which Fountain
-/// reads as a section or as action.
 pub fn blocks_to_fountain(blocks: &[Block]) -> String {
     let mut out = String::new();
     let mut previous: Option<ScriptElement> = None;
     for block in blocks {
         let element = block.kind.script_element();
-        // An empty line of action, speech or name has no spelling in
-        // Fountain: written out, it would end the speech around it or read
-        // back as something else. It's a line not yet written, so it's left
-        // out. (An empty heading, transition or parenthetical has a mark of
-        // its own and is kept.)
         if let BlockKind::Script {
             element: ScriptElement::Action | ScriptElement::Dialogue | ScriptElement::Character,
             content,
         } = &block.kind
+            && content.plain_text().trim().is_empty()
         {
-            if content.plain_text().trim().is_empty() {
-                continue;
-            }
+            continue;
         }
         let in_speech = matches!(
             element,
@@ -389,7 +348,6 @@ pub fn blocks_to_fountain(blocks: &[Block]) -> String {
     out
 }
 
-/// One element as Fountain, forced where it wouldn't read back as itself.
 fn element_line(element: ScriptElement, content: &InlineContent, in_speech: bool) -> String {
     let text = inline_to_fountain(content);
     let first = text.lines().next().unwrap_or("").trim();
@@ -423,8 +381,6 @@ fn element_line(element: ScriptElement, content: &InlineContent, in_speech: bool
             format!("({inner})")
         }
         ScriptElement::Dialogue => {
-            // A speech with no cue above it is action as far as Fountain can
-            // tell; and an empty line inside a speech would end it.
             if in_speech {
                 text.lines()
                     .map(|line| if line.trim().is_empty() { "  " } else { line })
@@ -438,22 +394,15 @@ fn element_line(element: ScriptElement, content: &InlineContent, in_speech: bool
     }
 }
 
-/// Action, with `!` in front when its first line would read as something
-/// else on its own: a heading, a transition, a cue, a forcing mark.
 fn force_action(text: String) -> String {
     let first = text.lines().next().unwrap_or("").trim();
     let ambiguous = scene_heading(first).is_some()
         || looks_like_transition(first)
         || first.starts_with(['@', '>', '!'])
         || (looks_like_character(first) && text.lines().count() > 1);
-    if ambiguous {
-        format!("!{text}")
-    } else {
-        text
-    }
+    if ambiguous { format!("!{text}") } else { text }
 }
 
-/// Inline content as Fountain: stars for emphasis, a newline for a break.
 pub fn inline_to_fountain(content: &InlineContent) -> String {
     let mut out = String::new();
     let mut open = MarkSet::NONE;
@@ -494,15 +443,8 @@ pub fn inline_to_fountain(content: &InlineContent) -> String {
     out
 }
 
-/// Lines on a script page between its margins: 11 inches less two of
-/// margin, at six lines to the inch, less the page number's.
 pub const LINES_PER_PAGE: usize = 54;
 
-/// How many pages the blocks fill, set as a script page sets them: each
-/// element wrapped at its own width (sixty characters for action, thirty-five
-/// for a speech), with the blank lines that go between them. An estimate —
-/// it doesn't keep a speech from breaking across pages — but the one a
-/// screenwriter means by "page count", about a minute of screen time each.
 pub fn page_estimate(blocks: &[Block]) -> f32 {
     let mut lines = 0usize;
     let mut previous_bottom = 0usize;
@@ -532,7 +474,6 @@ pub fn page_estimate(blocks: &[Block]) -> f32 {
     lines as f32 / LINES_PER_PAGE as f32
 }
 
-/// Lines `text` takes wrapped at `width` characters, breaking between words.
 fn wrapped_lines(text: &str, width: usize) -> usize {
     let mut lines = 1;
     let mut used = 0;
@@ -554,8 +495,6 @@ fn wrapped_lines(text: &str, width: usize) -> usize {
     lines
 }
 
-/// Text with its stars escaped, so they read back as stars, except where
-/// they fence the boneyard (`/*`, `*/`), which reads them as stars anyway.
 fn escape(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
@@ -570,10 +509,6 @@ fn escape(text: &str) -> String {
     out
 }
 
-/// Guesses the element a line of text is, from the text alone: what Return
-/// makes of an action line typed as `INT. KITCHEN - DAY` or `ADA`.
-/// A line typed with a Fountain mark that forces its element: the element
-/// and the char range of the line without the mark. `None` for a plain line.
 pub fn forced(text: &str) -> Option<(ScriptElement, usize, usize)> {
     let chars: Vec<char> = text.chars().collect();
     let lead = chars.iter().take_while(|c| c.is_whitespace()).count();
@@ -625,9 +560,6 @@ pub fn recognise(text: &str) -> Option<ScriptElement> {
     if line.starts_with('(') && line.ends_with(')') {
         return Some(ScriptElement::Parenthetical);
     }
-    // A short line in capitals is a name; a long one is shouted action, and
-    // one ending in a colon (`FADE IN:`) or a full stop or bang (`BOOM!`) is
-    // direction or a sound, not a name.
     if looks_like_character(line)
         && line.chars().count() <= 38
         && !line.ends_with([':', '.', '!', '?'])
@@ -772,7 +704,6 @@ And on Monday.
             inline_to_fountain(&content),
             "a *soft* and **loud** \\*star\\*"
         );
-        // A lone star is just a star.
         assert_eq!(parse_inline("5 * 3").plain_text(), "5 * 3");
     }
 
@@ -799,7 +730,6 @@ And on Monday.
                 )
             })
             .collect();
-        // 27 lines of action with 26 blank lines between them.
         let pages = page_estimate(&blocks);
         assert!((pages - 53. / 54.).abs() < 1e-4, "{pages}");
         assert_eq!(wrapped_lines(&"word ".repeat(30), 60), 3);

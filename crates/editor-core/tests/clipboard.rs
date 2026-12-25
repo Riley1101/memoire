@@ -2,7 +2,7 @@
 //! turns into when it arrives.
 
 use editor_core::{
-    markdown, BlockId, Editor, EditorCommand, EditorError, Fragment, Position, SelectionRange,
+    BlockId, Editor, EditorCommand, EditorError, Fragment, Position, SelectionRange, markdown,
 };
 
 fn open(source: &str) -> Editor {
@@ -41,8 +41,6 @@ fn paste(editor: &mut Editor, source: &str) {
         .unwrap();
 }
 
-// --- copy -------------------------------------------------------------------
-
 #[test]
 fn copying_part_of_a_block_keeps_its_marks_and_nothing_else() {
     let mut editor = open("She found the **letter** and read it.");
@@ -51,7 +49,6 @@ fn copying_part_of_a_block_keeps_its_marks_and_nothing_else() {
 
     let fragment = editor.copy().unwrap();
     assert!(matches!(fragment, Fragment::Inline { .. }));
-    // The bold survives the copy; the block it came from doesn't come with it.
     assert_eq!(fragment.to_markdown(), "**letter**");
     assert_eq!(fragment.to_plain_text(), "letter");
 }
@@ -62,8 +59,6 @@ fn copying_a_whole_block_keeps_the_block() {
     let id = block(&editor, 0);
     select(&mut editor, id, 0, 9);
 
-    // Selected exactly, so pasting it back has to put a heading in, not nine
-    // characters — which means the fragment is blocks, not inline.
     let fragment = editor.copy().unwrap();
     assert!(matches!(fragment, Fragment::Blocks { .. }));
     assert_eq!(fragment.to_markdown(), "## A heading");
@@ -92,15 +87,13 @@ fn copying_across_blocks_keeps_the_blocks_between_them() {
 fn copying_across_list_items_keeps_the_list() {
     let mut editor = open("- one\n- two\n- three");
     let list = &editor.document().blocks()[0];
-    let items: Vec<BlockId> = list.children().iter().map(|block| block.id).collect();
+    let items: Vec<BlockId> = list.children().map(|block| block.id).collect();
     select_across(
         &mut editor,
         Position::new(items[0], 0),
         Position::new(items[2], 5),
     );
 
-    // The container survives: this is a list of three items, not three loose
-    // paragraphs that happen to be next to each other.
     let fragment = editor.copy().unwrap();
     assert_eq!(fragment.to_markdown(), "- one\n- two\n- three");
 }
@@ -110,7 +103,6 @@ fn copying_part_of_a_list_keeps_only_the_items_it_reached() {
     let mut editor = open("- one\n- two\n- three\n- four");
     let items: Vec<BlockId> = editor.document().blocks()[0]
         .children()
-        .iter()
         .map(|block| block.id)
         .collect();
     select_across(
@@ -131,7 +123,6 @@ fn copying_inside_a_code_block_is_text_not_a_fence() {
 
     let fragment = editor.copy().unwrap();
     assert!(matches!(fragment, Fragment::Text { .. }));
-    // No escaping and no fence: a copy of code is the code.
     assert_eq!(fragment.to_markdown(), "fn main");
 }
 
@@ -171,8 +162,6 @@ fn copying_across_a_table_edge_is_refused() {
     assert!(matches!(editor.copy(), Err(EditorError::Unsupported(_))));
 }
 
-// --- cut --------------------------------------------------------------------
-
 #[test]
 fn a_cut_is_a_copy_and_a_delete() {
     let mut editor = open("She found the letter.");
@@ -188,8 +177,6 @@ fn a_cut_is_a_copy_and_a_delete() {
     assert_eq!(editor.document().plain_text(), "She found the .");
 }
 
-// --- paste ------------------------------------------------------------------
-
 #[test]
 fn pasting_a_sentence_leaves_the_block_it_lands_in_alone() {
     let mut editor = open("## A heading");
@@ -197,7 +184,6 @@ fn pasting_a_sentence_leaves_the_block_it_lands_in_alone() {
     caret(&mut editor, id, 12);
     paste(&mut editor, " and more");
 
-    // Still one heading, with its id: a run of characters is not a block.
     assert_eq!(editor.document().blocks().len(), 1);
     assert_eq!(block(&editor, 0), id);
     assert_eq!(
@@ -239,9 +225,6 @@ fn pasting_into_the_middle_of_a_sentence_does_not_leave_half_of_it_behind() {
     caret(&mut editor, id, 10);
     paste(&mut editor, "one\n\ntwo");
 
-    // Three blocks, not four: the first pasted paragraph joins the text before
-    // the caret, the text after it joins the last, and the block the caret was
-    // in keeps its id.
     assert_eq!(
         markdown::to_markdown(editor.document()),
         "She found one\n\ntwoit.\n"
@@ -294,7 +277,6 @@ fn pasting_into_a_code_block_is_text() {
     caret(&mut editor, id, 10);
     paste(&mut editor, "\n# not a heading");
 
-    // Still one code block, and the hash is code rather than a heading.
     assert_eq!(editor.document().blocks().len(), 1);
     assert_eq!(
         markdown::to_markdown(editor.document()),
@@ -334,7 +316,6 @@ fn pasting_leaves_the_caret_after_what_was_pasted() {
         "two"
     );
 
-    // Typing carries on from there rather than from where the paste began.
     editor.apply(EditorCommand::insert_text("!")).unwrap();
     assert_eq!(
         markdown::to_markdown(editor.document()),
@@ -378,7 +359,6 @@ fn pasting_ids_cannot_collide_with_ids_already_in_the_document() {
     unique.sort();
     unique.dedup();
     assert_eq!(ids.len(), unique.len(), "ids {ids:?} are not unique");
-    // The blocks that were already there kept theirs.
     for id in before {
         assert!(
             editor.document().block(id).is_some() || !ids.contains(&id),
@@ -386,8 +366,6 @@ fn pasting_ids_cannot_collide_with_ids_already_in_the_document() {
         );
     }
 }
-
-// --- round trip -------------------------------------------------------------
 
 #[test]
 fn a_copy_pasted_back_gives_back_what_was_copied() {
@@ -406,20 +384,15 @@ fn a_copy_pasted_back_gives_back_what_was_copied() {
     let copied = editor.copy().unwrap().to_markdown();
     assert_eq!(copied, source);
 
-    // Pasted into an empty document, it reads back as the same Markdown.
     let mut other = open("");
     let id = block(&other, 0);
     caret(&mut other, id, 0);
-    other
-        .apply(EditorCommand::InsertMarkdown(copied.clone()))
-        .unwrap();
+    other.apply(EditorCommand::InsertMarkdown(copied)).unwrap();
     assert_eq!(
         markdown::to_markdown(other.document()),
         format!("{source}\n")
     );
 }
-
-// --- edges ------------------------------------------------------------------
 
 #[test]
 fn pasting_a_divider_into_an_empty_document_leaves_somewhere_to_type() {
@@ -428,8 +401,6 @@ fn pasting_a_divider_into_an_empty_document_leaves_somewhere_to_type() {
     caret(&mut editor, id, 0);
     paste(&mut editor, "---");
 
-    // Nothing pasted holds text, and the empty paragraph it replaced is gone,
-    // so the caret has to land somewhere that still exists.
     let caret = editor.selection();
     assert!(
         editor.document().block(caret.head.block).is_some(),
@@ -479,8 +450,6 @@ fn pasting_a_table_into_prose_arrives_as_a_table() {
 
 #[test]
 fn pasting_what_a_word_processor_sends_is_text_not_syntax() {
-    // A paste from outside is Markdown as far as the engine is concerned, and
-    // most of what arrives has no syntax in it at all.
     let mut editor = open("");
     let id = block(&editor, 0);
     caret(&mut editor, id, 0);
@@ -502,14 +471,11 @@ fn pasting_nothing_but_a_space_still_puts_the_space_in() {
     assert_eq!(editor.document().blocks()[0].own_text(), "one ");
 }
 
-// --- several commands as one edit -------------------------------------------
-
 #[test]
 fn apply_all_undoes_in_one_step() {
     let mut editor = open("one two three");
     let id = block(&editor, 0);
 
-    // What replace-all sends: back to front, so earlier offsets stay valid.
     editor
         .apply_all(
             vec![
@@ -525,8 +491,6 @@ fn apply_all_undoes_in_one_step() {
         .unwrap();
     assert_eq!(editor.document().plain_text(), "ONE TWO THREE");
 
-    // One press, not three: undoing a replace-all one match at a time is not
-    // what anyone means by undo.
     editor.apply(EditorCommand::Undo).unwrap();
     assert_eq!(editor.document().plain_text(), "one two three");
 }
@@ -569,8 +533,6 @@ fn apply_all_reports_everything_it_touched() {
         )
         .unwrap();
 
-    // Both blocks, so the view redraws both rather than the one that happened
-    // to be last.
     assert!(change.blocks.contains(&first));
     assert!(change.blocks.contains(&second));
 }
@@ -601,8 +563,6 @@ fn apply_all_never_joins_the_edit_before_it() {
     editor
         .apply_at(EditorCommand::insert_text("!"), Some(1))
         .unwrap();
-    // A replace-all moments later, starting with a selection that records
-    // nothing: its edits are an entry of their own, not part of the typing.
     editor
         .apply_all(
             vec![
@@ -629,19 +589,16 @@ fn blocks_are_found_after_the_blocks_before_them_move() {
     let mut editor = open("one\n\ntwo\n\nthree");
     let (first, last) = (block(&editor, 0), block(&editor, 2));
     assert_eq!(editor.document().offset_text(last).unwrap(), "three");
-    // A new block above shifts every top-level index under it.
     select(&mut editor, first, 0, 0);
     editor.apply(EditorCommand::SplitBlock).unwrap();
     select(&mut editor, last, 5, 5);
     editor.apply(EditorCommand::insert_text("!")).unwrap();
     assert_eq!(editor.document().offset_text(last).unwrap(), "three!");
-    // And removing it shifts them back.
     editor.apply(EditorCommand::Undo).unwrap();
     editor.apply(EditorCommand::Undo).unwrap();
     select(&mut editor, last, 0, 0);
     editor.apply(EditorCommand::insert_text("and ")).unwrap();
     assert_eq!(editor.document().plain_text(), "one\n\ntwo\n\nand three");
-    // Nested under a quote, then out of it again.
     let two = block(&editor, 1);
     select(&mut editor, two, 0, 0);
     editor.apply(EditorCommand::WrapInQuote).unwrap();

@@ -8,21 +8,15 @@ pub type Result<T> = std::result::Result<T, EditorError>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorError {
-    /// The block is gone — a stale id from the frontend, or an undone edit.
     NoSuchBlock(BlockId),
-    /// The block holds no editable inline content (a code block, a rule).
     NotTextual(BlockId),
-    /// A block range outside the list it was meant to splice.
     OutOfRange {
         start: usize,
         end: usize,
         len: usize,
     },
-    /// The selection spans blocks and the command only handles one.
     MultiBlockSelection,
-    /// Nothing to undo or redo.
     NothingToDo,
-    /// Knowingly not implemented yet, with what is missing.
     Unsupported(&'static str),
 }
 

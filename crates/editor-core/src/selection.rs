@@ -18,7 +18,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Position {
     pub block: BlockId,
-    /// Offset in the block's inline content, counted in characters.
     pub offset: usize,
 }
 
@@ -28,7 +27,6 @@ impl Position {
     }
 }
 
-/// A selection: collapsed when anchor and head are equal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SelectionRange {
     pub anchor: Position,
@@ -47,7 +45,6 @@ impl SelectionRange {
         Self { anchor, head }
     }
 
-    /// A selection inside one block, from `start` to `end`.
     pub fn in_block(block: BlockId, start: usize, end: usize) -> Self {
         Self::new(Position::new(block, start), Position::new(block, end))
     }
@@ -56,10 +53,8 @@ impl SelectionRange {
         self.anchor == self.head
     }
 
-    /// Both ends in document order: the earlier one first.
     pub fn ordered(&self, document: &Document) -> (Position, Position) {
         let (a, h) = (self.anchor, self.head);
-        // In one block the offsets decide, with no need to walk the document.
         if a.block == h.block {
             return if a.offset <= h.offset { (a, h) } else { (h, a) };
         }
@@ -78,14 +73,10 @@ impl SelectionRange {
         }
     }
 
-    /// Whether both ends sit in the same block, the case every inline
-    /// operation in Phase 2 handles.
     pub fn is_within_one_block(&self) -> bool {
         self.anchor.block == self.head.block
     }
 
-    /// The selected range inside a single block, ordered. `None` when the
-    /// selection spans blocks.
     pub fn single_block_range(&self) -> Option<(BlockId, usize, usize)> {
         if !self.is_within_one_block() {
             return None;
@@ -98,13 +89,6 @@ impl SelectionRange {
         Some((self.anchor.block, start, end))
     }
 
-    /// Moves the selection after `block`'s range `start..end` was replaced
-    /// with `new_len` characters.
-    ///
-    /// A position inside the replaced range collapses to its end, which is
-    /// where a caret belongs after the text under it was rewritten; positions
-    /// after it shift by the length difference. Positions in other blocks are
-    /// untouched, which is the point of addressing blocks by id.
     pub fn map_after_replace(
         self,
         block: BlockId,
@@ -131,16 +115,10 @@ impl SelectionRange {
         }
     }
 
-    /// Clamps both ends to blocks that still exist and to offsets inside them,
-    /// after a structural change. Ends whose block is gone fall back to
-    /// `fallback`.
     pub fn clamp(self, document: &Document, fallback: Position) -> Self {
         self.clamp_with(document, || fallback)
     }
 
-    /// [`clamp`](Self::clamp), working out the fallback only when an end's
-    /// block is gone: finding one can mean walking the whole document, which
-    /// every command clamps against.
     pub fn clamp_with(self, document: &Document, fallback: impl FnOnce() -> Position) -> Self {
         let gone = |position: Position| document.block(position.block).is_none();
         let fallback = (gone(self.anchor) || gone(self.head)).then(fallback);

@@ -7,16 +7,7 @@ use gpui::{App, Menu, MenuItem, OsAction, actions};
 use crate::editor;
 use crate::shell;
 
-actions!(
-    app,
-    [
-        /// Saves the open writing and quits, publishing first if sync asks.
-        Quit,
-        Hide,
-        HideOthers,
-        ShowAll,
-    ]
-);
+actions!(app, [Quit, Hide, HideOthers, ShowAll,]);
 
 pub fn init(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
@@ -25,11 +16,10 @@ pub fn init(cx: &mut App) {
     set(cx);
 }
 
-/// Sets the menu bar, again whenever a setting changes what it lists.
 pub fn set(cx: &mut App) {
     let screenplays = cx
         .try_global::<crate::store::Store>()
-        .is_some_and(|store| store.screenplays());
+        .is_some_and(super::store::Store::screenplays);
     let file = [
         Some(MenuItem::action("New Writing", shell::NewWriting)),
         screenplays.then(|| MenuItem::action("New Screenplay", shell::NewScreenplay)),

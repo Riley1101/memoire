@@ -9,9 +9,8 @@ use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
-use super::{split_front_matter, Entity, EntityKind, MatchMode, Matcher};
+use super::{Entity, EntityKind, MatchMode, Matcher, split_front_matter};
 
-/// Capitalised for reasons other than being a name: they don't start one.
 const NOT_NAMES: &[&str] = &[
     "A",
     "About",
@@ -168,19 +167,14 @@ fn opens_quote(c: char) -> bool {
     matches!(c, '"' | '“' | '‘' | '(' | '[' | '—' | '–')
 }
 
-/// A word in a paragraph: its byte range, and whether a sentence (or a
-/// quotation) starts with it.
 struct Word<'a> {
     text: &'a str,
     start: usize,
     end: usize,
     starts_sentence: bool,
-    /// Only one space separates it from the word before.
     joined: bool,
 }
 
-/// The words of `paragraph`: letters, with apostrophes and hyphens inside
-/// them, a trailing possessive dropped.
 fn words(paragraph: &str) -> Vec<Word<'_>> {
     let mut out = Vec::new();
     let mut starts_sentence = true;
@@ -188,10 +182,7 @@ fn words(paragraph: &str) -> Vec<Word<'_>> {
     let mut chars = paragraph.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
         if !c.is_alphabetic() {
-            if ends_sentence(c) {
-                starts_sentence = true;
-            } else if opens_quote(c) {
-                // A quotation starts its own sentence, capitalised.
+            if ends_sentence(c) || opens_quote(c) {
                 starts_sentence = true;
             }
             gap.push(c);
@@ -231,14 +222,11 @@ fn words(paragraph: &str) -> Vec<Word<'_>> {
     out
 }
 
-/// A first capital and some lower case: "Brennan", not "I" or "OK".
 fn is_capitalised(word: &str) -> bool {
     let mut chars = word.chars();
     chars.next().is_some_and(char::is_uppercase) && chars.any(char::is_lowercase)
 }
 
-/// The paragraphs of a writing's body worth reading for names: headings
-/// capitalise every word, so they're left out.
 fn paragraphs(content: &str) -> impl Iterator<Item = &str> {
     let (_, body) = split_front_matter(content);
     body.split("\n\n")
@@ -246,28 +234,19 @@ fn paragraphs(content: &str) -> impl Iterator<Item = &str> {
         .filter(|p| !p.is_empty() && !p.starts_with('#'))
 }
 
-/// A name the writing uses that no entry has.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct NameCandidate {
     pub name: String,
-    /// How often it's used, in all.
     pub count: usize,
-    /// In how many writings.
     pub writings: usize,
-    /// What it most likely names, read off the words around it: "in
-    /// Varrow" is a place, "Brennan said" a person. A character when
-    /// nothing says otherwise.
     pub kind: EntityKind,
 }
 
-/// Before a name, a place: "in Varrow", "across the Reach". "At", "to" and
-/// "from" are left out, as people are looked at, talked to and heard from.
 const PLACE_BEFORE: &[&str] = &[
     "in", "into", "inside", "outside", "near", "across", "through", "toward", "towards", "beyond",
     "within", "reached", "visited",
 ];
 
-/// After a name, a person: "Brennan said".
 const PERSON_AFTER: &[&str] = &[
     "said",
     "says",
@@ -296,7 +275,6 @@ const PERSON_AFTER: &[&str] = &[
     "themself",
 ];
 
-/// Starting a name, a person: "Captain Dace", "Lady Vell".
 const TITLES: &[&str] = &[
     "mr",
     "mrs",
@@ -325,7 +303,6 @@ const TITLES: &[&str] = &[
     "mistress",
 ];
 
-/// Ending a name, a place: "Varrow Bay", "the Salt Road".
 const PLACE_NOUNS: &[&str] = &[
     "city",
     "town",
@@ -369,7 +346,6 @@ const PLACE_NOUNS: &[&str] = &[
     "tavern",
 ];
 
-/// Ending a name, a group: "the Tide Guild".
 const GROUP_NOUNS: &[&str] = &[
     "guild",
     "order",
@@ -399,9 +375,6 @@ fn one_of(word: &str, list: &[&str]) -> bool {
     list.contains(&word.to_lowercase().as_str())
 }
 
-/// The kind the words around one use of a name point to, if any: `run` is
-/// the name's words, `before` the word just ahead of it (past an article),
-/// `after` the word just after, each only if a single space away.
 fn kind_cue(
     paragraph: &str,
     run: &[Word],
@@ -421,7 +394,6 @@ fn kind_cue(
     if after.is_some_and(|w| one_of(w.text, PERSON_AFTER)) {
         return Some(EntityKind::Character);
     }
-    // "in Brennan's hand" is about Brennan, not a place.
     let possessive = ["'s", "’s"]
         .iter()
         .any(|s| paragraph[last.end..].starts_with(s));
@@ -431,7 +403,6 @@ fn kind_cue(
     None
 }
 
-/// The kind most uses point to; a character when none do.
 fn likeliest(votes: &[usize; 4]) -> EntityKind {
     const KINDS: [EntityKind; 4] = [
         EntityKind::Character,
@@ -457,16 +428,11 @@ fn vote_slot(kind: EntityKind) -> usize {
     }
 }
 
-/// Names used at least `min_count` times in `writings` that none of
-/// `entities` has as a name or alias, most used first. A name is a run of
-/// capitalised words seen at least once inside a sentence, so a word that is
-/// only capitalised because it starts one ("Tonight, …") isn't taken for one.
 pub fn unknown_names(
     entities: &[Entity],
     writings: &[(String, String)],
     min_count: usize,
 ) -> Vec<NameCandidate> {
-    // Every entry counts here, even one never found automatically.
     let probes: Vec<Entity> = entities
         .iter()
         .cloned()
@@ -508,7 +474,6 @@ pub fn unknown_names(
                     i += 1;
                     continue;
                 }
-                // A run of capitalised words, one space apart.
                 let mut j = i + 1;
                 while j < words.len() && words[j].joined && is_capitalised(words[j].text) {
                     j += 1;
@@ -516,7 +481,6 @@ pub fn unknown_names(
                 let mut run = &words[i..j];
                 let after = words.get(j).filter(|w| w.joined);
                 i = j;
-                // "Oh Brennan", "The Tide Guild": a leading common word isn't the name.
                 while let Some((first, rest)) = run.split_first() {
                     if is_not_name(first.text) {
                         run = rest;
@@ -534,7 +498,6 @@ pub fn unknown_names(
                 if name.chars().count() < 2 {
                     continue;
                 }
-                // The word ahead, past "the" or "a": "into the Reach".
                 let mut at = j - run.len();
                 let mut before = None;
                 while at > 0 && words[at].joined {
@@ -563,7 +526,6 @@ pub fn unknown_names(
         .filter(|(name, s)| {
             s.inside
                 && s.count >= min_count
-                // A single word written in lower case as often is a common word.
                 && (name.contains(' ')
                     || lower.get(&name.to_lowercase()).copied().unwrap_or(0) * 2 < s.count)
         })
@@ -574,8 +536,6 @@ pub fn unknown_names(
             kind: likeliest(&s.votes),
         })
         .collect();
-    // A run that only ever appears inside a longer one ("Tide" in "Tide
-    // Guild") is the longer name.
     let names: Vec<(String, usize)> = found.iter().map(|c| (c.name.clone(), c.count)).collect();
     found.retain(|c| {
         !names.iter().any(|(other, n)| {
@@ -586,18 +546,14 @@ pub fn unknown_names(
     found
 }
 
-/// A word close to one of an entry's names, used rarely: probably a typo.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct NearMiss {
     pub word: String,
-    /// The entry's name (or alias) word it's close to.
     pub meant: String,
     pub count: usize,
-    /// The writings it's in, in the order given.
     pub writings: Vec<String>,
 }
 
-/// Edits (insert, delete, change, swap two neighbours) between `a` and `b`.
 fn distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
@@ -622,9 +578,6 @@ fn distance(a: &str, b: &str) -> usize {
     d[a.len()][b.len()]
 }
 
-/// Capitalised words one edit from a word of the entry at `path`'s name or
-/// aliases, used far less than it: "Arya" for "Aria". Words that are another
-/// entry's, or that the writing also uses in lower case, are left alone.
 pub fn near_misses(
     entities: &[Entity],
     path: &str,
@@ -694,15 +647,16 @@ pub fn near_misses(
     found
 }
 
-/// Something about where an entry appears, chapter by chapter, worth a look.
-/// Chapters are indices into the counts given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum PresenceNote {
-    /// Last seen in `last`, with a good part of the story still to come.
-    Leaves { entry: usize, last: usize },
-    /// In every chapter but one.
-    OnlyMissing { entry: usize, chapter: usize },
-    /// Seen in `from`, then not again until `to`.
+    Leaves {
+        entry: usize,
+        last: usize,
+    },
+    OnlyMissing {
+        entry: usize,
+        chapter: usize,
+    },
     Gap {
         entry: usize,
         from: usize,
@@ -710,9 +664,6 @@ pub enum PresenceNote {
     },
 }
 
-/// Notes on `rows` (each entry's mentions per chapter, chapters in story
-/// order): who leaves early, who is missing from just one chapter, and who
-/// goes unseen for a long stretch. Too few chapters say nothing.
 pub fn presence_notes(rows: &[Vec<usize>]) -> Vec<PresenceNote> {
     let mut leaves = Vec::new();
     let mut missing = Vec::new();
@@ -731,10 +682,10 @@ pub fn presence_notes(rows: &[Vec<usize>]) -> Vec<PresenceNote> {
         if n - 1 - last >= long {
             leaves.push(PresenceNote::Leaves { entry, last });
         }
-        if present.len() == n - 1 {
-            if let Some(chapter) = (0..n).find(|i| row[*i] == 0) {
-                missing.push(PresenceNote::OnlyMissing { entry, chapter });
-            }
+        if present.len() == n - 1
+            && let Some(chapter) = (0..n).find(|i| row[*i] == 0)
+        {
+            missing.push(PresenceNote::OnlyMissing { entry, chapter });
         }
         if let Some((from, to)) = present
             .windows(2)
@@ -759,7 +710,10 @@ mod tests {
             scope: None,
             name: name.into(),
             kind: EntityKind::Character,
-            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+            aliases: aliases
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect(),
             summary: String::new(),
             fields: Vec::<Field>::new(),
             relationships: Vec::new(),
@@ -792,7 +746,6 @@ mod tests {
         assert_eq!(names, ["Brennan", "Tide Guild"]);
         assert_eq!(found[0].count, 4);
         assert_eq!(found[0].writings, 2);
-        // Once only, and sentence starters, aren't offered.
         assert!(!names.contains(&"Captain Dace") && !names.contains(&"Tonight"));
     }
 
@@ -811,7 +764,6 @@ mod tests {
         assert_eq!(kind("Brennan"), Some(EntityKind::Character));
         assert_eq!(kind("Tide Guild"), Some(EntityKind::Faction));
         assert_eq!(kind("Saltmere Bay"), Some(EntityKind::Location));
-        // Nothing to go on: a character.
         assert_eq!(kind("Ilse"), Some(EntityKind::Character));
     }
 
@@ -844,7 +796,6 @@ mod tests {
                 writings: vec!["Nine".into()],
             }]
         );
-        // Another entry's name is never a typo of this one's.
         let arya = entry("Arya", &[]);
         assert!(
             near_misses(&[aria.clone(), arya], &aria.path, &[writing("Nine", &text)]).is_empty()
@@ -854,13 +805,9 @@ mod tests {
     #[test]
     fn presence_notes_find_leaving_missing_and_gaps() {
         let rows = vec![
-            // In everything but chapter 8 (index 7).
             vec![3, 2, 4, 1, 2, 5, 6, 0, 2, 3, 1, 4],
-            // Gone after chapter 4.
             vec![2, 3, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0],
-            // Chapter 2, then not until 11.
             vec![0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 1],
-            // Too little to say anything.
             vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         ];
         assert_eq!(

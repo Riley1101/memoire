@@ -41,7 +41,7 @@ impl CodexScreen {
             }
             None => Hsla::from(c.muted_foreground).opacity(0.4),
         };
-        let binder = self.opens(
+        let binder = Self::opens(
             div()
                 .id("codex-binder")
                 .flex()
@@ -115,7 +115,6 @@ impl CodexScreen {
                 let mut row = library::row(
                     theme,
                     id_for("codex-entry", &entry.path),
-                    // No mark: the heading says the kind.
                     div().mr(px(-l.row_gap)).into_any_element(),
                     entry.name.clone(),
                 )
@@ -145,7 +144,7 @@ impl CodexScreen {
             );
         }
 
-        let new = self.opens(
+        let new = Self::opens(
             library::row(
                 theme,
                 "codex-new",

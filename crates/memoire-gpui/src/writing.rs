@@ -12,12 +12,10 @@ use crate::editor::{EditorView, SaveStatus};
 use crate::find_bar::{FindBar, FindBarEvent, FindNext, FindPrevious, OpenFind, OpenReplace};
 use crate::icons::IconName;
 use crate::stats::{StatsEvent, StatsPopover};
-use crate::store::Store;
+use crate::store::{Store, key};
 use crate::theme;
 use crate::ui::{Chrome, Tooltip, tb_btn};
 
-/// Paper's byline, as md-editor builds it: the folder, then when the writing
-/// was last modified (`Dec 15, 12:48 PM`).
 pub fn byline(path: &Path, content_dir: Option<&Path>) -> String {
     let modified = memoire_core::disk::metadata(path)
         .and_then(|m| m.modified())
@@ -43,52 +41,30 @@ pub fn byline(path: &Path, content_dir: Option<&Path>) -> String {
     }
 }
 
-/// How wide the window must be for the library to dock beside the screen;
-/// narrower, it opens over it as a sheet.
 pub const DOCK_WIDTH: f32 = 1024.;
 
-/// Whether the library panel docks beside a writing: the writer opened it
-/// (`libraryOpen`), and the window is wide enough. Home always docks it when
-/// there's room.
 pub fn docked_beside_writing(store: &Store, window: &gpui::Window) -> bool {
-    store.get("libraryOpen") == Some("true") && window.viewport_size().width >= px(DOCK_WIDTH)
+    store.flag(key::LIBRARY_OPEN) && window.viewport_size().width >= px(DOCK_WIDTH)
 }
 
 pub struct WritingScreen {
     editor: Entity<EditorView>,
-    /// The headings as dashes down the paper's right edge.
     toc: Entity<crate::toc_rail::TocRail>,
-    /// The history panel is open beside the paper.
     history_open: bool,
-    /// Redraws now and then, so "Saved 2 min ago" stays true.
     _tick: gpui::Task<()>,
-    /// Focus mode: the toolbar and the command bar fade out until the
-    /// pointer reaches them.
     focus_mode: bool,
-    /// Find in this writing. Kept once made, so it reopens on the last query
-    /// and options.
     find: Option<(Entity<FindBar>, gpui::Subscription)>,
     find_open: bool,
-    /// The word count last seen: what changes from it is today's writing.
-    /// Opening a writing doesn't count as writing it.
     counted: usize,
-    /// Words in the binder's other writings, for its goal.
     others: usize,
-    /// Word count and goals, while open.
     stats: Option<(Entity<StatsPopover>, gpui::Subscription)>,
-    /// Where the press that closed the popover from outside was: that same
-    /// press landing on the word count mustn't open it again.
     stats_closed_at: Option<gpui::Point<gpui::Pixels>>,
-    /// The toolbar's ⋯ menu (history, export) is open; and where the press
-    /// that closed it from outside was, as for the popover.
     more_open: bool,
     more_closed_at: Option<gpui::Point<gpui::Pixels>>,
 }
 
 impl WritingScreen {
     pub fn new(editor: Entity<EditorView>, cx: &mut Context<Self>) -> Self {
-        // The title and the word count follow the writing, and what's
-        // written goes on today's tally.
         cx.observe(&editor, |screen: &mut Self, editor, cx| {
             let words = editor.read(cx).word_count();
             if words != screen.counted {
@@ -127,12 +103,10 @@ impl WritingScreen {
         }
     }
 
-    /// Words in the binder's other writings, as the library read them.
     pub fn set_binder_words(&mut self, others: usize) {
         self.others = others;
     }
 
-    /// The word count's popover: words, characters, reading time and goals.
     fn toggle_stats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.stats.take().is_some() {
             self.editor.focus_handle(cx).focus(window, cx);
@@ -159,7 +133,6 @@ impl WritingScreen {
         cx.notify();
     }
 
-    /// ⌘F / ⌘⌥F: the find bar, made the first time.
     pub fn open_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         let bar = match &self.find {
             Some((bar, _)) => bar.clone(),
@@ -179,7 +152,6 @@ impl WritingScreen {
         cx.notify();
     }
 
-    /// Closes the bar, leaving the match it was on selected in the writing.
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find_open = false;
         self.editor
@@ -191,7 +163,6 @@ impl WritingScreen {
     fn find_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         match &self.find {
             Some((bar, _)) if self.find_open => bar.update(cx, |bar, cx| bar.step(forward, cx)),
-            // ⌘G with the bar closed opens it on the last query.
             _ => self.open_find(false, window, cx),
         }
     }
@@ -208,8 +179,7 @@ impl WritingScreen {
         cx.notify();
     }
 
-    /// The ⋯ menu under its button: the rarer things a writing does.
-    fn more_menu(&self, theme: &crate::theme::Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn more_menu(theme: &crate::theme::Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         use crate::ui::{menu, menu_item};
         let item = |id: &'static str,
                     label: &'static str,
@@ -278,9 +248,9 @@ impl Render for WritingScreen {
         let c = theme.colors();
         let l = theme.layout();
         let store = cx.global::<Store>();
-        let outline_open = store.get("outlineOpen") == Some("true");
+        let outline_open = store.flag(key::OUTLINE_OPEN);
         let docked = docked_beside_writing(store, window);
-        let library_open = store.get("libraryOpen") == Some("true") && !self.history_open;
+        let library_open = store.flag(key::LIBRARY_OPEN) && !self.history_open;
         let (name, words, selected, status, library_name, screenplay) = {
             let editor = self.editor.read(cx);
             (
@@ -293,10 +263,6 @@ impl Render for WritingScreen {
             )
         };
         let goal = crate::stats::active_goal(store, library_name.as_deref(), words);
-        // `saveLabel`, as a dot beside the title: muted while editing, green
-        // once saved, its words in the tooltip. A failed save is the one
-        // state that needs the writer, so it's spelled out and clicking it
-        // tries again.
         let failed = matches!(status, SaveStatus::Failed(_));
         let editor = self.editor.clone();
         let save_status: Option<gpui::AnyElement> = match &status {
@@ -310,9 +276,9 @@ impl Render for WritingScreen {
                         .text_size(px(12.))
                         .text_color(c.destructive)
                         .cursor_pointer()
-                        .hover(|l| l.underline())
+                        .hover(gpui::Styled::underline)
                         .on_click(move |_, _, cx| {
-                            editor.update(cx, |editor, cx| editor.save_if_dirty(cx));
+                            editor.update(cx, super::editor::EditorView::save_if_dirty);
                         })
                         .tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone())).into())
                         .child("Couldn’t save · Try again")
@@ -339,16 +305,12 @@ impl Render for WritingScreen {
             }
         };
 
-        // The paper's own toolbar: the library on the left, the writing's
-        // title in the middle, its panels and export on the right. Without
-        // the library docked it starts at 20px rather than the toolbar's own.
-        // A failed save keeps the chrome up even in focus mode: it needs the writer.
         let fade = self.focus_mode && !failed;
         let back = self
             .editor
             .read(cx)
             .folder()
-            .map_or("Home", |dir| dir.rsplit('/').next().unwrap_or(dir))
+            .map_or("Home", |dir| memoire_core::name::base(dir))
             .to_string();
         let toolbar = div()
             .id("toolbar")
@@ -358,7 +320,6 @@ impl Render for WritingScreen {
             .items_center()
             .gap(px(12.))
             .h(px(l.toolbar_height))
-            // Beside the docked library the toolbar keeps its own padding.
             .pl(px(if docked || self.history_open {
                 l.toolbar_pad_left
             } else {
@@ -382,7 +343,7 @@ impl Render for WritingScreen {
                             ),
                         )
                         .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(crate::actions::GoBack), cx)
+                            window.dispatch_action(Box::new(crate::actions::GoBack), cx);
                         })
                         .render(&theme),
                     )
@@ -392,10 +353,9 @@ impl Render for WritingScreen {
                             IconName::PanelLeft,
                             crate::keymap::with_hint("Library", &crate::actions::ToggleLibrary, cx),
                         )
-                        // Docked beside the paper, or open over it as a sheet.
                         .pressed(library_open)
                         .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(crate::actions::ToggleLibrary), cx)
+                            window.dispatch_action(Box::new(crate::actions::ToggleLibrary), cx);
                         })
                         .render(&theme),
                     ),
@@ -443,7 +403,7 @@ impl Render for WritingScreen {
                         )
                         .pressed(outline_open)
                         .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(crate::actions::ToggleScene), cx)
+                            window.dispatch_action(Box::new(crate::actions::ToggleScene), cx);
                         })
                         .render(&theme),
                     )
@@ -465,11 +425,9 @@ impl Render for WritingScreen {
                                     .render(&theme),
                             ),
                     )
-                    .children(self.more_open.then(|| self.more_menu(&theme, cx))),
+                    .children(self.more_open.then(|| Self::more_menu(&theme, cx))),
             );
 
-        // Floats over the last lines of the page, so the text shows through.
-        // The word count's popover, over the command bar.
         let stats = self.stats.as_ref().map(|(popover, _)| {
             div()
                 .absolute()
@@ -493,7 +451,6 @@ impl Render for WritingScreen {
                 div()
                     .id("command-pill")
                     .group("command-pill")
-                    // Its clicks are its own, not the writing's under it.
                     .occlude()
                     .when(fade, |pill| pill.opacity(0.).hover(|pill| pill.opacity(1.)))
                     .glass(&theme)
@@ -504,8 +461,6 @@ impl Render for WritingScreen {
                     .px(px(4.))
                     .rounded_full()
                     .meta(&theme)
-                    // A screenplay's element at the caret, and how long the
-                    // script runs: a page is about a minute on screen.
                     .when_some(screenplay, |pill, (element, pages)| {
                         let pages = if pages < 1. {
                             let eighths = (pages * 8.).ceil().max(1.) as u32;
@@ -580,17 +535,15 @@ impl Render for WritingScreen {
                                 if screen.stats_closed_at.take() == Some(event.position) {
                                     return;
                                 }
-                                screen.toggle_stats(window, cx)
+                                screen.toggle_stats(window, cx);
                             }),
                         ),
                     )
                     .child(
                         div()
                             .id("commands")
-                            // Shown on the pill's hover: the count is what
-                            // stays on the page.
                             .hidden()
-                            .group_hover("command-pill", |s| s.flex())
+                            .group_hover("command-pill", gpui::Styled::flex)
                             .items_center()
                             .h(px(32.))
                             .px(px(12.))
@@ -599,7 +552,7 @@ impl Render for WritingScreen {
                             .text_color(c.foreground)
                             .raised(&theme)
                             .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(crate::actions::OpenPalette), cx)
+                                window.dispatch_action(Box::new(crate::actions::OpenPalette), cx);
                             })
                             .child(
                                 crate::keymap::hint(&crate::actions::OpenPalette, cx)
@@ -608,7 +561,6 @@ impl Render for WritingScreen {
                     ),
             );
 
-        // The paper, laid on the shell's desk.
         div()
             .lifted(&theme)
             .relative()
@@ -623,19 +575,15 @@ impl Render for WritingScreen {
             .on_action(
                 cx.listener(|screen, _: &OpenFind, window, cx| screen.open_find(false, window, cx)),
             )
-            .on_action(
-                cx.listener(|screen, _: &OpenReplace, window, cx| {
-                    screen.open_find(true, window, cx)
-                }),
-            )
+            .on_action(cx.listener(|screen, _: &OpenReplace, window, cx| {
+                screen.open_find(true, window, cx);
+            }))
             .on_action(
                 cx.listener(|screen, _: &FindNext, window, cx| screen.find_step(true, window, cx)),
             )
             .on_action(cx.listener(|screen, _: &FindPrevious, window, cx| {
-                screen.find_step(false, window, cx)
+                screen.find_step(false, window, cx);
             }))
-            // Escape the writing didn't want closes the find bar before it
-            // reaches the shell (focus mode, the library sheet).
             .on_action(
                 cx.listener(|screen, _: &crate::editor::Dismiss, window, cx| {
                     if screen.find_open {

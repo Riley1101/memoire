@@ -46,9 +46,7 @@ impl Node {
 
 #[derive(Default)]
 struct Disk {
-    /// Every folder and file but the root, which is always there.
     nodes: BTreeMap<PathBuf, Node>,
-    /// Paths changed since the changes were last taken.
     changed: BTreeSet<PathBuf>,
     on_change: Option<Rc<dyn Fn()>>,
 }
@@ -57,21 +55,16 @@ thread_local! {
     static DISK: RefCell<Disk> = RefCell::default();
 }
 
-/// One path's state, to keep: `None` when it was deleted.
 pub struct Change {
     pub path: String,
     pub entry: Option<Entry>,
 }
 
-/// A folder or file as it is kept: `bytes` is `None` for a folder.
 pub struct Entry {
     pub bytes: Option<Vec<u8>>,
-    /// Milliseconds since 1970.
     pub modified: f64,
 }
 
-/// Fills the disk with what was kept, before anything reads it. A file's
-/// folders needn't be listed: they are made with it.
 pub fn mount(entries: impl IntoIterator<Item = (String, Entry)>) {
     DISK.with_borrow_mut(|disk| {
         for (path, entry) in entries {
@@ -99,14 +92,10 @@ pub fn mount(entries: impl IntoIterator<Item = (String, Entry)>) {
     });
 }
 
-/// Called when a change gives the disk something new to keep: not again for
-/// a path already waiting, whose latest state is what will be taken. Called
-/// with the disk free to read.
 pub fn on_change(notify: impl Fn() + 'static) {
     DISK.with_borrow_mut(|disk| disk.on_change = Some(Rc::new(notify)));
 }
 
-/// What changed since the last time, each path once, parents before children.
 pub fn take_changes() -> Vec<Change> {
     DISK.with_borrow_mut(|disk| {
         std::mem::take(&mut disk.changed)
@@ -131,13 +120,10 @@ pub fn take_changes() -> Vec<Change> {
     })
 }
 
-/// Paths whose changes couldn't be kept: taken again with the next changes.
-/// Not news by themselves, or a disk that won't take them would be asked
-/// again and again.
 pub fn not_kept(paths: impl IntoIterator<Item = String>) {
     DISK.with_borrow_mut(|disk| {
         disk.changed
-            .extend(paths.into_iter().map(|path| normal(Path::new(&path))))
+            .extend(paths.into_iter().map(|path| normal(Path::new(&path))));
     });
 }
 
@@ -146,8 +132,6 @@ fn millis(time: SystemTime) -> f64 {
         .map_or(0., |d| d.as_millis() as f64)
 }
 
-/// The path made absolute and plain: no `.`, no `..`, no trailing slash.
-/// A relative path is taken from the root, there being no other directory.
 fn normal(path: &Path) -> PathBuf {
     let mut out = PathBuf::from("/");
     for component in path.components() {
@@ -162,8 +146,6 @@ fn normal(path: &Path) -> PathBuf {
     out
 }
 
-/// A [`normal`] path written with `/`, as the browser keeps it, on any
-/// platform (Windows would write `\`; the tests run there too).
 fn slashed(path: &Path) -> String {
     let names: Vec<_> = path
         .components()
@@ -182,7 +164,6 @@ fn not_found(path: &Path) -> Error {
     )
 }
 
-/// Reads or changes the disk; a change says so once the disk is free.
 fn with<T>(change: impl FnOnce(&mut Disk) -> Result<T>) -> Result<T> {
     let (result, notify) = DISK.with_borrow_mut(|disk| {
         let before = disk.changed.len();
@@ -212,7 +193,6 @@ impl Disk {
         matches!(self.node(path), Some(Node::Dir { .. }))
     }
 
-    /// The parent must be a folder, as on a real disk.
     fn parent_is_dir(&self, path: &Path) -> Result<()> {
         match path.parent() {
             Some(parent) if self.is_dir(parent) => Ok(()),
@@ -229,7 +209,6 @@ impl Disk {
         self.nodes.insert(path, node);
     }
 
-    /// `path` and everything under it.
     fn subtree(&self, path: &Path) -> Vec<PathBuf> {
         self.nodes
             .range(path.to_path_buf()..)
@@ -308,12 +287,10 @@ pub fn write(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> Result<()> {
     })
 }
 
-/// Every write here is whole or not at all.
 pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
     write(path, contents)
 }
 
-/// A new file: an error, not an overwrite, if one is already there.
 pub fn write_new(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
     if exists(path) {
         return Err(Error::new(
@@ -420,8 +397,6 @@ pub fn remove_dir_all(path: impl AsRef<Path>) -> Result<()> {
     })
 }
 
-/// A file or a folder and all in it, to a new name. Over a file, or an
-/// empty folder, it replaces it, as on Unix.
 pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<()> {
     let (from, to) = (normal(from.as_ref()), normal(to.as_ref()));
     with(|disk| {
@@ -493,7 +468,6 @@ pub fn metadata(path: impl AsRef<Path>) -> Result<Metadata> {
     })
 }
 
-/// A folder's entries, in name order.
 pub fn read_dir(path: impl AsRef<Path>) -> Result<ReadDir> {
     let path = normal(path.as_ref());
     DISK.with_borrow(|disk| match disk.node(&path) {
@@ -568,10 +542,6 @@ impl Metadata {
         !self.dir
     }
 
-    pub fn is_symlink(&self) -> bool {
-        false
-    }
-
     #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> u64 {
         self.len
@@ -599,10 +569,6 @@ impl FileType {
     pub fn is_file(&self) -> bool {
         !self.dir
     }
-
-    pub fn is_symlink(&self) -> bool {
-        false
-    }
 }
 
 #[cfg(test)]
@@ -625,7 +591,6 @@ mod tests {
 
     #[test]
     fn behaves_as_a_disk() {
-        // A file needs its folder, as on a real disk.
         assert_eq!(
             write("/lib/Novel/a.md", "x").unwrap_err().kind(),
             ErrorKind::NotFound
@@ -641,7 +606,6 @@ mod tests {
         assert_eq!(metadata("/lib/Novel/b.md").unwrap().len(), 3);
         assert!(write_new(Path::new("/lib/Novel/a.md"), "again").is_err());
 
-        // A folder moves with all in it.
         rename("/lib/Novel", "/lib/Book").unwrap();
         assert_eq!(read_to_string("/lib/Book/a.md").unwrap(), "one");
         assert!(!exists("/lib/Novel/a.md"));

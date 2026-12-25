@@ -58,32 +58,20 @@ pub mod writing;
 use gpui::App;
 use std::borrow::Cow;
 
-/// Source Serif 4 is the writing face.
-/// Shipped with the binary so prose looks the same on every machine.
 pub fn load_fonts(cx: &App) {
     let fonts = vec![
         Cow::Borrowed(include_bytes!("../assets/fonts/source-serif4-normal.ttf").as_slice()),
         Cow::Borrowed(include_bytes!("../assets/fonts/source-serif4-italic.ttf").as_slice()),
-        // Static instances of the variable font: GPUI doesn't apply a variable
-        // font's weight axis, so bold and semibold need faces of their own.
         Cow::Borrowed(include_bytes!("../assets/fonts/source-serif4-medium.ttf").as_slice()),
         Cow::Borrowed(include_bytes!("../assets/fonts/source-serif4-semibold.ttf").as_slice()),
         Cow::Borrowed(include_bytes!("../assets/fonts/source-serif4-bold.ttf").as_slice()),
-        // Its 700 italic, cut at the same 14pt optical size as the others.
         Cow::Borrowed(include_bytes!("../assets/fonts/source-serif4-bold-italic.ttf").as_slice()),
-        // Public Sans ships one variable upright face; these are its 400, 600
-        // and 700 instances. The web app has no italic either (WebKit slants it).
         Cow::Borrowed(include_bytes!("../assets/fonts/public-sans-regular.ttf").as_slice()),
         Cow::Borrowed(include_bytes!("../assets/fonts/public-sans-semibold.ttf").as_slice()),
         Cow::Borrowed(include_bytes!("../assets/fonts/public-sans-bold.ttf").as_slice()),
-        // Paper's title and headings (`--font-writer-heading`): h1 and h2 at
-        // 400, the title, h3 and h4 at 600.
         Cow::Borrowed(include_bytes!("../assets/fonts/playfair-display-regular.ttf").as_slice()),
         Cow::Borrowed(include_bytes!("../assets/fonts/playfair-display-semibold.ttf").as_slice()),
-        // `--font-mono`: code, at 400.
         Cow::Borrowed(include_bytes!("../assets/fonts/jetbrains-mono-regular.ttf").as_slice()),
-        // A screenplay's page: Courier, as every script is set, in the cut
-        // drawn for screenwriters (OFL, see `courier-prime-OFL.txt`).
         Cow::Borrowed(include_bytes!("../assets/fonts/courier-prime-regular.ttf").as_slice()),
         Cow::Borrowed(include_bytes!("../assets/fonts/courier-prime-bold.ttf").as_slice()),
         Cow::Borrowed(include_bytes!("../assets/fonts/courier-prime-italic.ttf").as_slice()),
@@ -95,9 +83,6 @@ pub fn load_fonts(cx: &App) {
 
 pub use shell::Shell;
 
-/// The app, before its window opens, on the desktop and in a browser: its
-/// fonts, settings, spelling, theme and keys, and the library's version
-/// history.
 pub fn init(
     store: store::Store,
     content_dir: Option<&std::path::Path>,
@@ -112,8 +97,6 @@ pub fn init(
     keymap::bind(cx);
 }
 
-/// The version history, once anything deleted more than the retention
-/// period ago has gone for good, and its history with it.
 fn history(
     content_dir: Option<&std::path::Path>,
     history_dir: Option<&std::path::Path>,
@@ -137,15 +120,12 @@ fn history(
     versions
 }
 
-/// Starts the desktop app: the window, the library, files to open.
 #[cfg(feature = "desktop")]
 pub fn run() {
     use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, px, size};
     use gpui_platform::application;
 
     log::init();
-    // Files to open straight away ("Open with", or the command line). With
-    // the app already running they go to it, and this copy is done.
     let Some(open_with::Inbox {
         sender: opened,
         receiver: mut to_open,
@@ -153,21 +133,17 @@ pub fn run() {
     else {
         return;
     };
-    // The library's root, and where its version history is kept.
-    // A first launch writes the default config, and so has a library to
-    // write in; one that can't be read is said once the window is up.
-    let (config, config_error) = match memoire_core::load_config() {
+    let (config, config_error) = match memoire_core::config::AppConfig::load_or_create() {
         Ok(config) => (Some(config), None),
         Err(error) => {
             eprintln!("memoire-gpui: {error}");
-            (None, Some(error))
+            (None, Some(error.to_string()))
         }
     };
     let content_dir = config.as_ref().map(|c| c.content_directory.clone());
     let history_dir = config.map(|c| c.undotree_dir);
 
     let app = application().with_assets(icons::Assets);
-    // macOS hands files to the running app, at launch too.
     app.on_open_urls(move |urls| {
         let paths = open_with::paths_from_urls(&urls);
         if !paths.is_empty() {
@@ -175,7 +151,6 @@ pub fn run() {
         }
     });
     app.run(move |cx: &mut App| {
-        // The identifier the installed app has had since 0.3.
         cx.set_app_identity("com.memoire.app", "Memoire");
         init(
             store::Store::load(),
@@ -198,20 +173,15 @@ pub fn run() {
                     title: Some("Memoire".into()),
                     ..Default::default()
                 }),
-                // Matches the installed `memoire.desktop`, so the desktop
-                // shows the app's name and icon for its window.
                 app_id: Some("memoire".into()),
                 ..Default::default()
             },
             move |window, cx| {
-                // "System" follows the desktop going light or dark.
                 window
                     .observe_window_appearance(|_, cx| theme::refresh(cx))
                     .detach();
                 let shell = cx.new(|cx| shell::Shell::new(content_dir, history_dir, cx));
                 shell.update(cx, |shell, cx| shell.focus(window, cx));
-                // Each batch of files brings the window forward and opens:
-                // writings in the library as themselves, the rest in import.
                 let inbox = shell.downgrade();
                 window
                     .spawn(cx, async move |cx| {
@@ -226,8 +196,6 @@ pub fn run() {
                         }
                     })
                     .detach();
-                // Closing the window saves the writing that's open; one that
-                // can't be saved keeps the window open, its error showing.
                 let closing = shell.downgrade();
                 window.on_window_should_close(cx, move |_, cx| {
                     let saved = closing
@@ -238,7 +206,6 @@ pub fn run() {
                 shell
             },
         );
-        // Quitting saves first, as closing the window does.
         cx.spawn(async move |cx| match window.await {
             Ok(window) => {
                 cx.update(|cx| {

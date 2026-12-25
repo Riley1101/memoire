@@ -8,21 +8,14 @@
 
 use editor_core::ScriptElement;
 
-/// The column, in ems of Courier: sixty characters at 0.6em each.
 pub const COLUMN_EMS: f32 = 36.;
 
-/// Courier's leading on a script page: 12pt type on 12pt lines.
 pub const LEADING: f32 = 1.;
 
-/// An element's left indent and width in inches, `None` for the rest of the
-/// column. Transitions and centred text are placed by alignment instead.
 pub fn indent(element: ScriptElement) -> (f32, Option<f32>) {
     match element {
-        // 3.7 inches from the paper's edge.
         ScriptElement::Character => (2.2, None),
-        // 3.1 inches, to about 5.
         ScriptElement::Parenthetical => (1.6, Some(1.9)),
-        // 2.5 to 6.
         ScriptElement::Dialogue => (1.0, Some(3.5)),
         ScriptElement::SceneHeading
         | ScriptElement::Action
@@ -31,9 +24,6 @@ pub fn indent(element: ScriptElement) -> (f32, Option<f32>) {
     }
 }
 
-/// Blank lines above and below an element. Neighbours share the larger of
-/// the two, so a speech sits straight under its name and a scene heading
-/// gets two lines above it.
 pub fn lines_around(element: ScriptElement) -> (f32, f32) {
     match element {
         ScriptElement::SceneHeading => (2., 1.),
@@ -43,8 +33,6 @@ pub fn lines_around(element: ScriptElement) -> (f32, f32) {
     }
 }
 
-/// Whether a line of action is Fountain the page doesn't print: a section
-/// (`# Act One`), a synopsis (`= …`), a note (`[[…]]`) or the boneyard.
 pub fn is_aside(text: &str) -> bool {
     let text = text.trim_start();
     text.starts_with('#')
@@ -53,7 +41,6 @@ pub fn is_aside(text: &str) -> bool {
         || text.starts_with("/*")
 }
 
-/// What an empty element shows: its name, and the key that moves on.
 pub fn hint(element: ScriptElement) -> &'static str {
     match element {
         ScriptElement::SceneHeading => "INT. SCENE HEADING - DAY",

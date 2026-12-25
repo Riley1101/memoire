@@ -12,18 +12,11 @@ use crate::editor::EditorView;
 use crate::theme::{self, Theme};
 use crate::ui::{Chrome, mix};
 
-/// A rail of one dash says nothing a title doesn't.
 const MIN_HEADINGS: usize = 2;
-/// Dashes, and the gap between them.
 const ROW: f32 = 10.;
 const GAP: f32 = 8.;
-/// The most dashes the closed rail draws: a long book's two hundred
-/// chapters would be laid out every frame for the 22 that fit, so it shows a
-/// window of them round the one being read. The open list has them all.
 const MAX_DASHES: usize = 22;
 
-/// Which of `len` dashes the closed rail draws: all that fit, else a window
-/// with the one being read (`at`) in its middle, kept inside the list.
 fn dash_window(len: usize, at: Option<usize>) -> std::ops::Range<usize> {
     if len <= MAX_DASHES {
         return 0..len;
@@ -37,14 +30,12 @@ fn dash_window(len: usize, at: Option<usize>) -> std::ops::Range<usize> {
 
 pub struct TocRail {
     editor: Entity<EditorView>,
-    /// The list is open: the pointer reached the rail and hasn't left it.
     open: bool,
     _editor: Subscription,
 }
 
 impl TocRail {
     pub fn new(editor: Entity<EditorView>, cx: &mut Context<Self>) -> Self {
-        // Typing changes the headings; scrolling, the one being read.
         let observe = cx.observe(&editor, |_, _, cx| cx.notify());
         Self {
             editor,
@@ -85,8 +76,6 @@ impl Render for TocRail {
             let in_view = editor.heading_in_view(&headings);
             (headings, in_view)
         };
-        // Two levels down from the top one, and the one being read is the
-        // shown heading it falls under.
         let top = headings.iter().map(|h| h.level).min().unwrap_or(1);
         let active = in_view.and_then(|i| (0..=i).rev().find(|&j| headings[j].level <= top + 1));
         let shown: Vec<_> = headings
@@ -154,7 +143,6 @@ impl Render for TocRail {
                 .flex_col()
                 .items_end()
                 .gap(px(GAP))
-                // A little room round the dashes, so the pointer finds them.
                 .p(px(8.))
                 .children(
                     {
@@ -186,7 +174,6 @@ mod tests {
         assert_eq!(dash_window(200, None), 0..MAX_DASHES);
         assert_eq!(dash_window(200, Some(3)), 0..MAX_DASHES);
         assert_eq!(dash_window(200, Some(100)), 89..89 + MAX_DASHES);
-        // Near the end it stops at the last heading.
         assert_eq!(dash_window(200, Some(199)), 200 - MAX_DASHES..200);
     }
 }

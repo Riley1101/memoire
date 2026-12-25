@@ -7,11 +7,10 @@
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
-/// Past this the log starts afresh, the old one kept as `memoire.log.1`.
 const ROTATE_AT: u64 = 1024 * 1024;
 
 pub fn dir() -> Option<PathBuf> {
-    memoire_core::utils::get_app_dir()
+    memoire_core::paths::app_dir()
         .ok()
         .map(|dir| dir.join("logs"))
 }
@@ -20,8 +19,6 @@ pub fn file() -> Option<PathBuf> {
     dir().map(|dir| dir.join("memoire.log"))
 }
 
-/// Sends what the app reports to the log, unless there's a terminal to
-/// read it in, and has a panic say when and where. Call first thing.
 pub fn init() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -54,7 +51,6 @@ fn now() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
-/// Points the process's error stream at the log file, appending.
 fn redirect(path: &std::path::Path) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -71,9 +67,9 @@ fn redirect(path: &std::path::Path) -> std::io::Result<()> {
 }
 
 #[cfg(unix)]
+#[expect(unsafe_code, reason = "redirecting stderr needs dup2")]
 fn point_stderr_at(file: std::fs::File) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
-    // SAFETY: both are open descriptors; dup2 leaves `file`'s own to close.
     if unsafe { libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO) } == -1 {
         return Err(std::io::Error::last_os_error());
     }
@@ -81,13 +77,11 @@ fn point_stderr_at(file: std::fs::File) -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
+#[expect(unsafe_code, reason = "redirecting stderr needs SetStdHandle")]
 fn point_stderr_at(file: std::fs::File) -> std::io::Result<()> {
     use std::os::windows::io::IntoRawHandle;
     use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, SetStdHandle};
-    // The standard library asks for the handle on every write, so setting
-    // it is enough. The handle stays open for the life of the process.
     let handle = file.into_raw_handle();
-    // SAFETY: `handle` is an open file handle we own and never close.
     if unsafe { SetStdHandle(STD_ERROR_HANDLE, handle as _) } == 0 {
         return Err(std::io::Error::last_os_error());
     }

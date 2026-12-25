@@ -2,7 +2,7 @@
 //! apps.
 //!
 //! The crate depends on nothing but `serde`: no UI, no filesystem.
-//! Memorie is its first consumer, but nothing here knows that.
+//! Memoire is its first consumer, but nothing here knows that.
 //!
 //! ```text
 //!   EditorCommand ──▶ Editor ──▶ Transaction ──▶ Document ──▶ History
@@ -50,19 +50,20 @@
 //! # Ok::<(), editor_core::EditorError>(())
 //! ```
 
-pub mod command;
-pub mod document;
-pub mod editor;
-pub mod error;
+mod command;
+mod document;
+mod editor;
+mod error;
 pub mod fountain;
-pub mod fragment;
-pub mod history;
-pub mod ids;
-pub mod inline;
+mod fragment;
+pub mod frontmatter;
+mod history;
+mod ids;
+mod inline;
 pub mod markdown;
-pub mod node;
-pub mod selection;
-pub mod transaction;
+mod node;
+mod selection;
+mod transaction;
 
 pub use command::{Direction, EditorCommand};
 pub use document::{Document, DocumentMetadata, Frontmatter, Heading};
@@ -71,8 +72,8 @@ pub use error::{EditorError, Result};
 pub use fragment::Fragment;
 pub use history::{History, NodeIndex};
 pub use ids::{BlockId, DocumentId};
-pub use inline::{split_width, ImageNode, Inline, InlineContent, Link, MarkSet};
-pub use markdown::{parse, to_markdown, DocumentSource};
+pub use inline::{ImageNode, Inline, InlineContent, Link, MarkSet, split_width};
+pub use markdown::{DocumentSource, parse, to_markdown};
 pub use node::{
     Block, BlockKind, ColumnAlignment, ListItem, ScriptElement, TableCell, TableNode, TableRow,
 };

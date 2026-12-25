@@ -30,11 +30,9 @@ use crate::icons::{IconName, icon};
 use crate::toast::{self, Toast};
 use crate::ui::field::{FieldEvent, TextField};
 
-/// What a block painted last frame, for hit-testing and the caret.
 #[derive(Clone)]
 pub(super) enum Laid {
     Text(TextLayout),
-    /// A figure: where its picture (or the card standing in) is drawn.
     Figure(Bounds<Pixels>),
 }
 
@@ -47,14 +45,11 @@ impl Laid {
     }
 }
 
-/// A picture's size in pixels, read from its file's header once.
 pub(super) type Sizes = RefCell<HashMap<PathBuf, (f32, f32)>>;
 
-/// A picture on the web, as far as it has got.
 #[derive(Clone)]
 enum Web {
     Loading,
-    // The browser build fetches none yet.
     #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
     Ready {
         image: Arc<gpui::Image>,
@@ -64,8 +59,6 @@ enum Web {
 }
 
 thread_local! {
-    /// Pictures on the web by address, fetched or being fetched this run.
-    /// Only the UI thread touches it.
     static WEB: RefCell<HashMap<String, Web>> = RefCell::default();
 }
 
@@ -73,8 +66,6 @@ fn web_picture(address: &str) -> Option<Web> {
     WEB.with_borrow(|web| web.get(address).cloned())
 }
 
-/// Bytes `download` vouched for as `extension`, ready to draw, with their
-/// size in pixels.
 #[cfg(feature = "desktop")]
 fn ready(bytes: Vec<u8>, extension: &str) -> Option<Web> {
     let format = match extension {
@@ -95,32 +86,23 @@ fn ready(bytes: Vec<u8>, extension: &str) -> Option<Web> {
     })
 }
 
-/// Editing a figure's description: its block, and the field.
 pub(super) struct AltForm {
     pub block: BlockId,
     pub field: Entity<TextField>,
     _subscriptions: Vec<Subscription>,
 }
 
-/// A figure being resized: dragging either handle sets its width, kept
-/// centred, so the width is twice the pointer's distance from the middle.
 pub(super) struct Resize {
     block: BlockId,
     centre: Pixels,
-    /// The column it's a share of.
     measure: f32,
-    /// What it's drawn at now, in pixels.
     width: f32,
 }
 
-/// The tallest a figure is drawn at its own size, as a share of the window's
-/// height. A width the writer chose is kept whatever the height.
 const MAX_HEIGHT: f32 = 0.7;
 
-/// The narrowest a figure can be made, as a share of the column.
 const MIN_WIDTH: u8 = 10;
 
-/// The size buttons in a figure's menu: a label and the width it sets.
 pub(super) const SIZES: [(&str, Option<u8>); 4] = [
     ("Auto", None),
     ("Small", Some(33)),
@@ -128,18 +110,14 @@ pub(super) const SIZES: [(&str, Option<u8>); 4] = [
     ("Full", Some(100)),
 ];
 
-/// Gap between a picture and the caret bar beside it.
 const CARET_GAP: f32 = 4.;
 
 impl EditorView {
-    /// The file an image source points at, beside this writing.
     pub(super) fn image_file(&self, source: &str) -> Option<PathBuf> {
         let dir = self.path.as_deref()?.parent()?;
         memoire_core::images::resolve(dir, source)
     }
 
-    /// The picture's size in pixels, or `None` when there is no such file or
-    /// it isn't a picture.
     fn natural_size(&self, path: &Path) -> Option<(f32, f32)> {
         if let Some(size) = self.image_sizes.borrow().get(path) {
             return Some(*size);
@@ -157,9 +135,7 @@ impl EditorView {
         Some(size)
     }
 
-    /// Fetches a picture on the web, unless it has been already, and redraws
-    /// whatever shows it once it's here.
-    fn fetch_picture(&mut self, address: String, cx: &mut Context<Self>) {
+    fn fetch_picture(address: String, cx: &mut Context<Self>) {
         let started = WEB.with_borrow_mut(|web| {
             if web.contains_key(&address) {
                 return false;
@@ -182,10 +158,9 @@ impl EditorView {
                 .and_then(|(bytes, extension)| ready(bytes, extension))
                 .unwrap_or(Web::Failed);
             WEB.with_borrow_mut(|web| web.insert(address, picture));
-            cx.update(|cx| cx.refresh_windows());
+            cx.update(gpui::App::refresh_windows);
         })
         .detach();
-        // The browser fetches no pictures for now: the figure says so.
         #[cfg(not(feature = "desktop"))]
         {
             WEB.with_borrow_mut(|web| web.insert(address, Web::Failed));
@@ -193,7 +168,6 @@ impl EditorView {
         }
     }
 
-    /// The figure selected whole, if the selection is just that.
     pub(super) fn selected_figure(&self) -> Option<BlockId> {
         let selection = self.editor.selection();
         let (anchor, head) = (selection.anchor, selection.head);
@@ -204,9 +178,6 @@ impl EditorView {
         (whole && block.figure().is_some()).then_some(head.block)
     }
 
-    /// A figure: the picture as wide as it is, up to the column, kept to
-    /// most of the window's height; its description under it; the caret a
-    /// bar at either side; a ring when it's selected.
     pub(super) fn render_figure(
         &self,
         block: &Block,
@@ -215,7 +186,6 @@ impl EditorView {
         em: f32,
     ) -> AnyElement {
         let prose = &frame.prose;
-        // What to draw and its size in pixels, or why it can't be.
         let mut fetch = None;
         let shown: Result<(ImageSource, (f32, f32)), &str> =
             match memoire_core::images::web_address(&image.source) {
@@ -237,7 +207,6 @@ impl EditorView {
                 },
             };
         let natural = shown.as_ref().ok().map(|(_, size)| *size);
-        // A width being dragged to, or the one chosen.
         let chosen = self
             .resize
             .as_ref()
@@ -272,7 +241,6 @@ impl EditorView {
         let whole = selected
             .as_ref()
             .is_some_and(|r| r.start == 0 && r.end == 1);
-        // Some other stretch of the writing is selected across it.
         let crossed = selected.is_some() && !whole;
         let has_caret = frame.head.block == id;
         let collapsed = frame.start.1 == frame.end.1;
@@ -284,7 +252,6 @@ impl EditorView {
         let reveal = frame.reveal_caret && has_caret;
         let typewriter = frame.lit.is_some();
         let list_state = self.list.clone();
-        // The picture shows through: a wash of the selection, and a ring.
         let (tint, ring, caret_color) = (prose.selection.opacity(0.3), frame.caret, frame.caret);
         let anchor = (has_caret && frame.popover).then(|| self.anchor.clone());
         let resizing = self.resize.as_ref().is_some_and(|r| r.block == id);
@@ -311,15 +278,13 @@ impl EditorView {
                     entity.update(cx, |view, cx| view.start_resize(id, measure, cx));
                 })
         };
-        // A popover hangs below the caption, not over it.
         let caption = if image.alt.is_empty() { 0. } else { em * 1.9 };
         let overlay = canvas(
             |_, _, _| {},
             move |bounds, _, window, cx| {
                 layouts.borrow_mut().insert(id, Laid::Figure(bounds));
-                // Fetched once it's on screen, not for a whole long writing.
                 if let Some(address) = fetch {
-                    entity.update(cx, |view, cx| view.fetch_picture(address, cx));
+                    entity.update(cx, |_, cx| Self::fetch_picture(address, cx));
                 }
                 if whole || crossed {
                     window.paint_quad(fill(bounds, tint).corner_radii(px(4.)));
@@ -412,10 +377,6 @@ impl EditorView {
             .into_any_element()
     }
 
-    // ----- adding pictures ------------------------------------------------
-
-    /// The content folder and this writing's name in it, which a picture's
-    /// home is worked out from.
     fn library_place(&self) -> Option<(PathBuf, String)> {
         let path = self.path.as_ref()?;
         let name = self.library_name.clone()?;
@@ -423,13 +384,11 @@ impl EditorView {
         Some((root.to_path_buf(), name))
     }
 
-    /// Copies a picture into the writing's images folder: its link, or why
-    /// not, said in a toast.
     fn store_image(&self, bytes: &[u8], hint: &str, cx: &mut Context<Self>) -> Option<String> {
         let Some((root, name)) = self.library_place() else {
-            toast::show(
-                Toast::error("Couldn't add the picture")
-                    .description("This writing isn't in your library."),
+            toast::error(
+                "Couldn't add the picture",
+                "This writing isn't in your library.",
                 cx,
             );
             return None;
@@ -437,17 +396,12 @@ impl EditorView {
         match memoire_core::images::save(&root, &name, bytes, hint) {
             Ok(link) => Some(link),
             Err(error) => {
-                toast::show(
-                    Toast::error("Couldn't add the picture").description(error.to_string()),
-                    cx,
-                );
+                toast::error("Couldn't add the picture", error, cx);
                 None
             }
         }
     }
 
-    /// Puts pictures in after the caret's block, each on a line of its own,
-    /// as one edit.
     fn insert_figures(&mut self, links: Vec<String>, cx: &mut Context<Self>) {
         let commands: Vec<EditorCommand> = links
             .into_iter()
@@ -458,31 +412,26 @@ impl EditorView {
         }
     }
 
-    /// A pasted picture (a screenshot, an image copied in a browser).
     pub(super) fn paste_image(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         if let Some(link) = self.store_image(bytes, "pasted", cx) {
             self.insert_figures(vec![link], cx);
         }
     }
 
-    /// Picture files, from a drop or the file picker.
     pub(super) fn add_image_files(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         let mut links = Vec::new();
         for path in paths {
             let hint = path.file_name().and_then(|n| n.to_str()).unwrap_or("image");
             match memoire_core::disk::read(path) {
                 Ok(bytes) => links.extend(self.store_image(&bytes, hint, cx)),
-                Err(error) => toast::show(
-                    Toast::error("Couldn't read that picture")
-                        .description(format!("{hint}: {error}")),
-                    cx,
-                ),
+                Err(error) => {
+                    toast::error("Couldn't read that picture", format!("{hint}: {error}"), cx);
+                }
             }
         }
         self.insert_figures(links, cx);
     }
 
-    /// Files dropped on the writing: the pictures go in where they landed.
     pub(super) fn drop_files(
         &mut self,
         paths: &gpui::ExternalPaths,
@@ -496,14 +445,11 @@ impl EditorView {
         self.add_image_files(paths.paths(), cx);
     }
 
-    /// "Insert image…": the system's file picker, then the pictures chosen.
     pub fn pick_images(&mut self, cx: &mut Context<Self>) {
-        self.choose_image(true, None, cx);
+        Self::choose_image(true, None, cx);
     }
 
-    /// Asks for pictures; with `replace`, one, to put in place of the
-    /// figure in that block.
-    fn choose_image(&mut self, multiple: bool, replace: Option<BlockId>, cx: &mut Context<Self>) {
+    fn choose_image(multiple: bool, replace: Option<BlockId>, cx: &mut Context<Self>) {
         let chosen = crate::files::pick(
             PathPromptOptions {
                 files: true,
@@ -516,15 +462,11 @@ impl EditorView {
         cx.spawn(async move |editor, cx| {
             let paths = match chosen.await {
                 Ok(Ok(Some(paths))) => paths,
-                // Closed without choosing.
                 Ok(Ok(None)) => return,
                 Ok(Err(error)) => {
                     let error = error.to_string();
                     cx.update(|cx| {
-                        toast::show(
-                            Toast::error("Couldn't open the file picker").description(error),
-                            cx,
-                        )
+                        toast::error("Couldn't open the file picker", error, cx);
                     });
                     return;
                 }
@@ -540,10 +482,6 @@ impl EditorView {
         .detach();
     }
 
-    // ----- a selected figure's menu -----------------------------------------
-
-    // ----- resizing -----------------------------------------------------------
-
     fn start_resize(&mut self, block: BlockId, measure: f32, cx: &mut Context<Self>) {
         let Some(Laid::Figure(bounds)) = self.layouts.borrow().get(&block).cloned() else {
             return;
@@ -558,8 +496,6 @@ impl EditorView {
         cx.notify();
     }
 
-    /// The pointer moved while resizing; a move with the button already up
-    /// (it was let go outside the window) ends it.
     pub(super) fn resize_move(&mut self, event: &gpui::MouseMoveEvent, cx: &mut Context<Self>) {
         if event.pressed_button != Some(gpui::MouseButton::Left) {
             return self.finish_resize(cx);
@@ -573,7 +509,6 @@ impl EditorView {
         cx.notify();
     }
 
-    /// Lets go of a resize: its width, as a share of the column, kept.
     pub(super) fn finish_resize(&mut self, cx: &mut Context<Self>) {
         let Some(resize) = self.resize.take() else {
             return;
@@ -585,7 +520,6 @@ impl EditorView {
         cx.notify();
     }
 
-    /// Draws the figure at `width` percent of the column, or its own size.
     pub(super) fn set_image_width(
         &mut self,
         block: BlockId,
@@ -609,16 +543,14 @@ impl EditorView {
         );
     }
 
-    /// The figure in `block` and what it shows.
     pub(super) fn figure_in(&self, block: BlockId) -> Option<ImageNode> {
         self.block(block)?.figure().cloned()
     }
 
-    pub(super) fn ask_replace_image(&mut self, block: BlockId, cx: &mut Context<Self>) {
-        self.choose_image(false, Some(block), cx);
+    pub(super) fn ask_replace_image(block: BlockId, cx: &mut Context<Self>) {
+        Self::choose_image(false, Some(block), cx);
     }
 
-    /// A new picture in the figure, keeping its description.
     fn replace_image(&mut self, block: BlockId, paths: &[PathBuf], cx: &mut Context<Self>) {
         let (Some(path), Some(mut image)) = (paths.first(), self.figure_in(block)) else {
             return;
@@ -627,10 +559,7 @@ impl EditorView {
         let bytes = match memoire_core::disk::read(path) {
             Ok(bytes) => bytes,
             Err(error) => {
-                toast::show(
-                    Toast::error("Couldn't read that picture").description(error.to_string()),
-                    cx,
-                );
+                toast::error("Couldn't read that picture", error, cx);
                 return;
             }
         };
@@ -648,8 +577,6 @@ impl EditorView {
         );
     }
 
-    /// The picture's file, in the system's file manager; a picture on the
-    /// web, in the browser.
     pub(super) fn reveal_image(&mut self, block: BlockId, cx: &mut Context<Self>) {
         let Some(image) = self.figure_in(block) else {
             return;
@@ -666,7 +593,6 @@ impl EditorView {
         }
     }
 
-    /// Takes the picture out, leaving its line.
     pub(super) fn remove_image(&mut self, block: BlockId, cx: &mut Context<Self>) {
         self.apply_all(
             vec![
@@ -677,7 +603,6 @@ impl EditorView {
         );
     }
 
-    /// Opens the description form on the figure in `block`.
     pub(super) fn edit_description(
         &mut self,
         block: BlockId,
@@ -699,8 +624,6 @@ impl EditorView {
                 }
                 _ => {}
             }),
-            // Focus went elsewhere in the app (not just away from the
-            // window, which hands it back): let the form go.
             cx.on_blur(&field.focus_handle(cx), window, |view, window, cx| {
                 let kept = view
                     .alt
@@ -739,7 +662,6 @@ impl EditorView {
             },
             cx,
         );
-        // Back to the figure, selected, as it was.
         self.select(
             Position::new(form.block, 0),
             Position::new(form.block, 1),
@@ -748,15 +670,11 @@ impl EditorView {
     }
 }
 
-/// The size a `width` × `height` picture is drawn at: its own, shrunk to fit
-/// `max_width` and `max_height`, never enlarged.
 fn fit(width: f32, height: f32, max_width: f32, max_height: f32) -> (f32, f32) {
     let scale = (max_width / width).min(max_height / height).min(1.);
     (width * scale, height * scale)
 }
 
-/// What stands in for a picture that can't be drawn, and why. Its
-/// description is the caption under it, as a picture's is.
 fn card(
     message: impl Into<SharedString>,
     (ground, muted, rule): (gpui::Hsla, gpui::Hsla, gpui::Hsla),

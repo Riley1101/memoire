@@ -24,18 +24,14 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// A version is stored in full at least this often along any branch.
 const KEYFRAME_INTERVAL: usize = 32;
 
 const INDEX_FILE: &str = "index.json";
 
-/// How one version's text is stored.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeData {
     Full(String),
-    /// The parent's text with its middle replaced: its first `keep_start`
-    /// bytes, then `insert`, then its last `keep_end` bytes.
     Delta {
         keep_start: usize,
         keep_end: usize,
@@ -43,24 +39,19 @@ pub enum NodeData {
     },
 }
 
-// Represents a single state in the history tree.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Node {
     pub data: NodeData,
     pub parent: Option<NodeIndex>,
     pub children: Vec<NodeIndex>,
 
-    // Milliseconds since the epoch. Histories written before this field
-    // existed have no timestamp, so the graph falls back to the version id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<i64>,
 
-    /// Kept alongside the data so the graph never has to rebuild versions.
     #[serde(default)]
     pub preview: String,
 }
 
-/// Milliseconds since the Unix epoch, for stamping a new version.
 fn now_millis() -> Option<i64> {
     web_time::SystemTime::now()
         .duration_since(web_time::UNIX_EPOCH)
@@ -68,13 +59,9 @@ fn now_millis() -> Option<i64> {
         .map(|d| d.as_millis() as i64)
 }
 
-/// First non-empty line of a version, trimmed and capped, so the graph can
-/// show what a version says without shipping the whole version over IPC.
-/// A front matter block (a scene's synopsis and status) isn't what it says:
-/// the preview starts after it.
 fn preview_of(content: &str) -> String {
     const MAX_CHARS: usize = 64;
-    let line = without_front_matter(content)
+    let line = editor_core::frontmatter::body(content)
         .lines()
         .map(str::trim)
         .find(|l| !l.is_empty())
@@ -87,26 +74,6 @@ fn preview_of(content: &str) -> String {
     out
 }
 
-/// `content` after its YAML front matter, if it opens with a closed block.
-fn without_front_matter(content: &str) -> &str {
-    let Some(rest) = content
-        .strip_prefix("---\n")
-        .or_else(|| content.strip_prefix("---\r\n"))
-    else {
-        return content;
-    };
-    let mut offset = 0;
-    for line in rest.split_inclusive('\n') {
-        offset += line.len();
-        if line.trim_end() == "---" {
-            return &rest[offset..];
-        }
-    }
-    content
-}
-
-/// The smallest single-span edit turning `old` into `new`. Both cut points
-/// land on char boundaries in both strings.
 fn delta(old: &str, new: &str) -> NodeData {
     let (a, b) = (old.as_bytes(), new.as_bytes());
 
@@ -151,38 +118,29 @@ fn apply(parent: &str, data: &NodeData) -> String {
     }
 }
 
-// Wrapping usize ensures we don't accidentally mix up integers with indices.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct NodeIndex(pub usize);
 
-// Represents the complete change history for a single file.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct History {
     pub nodes: Vec<Node>,
     pub current: Option<NodeIndex>,
 
-    // We skip serializing the redo_stack because it represents a "session" state,
-    // not the permanent data structure.
     #[serde(skip, default)]
     redo_stack: Vec<NodeIndex>,
 }
 
 impl History {
-    // Helper to get children sorted by their creation time (Index ID)
-    // Returns: Vec<NodeIndex> with the largest (newest) index first.
     pub fn get_latest_children(&self, node_index: NodeIndex) -> Vec<NodeIndex> {
         if node_index.0 >= self.nodes.len() {
             return Vec::new();
         }
 
         let mut children = self.nodes[node_index.0].children.clone();
-        // Sort by index descending. Since we only append to `nodes`,
-        // higher index = created later.
         children.sort_by(|a, b| b.cmp(a));
         children
     }
 
-    /// Rebuilds a version's text from the nearest full copy above it.
     pub fn content_of(&self, index: NodeIndex) -> Option<String> {
         let mut chain = Vec::new();
         let mut at = index;
@@ -206,7 +164,6 @@ impl History {
         self.content_of(self.current?)
     }
 
-    /// Versions since the last full copy on the way up from `index`, counting `index`.
     fn deltas_above(&self, index: NodeIndex) -> usize {
         let mut count = 0;
         let mut at = Some(index);
@@ -221,8 +178,6 @@ impl History {
         count
     }
 
-    /// Appends `content` as a child of the current version and moves to it.
-    /// Identical content is ignored.
     fn push(&mut self, content: &str, created_at: Option<i64>) -> bool {
         let parent = self.current;
         let parent_text = parent.and_then(|p| self.content_of(p));
@@ -233,7 +188,6 @@ impl History {
         let data = match (parent, &parent_text) {
             (Some(p), Some(text)) if self.deltas_above(p) + 1 < KEYFRAME_INTERVAL => {
                 match delta(text, content) {
-                    // A near-total rewrite: the delta saves nothing.
                     NodeData::Delta { insert, .. } if insert.len() >= content.len() => {
                         NodeData::Full(content.to_string())
                     }
@@ -252,32 +206,25 @@ impl History {
             preview: preview_of(content),
         });
 
-        // Link parent to this new child
         if let Some(p) = parent {
             self.nodes[p.0].children.push(new_index);
         }
 
         self.current = Some(new_index);
-        // Standard behavior: Clear linear redo stack when branching
         self.redo_stack.clear();
         true
     }
 }
 
-/// A node without its content, for drawing the history graph.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeSummary {
     pub parent: Option<NodeIndex>,
     pub children: Vec<NodeIndex>,
     pub created_at: Option<i64>,
-    /// A short excerpt, never the full version content.
     pub preview: String,
 }
 
-/// History shape without version contents. The graph shows only a short
-/// excerpt per version; shipping every full version over IPC on each save
-/// grows with the history.
 #[derive(Clone, Debug, Serialize)]
 pub struct HistorySummary {
     pub nodes: Vec<NodeSummary>,
@@ -302,7 +249,6 @@ impl From<&History> for HistorySummary {
     }
 }
 
-/// The single-file format written by older versions of the app.
 mod legacy {
     use super::NodeIndex;
     use serde::Deserialize;
@@ -330,8 +276,6 @@ mod legacy {
 
 impl From<legacy::History> for History {
     fn from(old: legacy::History) -> Self {
-        // Nodes are only ever appended, so every parent comes before its
-        // children and replaying them in order rebuilds the same tree.
         let mut history = History::default();
         for (i, node) in old.nodes.iter().enumerate() {
             history.current = node.parent.filter(|p| p.0 < i);
@@ -343,7 +287,6 @@ impl From<legacy::History> for History {
 }
 
 impl History {
-    /// Like `push`, but keeps identical versions so node indices survive migration.
     fn nodes_push_unchecked(&mut self, content: &str, created_at: Option<i64>) {
         if !self.push(content, created_at) {
             let parent = self.current;
@@ -367,10 +310,8 @@ impl History {
     }
 }
 
-/// Writes via a temp file + rename, so a crash mid-write can't leave a
-/// truncated file behind.
 fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
-    crate::fs::write_atomic(path, serde_json::to_vec(value).map_err(io::Error::other)?)
+    crate::disk::write_atomic(path, serde_json::to_vec(value).map_err(io::Error::other)?)
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> io::Result<T> {
@@ -380,18 +321,11 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> io::Result<T> {
 
 #[derive(Debug, Default)]
 pub struct UndoTree {
-    /// Where histories live. `None` keeps everything in memory (tests, or
-    /// when the directory could not be opened).
     dir: Option<PathBuf>,
-    /// Writing name -> history id (its file stem).
     index: HashMap<String, String>,
-    /// Histories loaded so far, by id.
     loaded: HashMap<String, History>,
     dirty: HashSet<String>,
     index_dirty: bool,
-    /// When each file was last read or written here. One that has changed
-    /// since was saved by another process (the other app, open at the same
-    /// time) and is read again before this one builds on it.
     seen: HashMap<PathBuf, web_time::SystemTime>,
 }
 
@@ -404,13 +338,9 @@ impl UndoTree {
         Self::default()
     }
 
-    /// Opens the history directory at `path`, migrating the old single-file
-    /// format if that is what is there.
     pub fn load(path: &Path) -> io::Result<Self> {
         let backup = path.with_extension("v1.json");
         if crate::disk::is_file(path) {
-            // Move the old file aside first: the directory takes its name,
-            // and the data stays safe if the migration below fails midway.
             fs::rename(path, &backup)?;
         }
         fs::create_dir_all(path)?;
@@ -443,14 +373,12 @@ impl UndoTree {
         Ok(tree)
     }
 
-    /// Writes the index and every history changed since the last save.
     pub fn save(&mut self) -> io::Result<()> {
         let Some(dir) = &self.dir else {
             self.dirty.clear();
             self.index_dirty = false;
             return Ok(());
         };
-        // Histories before the index, so the index never names a missing file.
         let dir = dir.clone();
         let ids: Vec<String> = self.dirty.iter().cloned().collect();
         for id in ids {
@@ -480,10 +408,6 @@ impl UndoTree {
         modified(path).is_some_and(|time| self.seen.get(path) != Some(&time))
     }
 
-    /// Takes in what another process saved since this one last looked: the
-    /// index, and any history read here that has no unsaved changes. Called
-    /// before every read or change, so neither app writes over the other's
-    /// versions from a stale copy.
     fn refresh(&mut self) {
         let Some(dir) = self.dir.clone() else {
             return;
@@ -507,12 +431,10 @@ impl UndoTree {
             .cloned()
             .collect();
         for id in stale {
-            // Read again, from disk, the next time it's needed.
             self.loaded.remove(&id);
         }
     }
 
-    /// The id for `name`, assigning a new one if it has no history yet.
     fn id_for(&mut self, name: &str) -> String {
         if let Some(id) = self.index.get(name) {
             return id.clone();
@@ -523,7 +445,6 @@ impl UndoTree {
         id
     }
 
-    /// The history with id `id`, read from disk the first time it is needed.
     fn loaded_mut(&mut self, id: &str) -> &mut History {
         if !self.loaded.contains_key(id) {
             let file = self.dir.as_ref().map(|dir| dir.join(format!("{id}.json")));
@@ -553,7 +474,6 @@ impl UndoTree {
         }
     }
 
-    /// Adds a change. If content is identical to current state, it is ignored.
     pub fn add_change(&mut self, file_name: &str, content: &str) {
         self.refresh();
         let id = self.id_for(file_name);
@@ -571,9 +491,6 @@ impl UndoTree {
         }
     }
 
-    /// Re-keys every entry under folder `old_prefix` to live under `new_prefix`
-    /// (both without trailing slash), so moving or renaming a folder keeps the
-    /// version history of every writing inside it.
     pub fn rename_prefix(&mut self, old_prefix: &str, new_prefix: &str) {
         self.refresh();
         let old_dir = format!("{old_prefix}/");
@@ -590,8 +507,6 @@ impl UndoTree {
         }
     }
 
-    /// Forgets the history of every writing under folder `prefix` (without
-    /// trailing slash): a folder deleted for good.
     pub fn drop_prefix(&mut self, prefix: &str) {
         self.refresh();
         let dir = format!("{prefix}/");
@@ -606,7 +521,6 @@ impl UndoTree {
         }
     }
 
-    /// Forgets `name`'s history, e.g. when another writing is renamed over it.
     fn drop_entry(&mut self, name: &str) {
         let Some(id) = self.index.remove(name) else {
             return;
@@ -619,12 +533,10 @@ impl UndoTree {
         }
     }
 
-    /// The folder the histories are kept in, if any.
     pub fn dir(&self) -> Option<&Path> {
         self.dir.as_deref()
     }
 
-    /// Every writing that has a history, by name.
     pub fn names(&self) -> Vec<String> {
         self.index.keys().cloned().collect()
     }
@@ -633,7 +545,6 @@ impl UndoTree {
         self.history_mut(file_name).map(|h| &*h)
     }
 
-    /// The text of `file_name`'s current version.
     pub fn current_content(&mut self, file_name: &str) -> Option<String> {
         self.get_history(file_name)?.current_content()
     }
@@ -643,7 +554,7 @@ impl UndoTree {
         let target_index = NodeIndex(target_node_index);
         let content = history.content_of(target_index)?;
         history.current = Some(target_index);
-        history.redo_stack.clear(); // Moving arbitrarily breaks linear redo
+        history.redo_stack.clear();
         self.mark_dirty(file_name);
         Some(content)
     }
@@ -663,8 +574,6 @@ impl UndoTree {
     pub fn redo_latest_branch(&mut self, file_name: &str) -> Option<String> {
         let history = self.history_mut(file_name)?;
 
-        // 1. Try session redo stack first, 2. otherwise the latest child of
-        // the current node.
         let target = match history.redo_stack.pop() {
             Some(redo_index) => redo_index,
             None => *history.get_latest_children(history.current?).first()?,
@@ -673,36 +582,6 @@ impl UndoTree {
         let content = history.content_of(target);
         self.mark_dirty(file_name);
         content
-    }
-
-    // Generate a Graphviz DOT string for visualization
-    pub fn to_dot(&mut self, file_name: &str) -> String {
-        let history = match self.get_history(file_name) {
-            Some(h) => h,
-            None => return String::new(),
-        };
-
-        let mut dot = String::from("digraph History {\n");
-        for (i, node) in history.nodes.iter().enumerate() {
-            let label: String = node.preview.chars().take(10).collect();
-
-            let color = if history.current == Some(NodeIndex(i)) {
-                "color=red, style=filled, fillcolor=pink"
-            } else {
-                ""
-            };
-
-            dot.push_str(&format!(
-                "  node{} [label=\"{}: {}\" {}];\n",
-                i, i, label, color
-            ));
-
-            if let Some(parent) = node.parent {
-                dot.push_str(&format!("  node{} -> node{};\n", parent.0, i));
-            }
-        }
-        dot.push_str("}\n");
-        dot
     }
 }
 
@@ -714,14 +593,12 @@ mod tests {
     fn a_preview_starts_after_the_front_matter() {
         let scene = "---\nsynopsis: \"She finds the letter.\"\nstatus: Done\n---\n\nThe sandbank had moved again.\n";
         assert_eq!(preview_of(scene), "The sandbank had moved again.");
-        // A rule (or an unclosed block) is text like any other.
         assert_eq!(preview_of("---\nno end"), "---");
         assert_eq!(preview_of("Plain.\n\n---\n"), "Plain.");
     }
 
     #[test]
     fn two_handles_on_one_folder_keep_each_others_versions() {
-        // Two windows or processes open at once, each with its own copy.
         let dir = tempfile::tempdir().unwrap();
         let mut a = UndoTree::load(dir.path()).unwrap();
         let mut b = UndoTree::load(dir.path()).unwrap();
@@ -730,12 +607,10 @@ mod tests {
         a.save().unwrap();
         b.add_change("two.md", "from b");
         b.save().unwrap();
-        // B's index write kept A's writing.
         let mut fresh = UndoTree::load(dir.path()).unwrap();
         assert_eq!(fresh.current_content("one.md").as_deref(), Some("from a"));
         assert_eq!(fresh.current_content("two.md").as_deref(), Some("from b"));
 
-        // Both edit one writing: B builds on A's version, not over it.
         a.add_change("one.md", "a again");
         a.save().unwrap();
         assert_eq!(b.current_content("one.md").as_deref(), Some("a again"));
@@ -755,35 +630,30 @@ mod tests {
     }
 
     #[test]
-    fn test_sort_by_latest_logic() {
+    fn sort_by_latest_logic() {
         let mut tree = UndoTree::new();
-        tree.add_change("file.txt", "Original"); // Node 0
+        tree.add_change("file.txt", "Original");
 
-        // Create Branch A
-        tree.add_change("file.txt", "Branch A - 1"); // Node 1
+        tree.add_change("file.txt", "Branch A - 1");
 
-        // Go back to root
-        tree.undo("file.txt"); // Back to Node 0
+        tree.undo("file.txt");
 
-        // Create Branch B (Later in time)
-        tree.add_change("file.txt", "Branch B - 1"); // Node 2
+        tree.add_change("file.txt", "Branch B - 1");
 
-        // Go back to root
-        tree.undo("file.txt"); // Back to Node 0
+        tree.undo("file.txt");
 
         let history = tree.get_history("file.txt").unwrap();
         let root_idx = NodeIndex(0);
 
-        // Get children sorted by latest
         let sorted_children = history.get_latest_children(root_idx);
 
         assert_eq!(sorted_children.len(), 2);
-        assert_eq!(sorted_children[0], NodeIndex(2)); // Branch B (Newer) should be first
-        assert_eq!(sorted_children[1], NodeIndex(1)); // Branch A (Older) should be second
+        assert_eq!(sorted_children[0], NodeIndex(2));
+        assert_eq!(sorted_children[1], NodeIndex(1));
     }
 
     #[test]
-    fn test_save_load_roundtrip() {
+    fn save_load_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("history");
 
@@ -808,7 +678,6 @@ mod tests {
         assert_eq!(json["nodes"][0]["parent"], serde_json::Value::Null);
         assert_eq!(json["nodes"][0]["children"], serde_json::json!([1]));
         assert_eq!(json["nodes"][2]["parent"], 1);
-        // The summary carries an excerpt and a timestamp, never full content.
         assert_eq!(json["nodes"][0]["preview"], "one");
         assert_eq!(json["nodes"][2]["preview"], "three");
         assert!(json["nodes"][0]["createdAt"].is_i64());
@@ -816,24 +685,21 @@ mod tests {
     }
 
     #[test]
-    fn test_redo_latest_branch() {
+    fn redo_latest_branch() {
         let mut tree = UndoTree::new();
         tree.add_change("f", "root");
         tree.add_change("f", "old_branch");
         tree.undo("f");
-        tree.add_change("f", "new_branch"); // This breaks the linear redo stack
+        tree.add_change("f", "new_branch");
 
-        // We are at "new_branch". Go back to root.
         tree.undo("f");
 
-        // Standard redo might be empty or confused depending on implementation,
-        // but redo_latest_branch MUST pick "new_branch" (Node 2) over "old_branch" (Node 1)
         let content = tree.redo_latest_branch("f").unwrap();
         assert_eq!(content, "new_branch");
     }
 
     #[test]
-    fn test_delta_roundtrip() {
+    fn delta_roundtrip() {
         let cases = [
             ("", "hello"),
             ("hello", ""),
@@ -851,7 +717,7 @@ mod tests {
     }
 
     #[test]
-    fn test_stores_deltas_with_keyframes() {
+    fn stores_deltas_with_keyframes() {
         let mut tree = UndoTree::new();
         let big = "x".repeat(100_000);
         let versions: Vec<String> = (0..70).map(|i| format!("{big}{i}")).collect();
@@ -865,14 +731,14 @@ mod tests {
             .iter()
             .filter(|n| matches!(n.data, NodeData::Full(_)))
             .count();
-        assert_eq!(full, 3); // versions 0, 32 and 64
+        assert_eq!(full, 3);
         for (i, v) in versions.iter().enumerate() {
             assert_eq!(&history.content_of(NodeIndex(i)).unwrap(), v);
         }
     }
 
     #[test]
-    fn test_branches_rebuild_from_their_own_parent() {
+    fn branches_rebuild_from_their_own_parent() {
         let mut tree = UndoTree::new();
         tree.add_change("f", "one two three");
         tree.add_change("f", "one 2 three");
@@ -884,7 +750,7 @@ mod tests {
     }
 
     #[test]
-    fn test_save_writes_only_changed_histories() {
+    fn save_writes_only_changed_histories() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("history");
         let mut tree = UndoTree::load(&path).unwrap();
@@ -902,7 +768,7 @@ mod tests {
     }
 
     #[test]
-    fn test_rename_survives_reload() {
+    fn rename_survives_reload() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("history");
         let mut tree = UndoTree::load(&path).unwrap();
@@ -922,7 +788,7 @@ mod tests {
     }
 
     #[test]
-    fn test_rename_over_existing_drops_its_history() {
+    fn rename_over_existing_drops_its_history() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("history");
         let mut tree = UndoTree::load(&path).unwrap();
@@ -938,7 +804,7 @@ mod tests {
     }
 
     #[test]
-    fn test_migrates_single_file_history() {
+    fn migrates_single_file_history() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("history");
         let legacy = serde_json::json!({
@@ -968,19 +834,17 @@ mod tests {
         assert_eq!(content_at(&mut tree, "a.md", 1), "root plus");
         assert_eq!(content_at(&mut tree, "a.md", 2), "root");
 
-        // Reopening reads the new layout and leaves the backup alone.
         let mut again = UndoTree::load(&path).unwrap();
         assert_eq!(again.current_content("a.md").unwrap(), "root plus");
     }
 
     #[test]
-    fn test_resumes_interrupted_migration() {
+    fn resumes_interrupted_migration() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("history");
         let legacy = serde_json::json!({
             "entries": { "a.md": { "nodes": [ { "content": "x", "parent": null, "children": [] } ], "current": 0 } }
         });
-        // Crashed after moving the old file aside, before writing the index.
         fs::write(path.with_extension("v1.json"), legacy.to_string()).unwrap();
         fs::create_dir_all(&path).unwrap();
 

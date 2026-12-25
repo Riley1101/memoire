@@ -8,8 +8,6 @@ use crate::ids::BlockId;
 use crate::inline::{ImageNode, InlineContent};
 use serde::{Deserialize, Serialize};
 
-/// One block, with its identity separated from its content so an id survives
-/// a change of kind (paragraph → heading keeps the same block).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Block {
     pub id: BlockId,
@@ -22,7 +20,6 @@ impl Block {
         Self { id, kind }
     }
 
-    /// The block's own inline content, for the kinds that have any.
     pub fn content(&self) -> Option<&InlineContent> {
         match &self.kind {
             BlockKind::Paragraph { content }
@@ -32,10 +29,6 @@ impl Block {
         }
     }
 
-    /// The image, when this is a paragraph holding nothing else: a figure,
-    /// the way Markdown writes a picture on its own line. Its two caret
-    /// positions sit either side of the image, and text typed at either
-    /// goes into a paragraph of its own (see `Editor`), so it stays a figure.
     pub fn figure(&self) -> Option<&ImageNode> {
         match &self.kind {
             BlockKind::Paragraph { content } => match content.pieces() {
@@ -55,26 +48,21 @@ impl Block {
         }
     }
 
-    /// Blocks nested directly inside this one, in document order.
-    pub fn children(&self) -> Vec<&Block> {
-        match &self.kind {
-            BlockKind::Quote { blocks } => blocks.iter().collect(),
-            BlockKind::List { items, .. } => items.iter().flat_map(|i| i.blocks.iter()).collect(),
-            BlockKind::Table { table } => table
-                .rows
-                .iter()
-                .flat_map(|row| row.cells.iter())
-                .flat_map(|cell| cell.blocks.iter())
-                .collect(),
-            _ => Vec::new(),
-        }
+    pub fn children(&self) -> impl Iterator<Item = &Block> {
+        let (quoted, items, rows): (&[Block], &[ListItem], &[TableRow]) = match &self.kind {
+            BlockKind::Quote { blocks } => (blocks, &[], &[]),
+            BlockKind::List { items, .. } => (&[], items, &[]),
+            BlockKind::Table { table } => (&[], &[], &table.rows),
+            _ => (&[], &[], &[]),
+        };
+        let listed = items.iter().flat_map(|item| &item.blocks);
+        let tabled = rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .flat_map(|cell| &cell.blocks);
+        quoted.iter().chain(listed).chain(tabled)
     }
 
-    /// The child lists this block owns, in document order.
-    ///
-    /// A container keeps its children in several lists — a list one per item, a
-    /// table one per cell — and a structural edit has to splice the one list
-    /// the edited block actually sits in, not all the children at once.
     pub fn child_lists(&self) -> Vec<&Vec<Block>> {
         match &self.kind {
             BlockKind::Quote { blocks } => vec![blocks],
@@ -105,14 +93,12 @@ impl Block {
         }
     }
 
-    /// The child list holding `child` directly, if this block owns one.
     pub fn child_list(&self, child: BlockId) -> Option<&Vec<Block>> {
         self.child_lists()
             .into_iter()
             .find(|list| list.iter().any(|block| block.id == child))
     }
 
-    /// The child list holding `child` directly, for a structural edit.
     pub(crate) fn child_list_mut(&mut self, child: BlockId) -> Option<&mut Vec<Block>> {
         self.child_lists_mut()
             .into_iter()
@@ -135,7 +121,6 @@ impl Block {
         }
     }
 
-    /// This block and everything nested inside it, outermost first.
     pub fn descendants(&self) -> Vec<&Block> {
         let mut out = vec![self];
         for child in self.children() {
@@ -144,19 +129,13 @@ impl Block {
         out
     }
 
-    /// The block with id `id`, looked up anywhere inside this subtree.
-    ///
-    /// A walk rather than a search over a collected list: lookups happen on
-    /// every keystroke, several times, and collecting the document into a `Vec`
-    /// to find one block is an allocation per lookup.
     pub fn find(&self, id: BlockId) -> Option<&Block> {
         if self.id == id {
             return Some(self);
         }
-        self.children().into_iter().find_map(|child| child.find(id))
+        self.children().find_map(|child| child.find(id))
     }
 
-    /// The block with id `id`, looked up anywhere inside this subtree.
     pub fn find_mut(&mut self, id: BlockId) -> Option<&mut Block> {
         if self.id == id {
             return Some(self);
@@ -169,7 +148,6 @@ impl Block {
         None
     }
 
-    /// Plain text of the block's own content, without its children.
     pub fn own_text(&self) -> String {
         match &self.kind {
             BlockKind::Paragraph { content }
@@ -193,11 +171,9 @@ pub enum BlockKind {
         content: InlineContent,
     },
     Heading {
-        /// 1–6.
         level: u8,
         content: InlineContent,
     },
-    /// Code is text, not inline content: nothing inside it is marked up.
     CodeBlock {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         language: Option<String>,
@@ -208,16 +184,12 @@ pub enum BlockKind {
     },
     List {
         ordered: bool,
-        /// First number of an ordered list, when it doesn't start at 1.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         start: Option<u64>,
-        /// A tight list has no blank lines between items; loose items are
-        /// rendered as paragraphs. Kept so round-tripping doesn't reflow lists.
         #[serde(default = "default_true")]
         tight: bool,
         items: Vec<ListItem>,
     },
-    /// An image on its own, the way Markdown writes a figure.
     Image {
         image: ImageNode,
     },
@@ -225,43 +197,28 @@ pub enum BlockKind {
         table: TableNode,
     },
     ThematicBreak,
-    /// A raw HTML block, kept verbatim so a document that uses HTML survives a
-    /// round-trip instead of being silently dropped.
     Html {
         html: String,
     },
-    /// One element of a screenplay: a scene heading, a line of action, a
-    /// character cue and so on. Only a screenplay holds these (see
-    /// [`crate::fountain`]); what it is decides where it sits on the page.
     Script {
         element: ScriptElement,
         content: InlineContent,
     },
 }
 
-/// The elements a screenplay is made of, as every screenwriting program
-/// names them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ScriptElement {
-    /// `INT. MAP ROOM - DAY`: where and when a scene happens.
     SceneHeading,
-    /// What is seen and heard, in the present tense.
     Action,
-    /// The name above a speech, with any extension: `ADA (V.O.)`.
     Character,
-    /// `(quietly)`: how a line is said, between the name and the speech.
     Parenthetical,
-    /// The speech itself.
     Dialogue,
-    /// `CUT TO:`, set against the right margin.
     Transition,
-    /// `THE END`, centred.
     Centered,
 }
 
 impl ScriptElement {
-    /// Every element, in the order Tab steps through them.
     pub const ALL: [ScriptElement; 7] = [
         ScriptElement::SceneHeading,
         ScriptElement::Action,
@@ -272,7 +229,6 @@ impl ScriptElement {
         ScriptElement::Centered,
     ];
 
-    /// The name a writer knows it by.
     pub fn label(self) -> &'static str {
         match self {
             ScriptElement::SceneHeading => "Scene Heading",
@@ -285,8 +241,6 @@ impl ScriptElement {
         }
     }
 
-    /// Whether the element is set in capitals, as scene headings, character
-    /// cues and transitions always are.
     pub fn is_upper(self) -> bool {
         matches!(
             self,
@@ -294,8 +248,6 @@ impl ScriptElement {
         )
     }
 
-    /// What Return makes next, the way Final Draft does: a name is followed
-    /// by its speech, a speech by action, a transition by a new scene.
     pub fn next(self) -> ScriptElement {
         match self {
             ScriptElement::SceneHeading => ScriptElement::Action,
@@ -308,9 +260,6 @@ impl ScriptElement {
         }
     }
 
-    /// What Tab turns the element into: action becomes a character cue, a
-    /// cue a transition, a speech its parenthetical and back again. The
-    /// common moves, so the keys between them are few.
     pub fn tab(self) -> ScriptElement {
         match self {
             ScriptElement::Action => ScriptElement::Character,
@@ -323,7 +272,6 @@ impl ScriptElement {
         }
     }
 
-    /// Shift-Tab: the way back through [`ScriptElement::tab`].
     pub fn back_tab(self) -> ScriptElement {
         match self {
             ScriptElement::Character => ScriptElement::Action,
@@ -355,7 +303,6 @@ impl BlockKind {
         }
     }
 
-    /// A short, stable name for the frontend and for tests.
     pub fn name(&self) -> &'static str {
         match self {
             BlockKind::Paragraph { .. } => "paragraph",
@@ -371,7 +318,6 @@ impl BlockKind {
         }
     }
 
-    /// Whether the kind holds editable inline content at all.
     pub fn is_textual(&self) -> bool {
         matches!(
             self,
@@ -379,10 +325,6 @@ impl BlockKind {
         )
     }
 
-    /// The same kind of text block holding `content` instead: a heading
-    /// keeps its level, a screenplay element its element, anything else
-    /// becomes a paragraph. What the half of a split block before the caret
-    /// is.
     pub fn with_content(&self, content: InlineContent) -> BlockKind {
         match self {
             BlockKind::Heading { level, .. } => BlockKind::Heading {
@@ -397,7 +339,6 @@ impl BlockKind {
         }
     }
 
-    /// The screenplay element, when this is one.
     pub fn script_element(&self) -> Option<ScriptElement> {
         match self {
             BlockKind::Script { element, .. } => Some(*element),
@@ -405,14 +346,10 @@ impl BlockKind {
         }
     }
 
-    /// Whether a caret can go in it: inline content, or a code block's text.
-    /// Code is text rather than runs — nothing inside it is marked up — so it
-    /// is editable without being "textual" in the inline-content sense.
     pub fn holds_text(&self) -> bool {
         self.is_textual() || matches!(self, BlockKind::CodeBlock { .. })
     }
 
-    /// A code block's text, for a caret to move through.
     pub fn code(&self) -> Option<&str> {
         match self {
             BlockKind::CodeBlock { code, .. } => Some(code),
@@ -423,7 +360,6 @@ impl BlockKind {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListItem {
-    /// `Some` for a task list item: whether it is ticked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked: Option<bool>,
     pub blocks: Vec<Block>,
@@ -450,10 +386,8 @@ pub enum ColumnAlignment {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableNode {
-    /// Per-column alignment from the delimiter row.
     #[serde(default)]
     pub alignments: Vec<ColumnAlignment>,
-    /// The header row first, then the body rows.
     pub rows: Vec<TableRow>,
 }
 
@@ -462,8 +396,6 @@ pub struct TableRow {
     pub cells: Vec<TableCell>,
 }
 
-/// A cell holds blocks like any other container, so a cell containing a list
-/// or two paragraphs needs no separate model.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableCell {
     pub blocks: Vec<Block>,

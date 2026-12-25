@@ -8,12 +8,9 @@ use std::rc::Rc;
 
 use super::Store;
 
-/// The Tauri app's identifier; WebKit files its storage under it.
 const TAURI_IDENTIFIER: &str = "com.memoire.app";
 
 impl Store {
-    /// The saved values, or the Tauri app's when it saved more recently: while
-    /// both apps are in use, whichever ran last wins.
     pub fn load() -> Self {
         let Some(home) = dirs::home_dir() else {
             return Self::default();
@@ -47,15 +44,13 @@ fn save(path: &Path, values: &BTreeMap<String, String>) {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        memoire_core::fs::write_atomic(path, serde_json::to_vec_pretty(values)?)
+        memoire_core::disk::write_atomic(path, serde_json::to_vec_pretty(values)?)
     };
     if let Err(e) = write() {
         eprintln!("Couldn't save {}: {e}", path.display());
     }
 }
 
-/// When `path` last changed: a file's own time, or for a folder (WebView2's
-/// LevelDB), its newest file's, as a database appends to files in place.
 fn newest_change(path: &Path) -> Option<std::time::SystemTime> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_dir() {
@@ -68,42 +63,35 @@ fn newest_change(path: &Path) -> Option<std::time::SystemTime> {
         .max()
 }
 
-/// The Tauri app's `localStorage`: WebKit's database, or on Windows
-/// WebView2's LevelDB folder.
 fn read_tauri(db: &Path) -> Option<BTreeMap<String, String>> {
     #[cfg(windows)]
-    let read = read_chromium_local_storage(db);
+    let read: Result<_, Box<dyn std::error::Error>> = read_chromium_local_storage(db);
     #[cfg(not(windows))]
-    let read = read_local_storage(db).map_err(|e| e.to_string());
+    let read: Result<_, Box<dyn std::error::Error>> = read_local_storage(db).map_err(Into::into);
     read.map_err(|e| eprintln!("Couldn't import settings from {}: {e}", db.display()))
         .ok()
 }
 
-/// Chromium's `localStorage` (WebView2's, on Windows): a LevelDB whose keys
-/// are `_`, the origin, a NUL, then the key; keys and values each start with
-/// a byte saying how the rest is written, 0 for UTF-16, 1 for Latin-1. Only
-/// the Tauri app's origin is read.
 #[cfg(any(windows, test))]
-fn read_chromium_local_storage(dir: &Path) -> Result<BTreeMap<String, String>, String> {
+fn read_chromium_local_storage(
+    dir: &Path,
+) -> Result<BTreeMap<String, String>, Box<dyn std::error::Error>> {
     use rusty_leveldb::{DB, LdbIterator, Options};
-    // Read from a copy: the Tauri app may be running and hold the lock, and
-    // opening a database writes to it.
     let copy = std::env::temp_dir().join(format!("memoire-webview2-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&copy);
-    std::fs::create_dir_all(&copy).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&copy)?;
     let read = (|| {
-        for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
+        for entry in std::fs::read_dir(dir)?.flatten() {
             if entry.file_name() != "LOCK" && entry.path().is_file() {
-                std::fs::copy(entry.path(), copy.join(entry.file_name()))
-                    .map_err(|e| e.to_string())?;
+                std::fs::copy(entry.path(), copy.join(entry.file_name()))?;
             }
         }
         let options = Options {
             create_if_missing: false,
             ..Options::default()
         };
-        let mut db = DB::open(&copy, options).map_err(|e| e.to_string())?;
-        let mut iter = db.new_iter().map_err(|e| e.to_string())?;
+        let mut db = DB::open(&copy, options)?;
+        let mut iter = db.new_iter()?;
         let mut values = BTreeMap::new();
         while let Some((key, value)) = iter.next() {
             let Some(rest) = key.strip_prefix(b"_") else {
@@ -126,7 +114,6 @@ fn read_chromium_local_storage(dir: &Path) -> Result<BTreeMap<String, String>, S
     read
 }
 
-/// One of Chromium's `localStorage` strings: a format byte, then the text.
 #[cfg(any(windows, test))]
 fn chromium_string(bytes: &[u8]) -> Option<String> {
     match bytes.split_first()? {
@@ -138,13 +125,11 @@ fn chromium_string(bytes: &[u8]) -> Option<String> {
 
 fn tauri_local_storage_path() -> Option<PathBuf> {
     if cfg!(windows) {
-        // WebView2, under the app's folder in local app data.
         let path = dirs::data_local_dir()?
             .join(TAURI_IDENTIFIER)
             .join("EBWebView/Default/Local Storage/leveldb");
         path.exists().then_some(path)
     } else if cfg!(target_os = "macos") {
-        // WebKit nests it under per-origin salted directories.
         let root = dirs::home_dir()?
             .join("Library/WebKit")
             .join(TAURI_IDENTIFIER);
@@ -152,7 +137,6 @@ fn tauri_local_storage_path() -> Option<PathBuf> {
             name == "localstorage.sqlite3" || name.ends_with(".localstorage")
         })
     } else {
-        // WebKitGTK; the packaged app's origin is tauri://localhost.
         let path = dirs::data_dir()?
             .join(TAURI_IDENTIFIER)
             .join("localstorage/tauri_localhost_0.localstorage");
@@ -178,7 +162,6 @@ fn find_file(dir: &Path, matches: &dyn Fn(&str) -> bool) -> Option<PathBuf> {
     None
 }
 
-/// WebKit's `ItemTable`: one row per key, the value as UTF-16.
 #[cfg_attr(windows, allow(dead_code))]
 fn read_local_storage(db: &Path) -> rusqlite::Result<BTreeMap<String, String>> {
     let conn =

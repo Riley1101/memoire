@@ -6,14 +6,12 @@
 use editor_core::{BlockId, Direction, EditorCommand, Position, SelectionRange};
 use regex::Regex;
 
-/// Past this many we stop collecting, so a one-letter query in a novel stays
-/// responsive.
+use super::*;
+
 pub const MAX_MATCHES: usize = 5000;
 
-/// An image or other inline atom in the engine text.
 const ATOM: char = '\u{FFFC}';
 
-/// One match, in engine offsets (chars) inside a block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Match {
     pub block: BlockId,
@@ -21,16 +19,12 @@ pub struct Match {
     pub end: usize,
 }
 
-/// Every match in the blocks, in the order given, which is document order.
-/// A match that takes in an atom is skipped: replacing it would delete an
-/// image, and the writer asked to replace text.
 pub fn find_all<'a>(
     blocks: impl IntoIterator<Item = (BlockId, &'a str)>,
     regex: &Regex,
 ) -> Vec<Match> {
     let mut matches = Vec::new();
     for (block, text) in blocks {
-        // Byte offsets to char offsets, walking forward once per block.
         let (mut byte, mut chars) = (0, 0);
         let mut to_chars = |at: usize| {
             chars += text[byte..at].chars().count();
@@ -52,8 +46,6 @@ pub fn find_all<'a>(
     matches
 }
 
-/// The first match at or after `from`, wrapping round to the first. `rank`
-/// gives a block's place in the document.
 pub fn first_from(
     matches: &[Match],
     rank: impl Fn(BlockId) -> usize,
@@ -70,9 +62,6 @@ pub fn first_from(
     Some(found.unwrap_or(0))
 }
 
-/// What replaces `found` in `text`, its block's engine text. With `expand`,
-/// `$1`, `${name}` and `$$` refer to the pattern's groups, as in the
-/// project-wide replace.
 pub fn replacement_for(
     regex: &Regex,
     text: &str,
@@ -88,17 +77,12 @@ pub fn replacement_for(
         .nth(found.start)
         .map_or(text.len(), |(i, _)| i);
     let mut out = String::new();
-    // From where the match starts, keeping what is before it as context for
-    // look-arounds and `\b`.
     if let Some(captures) = regex.captures_at(text, start) {
         captures.expand(replacement, &mut out);
     }
     out
 }
 
-/// The commands that replace each match with its text, back to front so an
-/// earlier match's offsets still hold when its turn comes. Run as one edit,
-/// they are one undo step.
 pub fn replace_commands(replacements: &[(Match, String)]) -> Vec<EditorCommand> {
     let mut commands = Vec::with_capacity(replacements.len() * 2);
     for (found, text) in replacements.iter().rev() {
@@ -106,7 +90,6 @@ pub fn replace_commands(replacements: &[(Match, String)]) -> Vec<EditorCommand> 
             Position::new(found.block, found.start),
             Position::new(found.block, found.end),
         )));
-        // The engine refuses to insert nothing: an empty replacement deletes.
         commands.push(if text.is_empty() {
             EditorCommand::Delete(Direction::Forward)
         } else {
@@ -114,6 +97,166 @@ pub fn replace_commands(replacements: &[(Match, String)]) -> Vec<EditorCommand> 
         });
     }
     commands
+}
+
+impl EditorView {
+    pub fn search(&mut self, regex: Option<Regex>, expand: bool, cx: &mut Context<Self>) {
+        let Some(regex) = regex else {
+            self.find = None;
+            return cx.notify();
+        };
+        self.find = Some(Find {
+            regex,
+            expand,
+            matches: Vec::new(),
+            current: None,
+            revision: None,
+        });
+        self.refresh_find();
+        self.go_to_match(cx);
+    }
+
+    pub fn find_count(&self) -> Option<FindCount> {
+        self.find.as_ref().map(|find| FindCount {
+            total: find.matches.len(),
+            current: find.current,
+            capped: find.matches.len() >= MAX_MATCHES,
+        })
+    }
+
+    pub fn find_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.refresh_find();
+        let on_match = self.on_current_match();
+        let (from, _) = self.editor.selection().ordered(self.editor.document());
+        let rank = self.block_rank();
+        let Some(find) = &mut self.find else { return };
+        let total = find.matches.len();
+        if total == 0 {
+            return;
+        }
+        find.current = Some(match (on_match, find.current) {
+            (true, Some(at)) if forward => (at + 1) % total,
+            (true, Some(at)) => (at + total - 1) % total,
+            _ => {
+                let next = first_from(&find.matches, rank, from).unwrap_or(0);
+                if forward {
+                    next
+                } else {
+                    (next + total - 1) % total
+                }
+            }
+        });
+        self.go_to_match(cx);
+    }
+
+    pub fn replace_current(&mut self, replacement: &str, cx: &mut Context<Self>) {
+        self.refresh_find();
+        if !self.on_current_match() {
+            return self.find_step(true, cx);
+        }
+        let Some(find) = &self.find else { return };
+        let Some(found) = find.current.map(|at| find.matches[at]) else {
+            return;
+        };
+        let text = self.engine_text(found.block);
+        let with = replacement_for(&find.regex, &text, &found, replacement, find.expand);
+        self.apply_all(replace_commands(&[(found, with)]), cx);
+        self.refresh_find();
+        self.go_to_match(cx);
+    }
+
+    pub fn replace_all(&mut self, replacement: &str, cx: &mut Context<Self>) -> usize {
+        self.refresh_find();
+        let Some(find) = &self.find else { return 0 };
+        let replacements: Vec<_> = find
+            .matches
+            .iter()
+            .map(|found| {
+                let text = self.engine_text(found.block);
+                let with = replacement_for(&find.regex, &text, found, replacement, find.expand);
+                (*found, with)
+            })
+            .collect();
+        if replacements.is_empty() {
+            return 0;
+        }
+        self.apply_all(replace_commands(&replacements), cx);
+        self.refresh_find();
+        replacements.len()
+    }
+
+    pub fn selected_query(&self) -> Option<String> {
+        let selection = self.editor.selection();
+        let (start, end) = selection.ordered(self.editor.document());
+        if start.block != end.block || start == end {
+            return None;
+        }
+        let text: String = self
+            .engine_text(start.block)
+            .chars()
+            .skip(start.offset)
+            .take(end.offset - start.offset)
+            .filter(|c| *c != '\u{FFFC}')
+            .collect();
+        (!text.trim().is_empty()).then_some(text)
+    }
+
+    pub(super) fn refresh_find(&mut self) {
+        let revision = self.editor.revision();
+        let Some(find) = &self.find else { return };
+        if find.revision == Some(revision) {
+            return;
+        }
+        let texts: Vec<_> = text_block_refs(self.editor.document())
+            .into_iter()
+            .map(|block| (block.id, text::engine_text(block).unwrap_or_default()))
+            .collect();
+        let matches = find_all(
+            texts.iter().map(|(id, text)| (*id, text.as_str())),
+            &find.regex,
+        );
+        let (from, _) = self.editor.selection().ordered(self.editor.document());
+        let current = first_from(&matches, self.block_rank(), from);
+        if let Some(find) = &mut self.find {
+            find.matches = matches;
+            find.current = current;
+            find.revision = Some(revision);
+        }
+    }
+
+    pub(super) fn on_current_match(&self) -> bool {
+        let Some(find) = &self.find else { return false };
+        let Some(found) = find.current.map(|at| find.matches[at]) else {
+            return false;
+        };
+        let (start, end) = self.editor.selection().ordered(self.editor.document());
+        start == Position::new(found.block, found.start)
+            && end == Position::new(found.block, found.end)
+    }
+
+    pub(super) fn go_to_match(&mut self, cx: &mut Context<Self>) {
+        let found = self
+            .find
+            .as_ref()
+            .and_then(|find| Some(find.matches[find.current?]));
+        match found {
+            Some(found) => self.select(
+                Position::new(found.block, found.start),
+                Position::new(found.block, found.end),
+                cx,
+            ),
+            None => cx.notify(),
+        }
+    }
+
+    pub(super) fn block_rank(&self) -> impl Fn(BlockId) -> usize + use<> {
+        let order: HashMap<BlockId, usize> = text_blocks(self.editor.document())
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| (id, i))
+            .collect();
+        move |block| order.get(&block).copied().unwrap_or(usize::MAX)
+    }
 }
 
 #[cfg(test)]
@@ -158,7 +301,6 @@ mod tests {
                 },
             ]
         );
-        // An atom inside the match: not replaceable text.
         assert!(find_all([(id(1), "a\u{FFFC}b")], &regex("a.b", false, true)).is_empty());
     }
 

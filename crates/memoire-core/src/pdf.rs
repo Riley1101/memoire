@@ -2,6 +2,7 @@
 //! with the Typst engine, so the PDF has real page layout (justified text,
 //! hyphenation, page numbers, chapter breaks) without a browser or print dialog.
 
+use crate::error::ExportError;
 use crate::export::{Picture, PictureFile};
 use pulldown_cmark::{Event, HeadingLevel, Tag, TagEnd};
 use std::sync::OnceLock;
@@ -20,26 +21,14 @@ pub struct PdfLayout<'a> {
     pub title: &'a str,
     pub author: &'a str,
     pub page_size: PageSize,
-    /// Standard manuscript format: 12pt, double spaced, ragged right.
     pub manuscript: bool,
     pub chapter_page_breaks: bool,
-    /// Validated ISO 639 code, e.g. "en".
     pub lang: &'a str,
-    /// A contents page listing headings down to this level.
     pub toc_depth: Option<usize>,
-    /// Text before the page number at the top of each page, e.g.
-    /// "Writer / MY NOVEL" (may be empty). `None` keeps numbers at the bottom.
     pub running_head: Option<String>,
-    /// Front matter pages, as Typst, placed before the contents.
     pub front: &'a str,
 }
 
-// ---------------------------------------------------------------------------
-// Markdown events -> Typst markup
-// ---------------------------------------------------------------------------
-
-/// Escapes prose so nothing in it is read as Typst syntax. Quotes are left
-/// alone so Typst turns them into typographic quotes.
 pub(crate) fn escape_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 8);
     for c in text.chars() {
@@ -74,7 +63,6 @@ pub(crate) fn escape_text(text: &str) -> String {
     out
 }
 
-/// A Typst string literal.
 fn string_literal(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
@@ -103,20 +91,13 @@ fn heading_level(level: HeadingLevel) -> usize {
     }
 }
 
-/// Converts cleaned Markdown events into Typst markup. Nested constructs build
-/// into their own buffer and are wrapped when they close.
-/// Pictures the markup shows, by path: each is `/pictures/{index}.{ext}` to
-/// Typst, read from here.
 pub(crate) type Pictures = Vec<(std::path::PathBuf, PictureFile)>;
 
 pub(crate) fn events_to_typst(events: Vec<Event<'_>>, pictures: &mut Pictures) -> String {
-    // Each open container gets a buffer; the bottom one is the document.
     let mut buffers: Vec<String> = vec![String::new()];
-    // Cells of tables being built, and their column counts.
     let mut tables: Vec<(usize, Vec<String>)> = Vec::new();
     let mut code_block: Option<String> = None;
     let mut discarding = 0usize;
-    // The picture whose alt text is being written into the top buffer.
     let mut picture: Option<Picture> = None;
 
     macro_rules! out {
@@ -149,12 +130,12 @@ pub(crate) fn events_to_typst(events: Vec<Event<'_>>, pictures: &mut Pictures) -
             continue;
         }
 
-        if let Event::Start(tag) = &event {
-            if let Some(found) = Picture::from_tag(tag) {
-                picture = Some(found);
-                buffers.push(String::new());
-                continue;
-            }
+        if let Event::Start(tag) = &event
+            && let Some(found) = Picture::from_tag(tag)
+        {
+            picture = Some(found);
+            buffers.push(String::new());
+            continue;
         }
         if matches!(event, Event::End(TagEnd::Image)) {
             if let Some(shown) = picture.take() {
@@ -207,7 +188,7 @@ pub(crate) fn events_to_typst(events: Vec<Event<'_>>, pictures: &mut Pictures) -
                     buf.push_str("], ");
                 }
                 TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link => {
-                    out!().push(']')
+                    out!().push(']');
                 }
                 TagEnd::TableCell => {
                     let cell = buffers.pop().unwrap_or_default();
@@ -228,7 +209,6 @@ pub(crate) fn events_to_typst(events: Vec<Event<'_>>, pictures: &mut Pictures) -
             Event::Text(text) => out!().push_str(&escape_text(&text)),
             Event::Code(code) => out!().push_str(&format!("#raw({})", string_literal(&code))),
             Event::Html(raw) | Event::InlineHtml(raw) => {
-                // The only HTML that survives cleaning is the scene separator.
                 if let Some(inner) = raw
                     .trim()
                     .strip_prefix("<p class=\"separator\">")
@@ -252,8 +232,6 @@ pub(crate) fn events_to_typst(events: Vec<Event<'_>>, pictures: &mut Pictures) -
     buffers.into_iter().next().unwrap_or_default()
 }
 
-/// A picture in Typst: a figure (its description the caption) or, amid
-/// text, a line high. `None` when its file can't be read as a picture.
 fn picture_markup(picture: &Picture, alt: &str, pictures: &mut Pictures) -> Option<String> {
     let index = match pictures.iter().position(|(path, _)| *path == picture.path) {
         Some(index) => index,
@@ -283,7 +261,6 @@ fn picture_markup(picture: &Picture, alt: &str, pictures: &mut Pictures) -> Opti
     ))
 }
 
-/// Page setup, fonts and heading styles, followed by the title page.
 fn preamble(layout: &PdfLayout) -> String {
     let paper = match layout.page_size {
         PageSize::A4 => "a4",
@@ -371,13 +348,6 @@ fn preamble(layout: &PdfLayout) -> String {
     out
 }
 
-// ---------------------------------------------------------------------------
-// Typesetting
-// ---------------------------------------------------------------------------
-
-/// Bundled fonts first (so output looks the same everywhere), then the
-/// system's, for scripts the bundled fonts don't cover and for Times New Roman.
-/// Scanning is slow, so it happens once per run.
 fn fonts() -> &'static FontStore {
     static FONTS: OnceLock<FontStore> = OnceLock::new();
     FONTS.get_or_init(|| {
@@ -393,8 +363,6 @@ fn library() -> &'static LazyHash<Library> {
     LIBRARY.get_or_init(|| LazyHash::new(Library::default()))
 }
 
-/// A world with a single in-memory source file, and the pictures it shows
-/// as its only files.
 struct ManuscriptWorld {
     source: Source,
     pictures: Vec<Bytes>,
@@ -439,20 +407,20 @@ impl World for ManuscriptWorld {
     }
 }
 
-fn describe(diagnostics: &[SourceDiagnostic]) -> String {
-    diagnostics
+fn pdf_error(step: &str, diagnostics: &[SourceDiagnostic]) -> ExportError {
+    let why = diagnostics
         .iter()
         .map(|d| d.message.to_string())
         .collect::<Vec<_>>()
-        .join("; ")
+        .join("; ");
+    ExportError::Pdf(format!("Could not {step} the PDF: {why}"))
 }
 
-/// Typesets Typst markup (body only; the preamble is added here) into PDF bytes.
 pub(crate) fn typeset(
     layout: &PdfLayout,
     body: &str,
     pictures: Pictures,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, ExportError> {
     let markup = format!("{}{}", preamble(layout), body);
     let world = ManuscriptWorld {
         source: Source::detached(markup),
@@ -463,9 +431,9 @@ pub(crate) fn typeset(
     };
     let document: PagedDocument = typst::compile(&world)
         .output
-        .map_err(|errors| format!("Could not lay out the PDF: {}", describe(&errors)))?;
+        .map_err(|errors| pdf_error("lay out", &errors))?;
     typst_pdf::pdf(&document, &typst_pdf::PdfOptions::default())
-        .map_err(|errors| format!("Could not write the PDF: {}", describe(&errors)))
+        .map_err(|errors| pdf_error("write", &errors))
 }
 
 #[cfg(test)]
@@ -510,7 +478,9 @@ mod tests {
 
     #[test]
     fn structure_maps_to_typst_functions() {
-        let out = convert("# Title\n\nSome *em* and **strong**.\n\n- one\n- two\n\n> quoted\n\n```\nlet x = \"y\";\n```\n");
+        let out = convert(
+            "# Title\n\nSome *em* and **strong**.\n\n- one\n- two\n\n> quoted\n\n```\nlet x = \"y\";\n```\n",
+        );
         assert!(out.contains("#heading(level: 1)[Title]"), "{out}");
         assert!(
             out.contains("#emph[em]") && out.contains("#strong[strong]"),

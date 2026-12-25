@@ -8,9 +8,6 @@ use std::ops::Range;
 
 use gpui::{Bounds, Pixels, Point, TextLayout, WrapBoundary, WrappedLineLayout, point, px};
 
-/// The byte index nearest a window point, rounding to the closer side of a
-/// character the way a click should. `TextLayout::index_for_position` answers
-/// "which glyph is this", which puts a click on a glyph's right half before it.
 pub fn closest_index(layout: &TextLayout, at: Point<Pixels>) -> usize {
     let bounds = layout.bounds();
     let line_height = layout.line_height();
@@ -25,8 +22,6 @@ pub fn closest_index(layout: &TextLayout, at: Point<Pixels>) -> usize {
                 (at.y - origin.y).clamp(px(0.), height - px(1.)),
             );
             let (Ok(index) | Err(index)) = line.closest_index_for_position(local, line_height);
-            // The right edge of a wrapped row gives the index the next row
-            // starts at, which is drawn down there: keep to this row.
             let row = (local.y / line_height) as usize;
             let index = match line.wrap_boundaries().get(row) {
                 Some(wrap) if index == wrap_index(line, wrap) => {
@@ -42,12 +37,10 @@ pub fn closest_index(layout: &TextLayout, at: Point<Pixels>) -> usize {
     0
 }
 
-/// The byte a soft wrap's lower row starts at.
 fn wrap_index(line: &WrappedLineLayout, wrap: &WrapBoundary) -> usize {
     line.runs()[wrap.run_ix].glyphs[wrap.glyph_ix].index
 }
 
-/// The byte of the last glyph on the row a soft wrap ends.
 fn glyph_before(line: &WrappedLineLayout, wrap: &WrapBoundary) -> Option<usize> {
     let runs = line.runs();
     if wrap.glyph_ix > 0 {
@@ -59,9 +52,6 @@ fn glyph_before(line: &WrappedLineLayout, wrap: &WrapBoundary) -> Option<usize> 
         .find_map(|run| run.glyphs.last().map(|glyph| glyph.index))
 }
 
-/// Where the caret before `byte` is drawn. GPUI places a byte that starts a
-/// soft-wrapped row at the end of the row above; typing there lands on the
-/// lower row, so the caret goes at its start.
 pub fn caret_origin(layout: &TextLayout, byte: usize) -> Option<Point<Pixels>> {
     let bounds = layout.bounds();
     let line_height = layout.line_height();
@@ -85,7 +75,6 @@ pub fn caret_origin(layout: &TextLayout, byte: usize) -> Option<Point<Pixels>> {
     layout.position_for_index(byte)
 }
 
-/// Rectangles covering a byte range, one per visual line it touches.
 pub fn range_rects(
     layout: &TextLayout,
     range: Range<usize>,
@@ -96,7 +85,6 @@ pub fn range_rects(
     let end = layout
         .position_for_index(range.end)
         .unwrap_or(point(bounds.right(), bounds.bottom() - line_height));
-    // A selection running past this block's end shows a sliver for the break.
     let end_x = |x: Pixels| {
         if x == start.x && range.is_empty() {
             x + px(6.)

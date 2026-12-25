@@ -51,7 +51,7 @@ cargo test -p memoire-gpui -p memoire-core -p editor-core
 ```text
 crates/
   editor-core/    the document engine: model, commands, history, Markdown
-  memoire-core/   files, version history, codex, search, import, export, sync, AI
+  memoire-core/   the library, version history, codex, search, import, export, sync
   memoire-gpui/   the app: screens, editor view, theme, updater
   web/            the app in a web page (WebAssembly)
 vendor/           patched GPUI crates; see vendor/README.md

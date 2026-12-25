@@ -4,10 +4,10 @@
 
 use editor_core::{Block, Inline};
 
-/// The prefix of a link to another writing.
+use super::*;
+
 pub const DOC_REF_PREFIX: &str = "#writing/";
 
-/// A link's extent in engine offsets, and where it goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkRange {
     pub start: usize,
@@ -15,7 +15,6 @@ pub struct LinkRange {
     pub href: String,
 }
 
-/// Each text piece's char length and href (`None` for an atom or plain text).
 fn pieces(block: &Block) -> Vec<(usize, Option<&str>)> {
     let Some(content) = block.content() else {
         return Vec::new();
@@ -32,8 +31,6 @@ fn pieces(block: &Block) -> Vec<(usize, Option<&str>)> {
         .collect()
 }
 
-/// The link the caret at `offset` touches, either edge included, so a caret
-/// just after a link still shows it.
 pub fn link_at(block: &Block, offset: usize) -> Option<LinkRange> {
     let mut at = 0;
     let mut open: Option<LinkRange> = None;
@@ -59,7 +56,6 @@ pub fn link_at(block: &Block, offset: usize) -> Option<LinkRange> {
     open.filter(|link| link.start <= offset && offset <= link.end)
 }
 
-/// The first href inside `start..end`, or empty.
 pub fn href_within(block: &Block, start: usize, end: usize) -> String {
     let mut at = 0;
     for (len, href) in pieces(block) {
@@ -75,10 +71,6 @@ pub fn href_within(block: &Block, start: usize, end: usize) -> String {
     String::new()
 }
 
-/// What the writer typed, as an href: a bare domain gets `https://`, a bare
-/// address `mailto:`; anything with a scheme or a path is kept.
-/// Whether `href` is a web or mail address, the only kinds handed to the
-/// system to open.
 pub fn is_web_or_mail(href: &str) -> bool {
     href.split_once(':').is_some_and(|(scheme, _)| {
         ["http", "https", "mailto"]
@@ -120,37 +112,174 @@ pub fn normalize_href(raw: &str) -> String {
     href.to_string()
 }
 
-/// What a link shows as: a writing's title for a link to one, else the URL.
 pub fn label(href: &str) -> String {
     let Some(name) = href.strip_prefix(DOC_REF_PREFIX) else {
         return href.to_string();
     };
-    let name = percent_decode(name);
-    let base = name.rsplit('/').next().unwrap_or(&name);
+    let name = memoire_core::url::percent_decode(name);
+    let base = memoire_core::name::base(&name);
     base.strip_suffix(".md")
         .or_else(|| base.strip_suffix(".MD"))
         .unwrap_or(base)
         .to_string()
 }
 
-/// `decodeURIComponent`, leaving a malformed escape as it is.
-pub fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && let Some(hex) = text.get(i + 1..i + 3)
-            && let Ok(byte) = u8::from_str_radix(hex, 16)
-        {
-            out.push(byte);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
+impl EditorView {
+    pub(super) fn edit_link_action(
+        &mut self,
+        _: &EditLink,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.edit_link(false, window, cx) {
+            cx.propagate();
         }
     }
-    String::from_utf8(out).unwrap_or_else(|_| text.to_string())
+
+    pub(super) fn edit_link(
+        &mut self,
+        insert: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let selection = self.editor.selection();
+        let (anchor, head) = (selection.anchor, selection.head);
+        if anchor.block != head.block {
+            return false;
+        }
+        let Some(block) = self.block(head.block) else {
+            return false;
+        };
+        let (start, end, href, needs_text) = if anchor.offset != head.offset {
+            let (start, end) = (
+                anchor.offset.min(head.offset),
+                anchor.offset.max(head.offset),
+            );
+            (start, end, href_within(block, start, end), false)
+        } else if let Some(link) = link_at(block, head.offset) {
+            (link.start, link.end, link.href, false)
+        } else if insert {
+            (head.offset, head.offset, String::new(), true)
+        } else {
+            return false;
+        };
+        let block = head.block;
+        let field = |placeholder: &'static str, cx: &mut Context<Self>| {
+            cx.new(|cx| TextField::new(placeholder, cx))
+        };
+        let href_field = field("Paste or type a link", cx);
+        href_field.update(cx, |f, cx| f.set_text(&href, cx));
+        let text_field = needs_text.then(|| field("Text", cx));
+        let mut subscriptions = Vec::new();
+        for f in text_field.iter().chain([&href_field]) {
+            subscriptions.push(cx.subscribe_in(f, window, Self::link_field_event));
+            subscriptions.push(cx.on_blur(&f.focus_handle(cx), window, |view, window, cx| {
+                let inside = view.link.as_ref().is_some_and(|form| {
+                    form.text
+                        .iter()
+                        .chain([&form.href])
+                        .any(|f| f.focus_handle(cx).is_focused(window))
+                });
+                if !inside && view.link.take().is_some() {
+                    cx.notify();
+                }
+            }));
+        }
+        let first = text_field.clone().unwrap_or_else(|| href_field.clone());
+        self.link = Some(LinkForm {
+            block,
+            start,
+            end,
+            href: href_field,
+            text: text_field,
+            _subscriptions: subscriptions,
+        });
+        first.focus_handle(cx).focus(window, cx);
+        cx.notify();
+        true
+    }
+
+    pub(super) fn link_field_event(
+        &mut self,
+        field: &Entity<TextField>,
+        event: &FieldEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            FieldEvent::Submit => self.apply_link(window, cx),
+            FieldEvent::Cancel => {
+                self.link = None;
+                window.focus(&self.focus, cx);
+                cx.notify();
+            }
+            FieldEvent::Next => {
+                let Some(form) = &self.link else { return };
+                let other = if field == &form.href {
+                    form.text.clone()
+                } else {
+                    Some(form.href.clone())
+                };
+                if let Some(other) = other {
+                    other.focus_handle(cx).focus(window, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn apply_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.link.take() else { return };
+        let url = normalize_href(form.href.read(cx).text());
+        let (block, start, end) = (form.block, form.start, form.end);
+        let commands = if let Some(text) = &form.text {
+            let typed = text.read(cx).text().trim().to_string();
+            let text = if typed.is_empty() { url.clone() } else { typed };
+            if text.is_empty() {
+                window.focus(&self.focus, cx);
+                cx.notify();
+                return;
+            }
+            let stop = start + text.chars().count();
+            let mut commands = vec![select(block, start, start), EditorCommand::InsertText(text)];
+            if !url.is_empty() {
+                commands.push(select(block, start, stop));
+                commands.push(EditorCommand::SetLink { url: Some(url) });
+            }
+            commands.push(select(block, stop, stop));
+            commands
+        } else {
+            vec![
+                select(block, start, end),
+                EditorCommand::SetLink {
+                    url: (!url.is_empty()).then_some(url),
+                },
+                select(block, end, end),
+            ]
+        };
+        self.apply_all(commands, cx);
+        window.focus(&self.focus, cx);
+    }
+
+    pub(super) fn remove_link(&mut self, link: LinkRange, cx: &mut Context<Self>) {
+        let block = self.editor.selection().head.block;
+        self.apply_all(
+            vec![
+                select(block, link.start, link.end),
+                EditorCommand::SetLink { url: None },
+                select(block, link.end, link.end),
+            ],
+            cx,
+        );
+    }
+
+    pub(super) fn open_link(href: &str, cx: &mut Context<Self>) {
+        if let Some(name) = href.strip_prefix(DOC_REF_PREFIX) {
+            cx.emit(OpenWriting(memoire_core::url::percent_decode(name)));
+        } else if is_web_or_mail(href) {
+            cx.open_url(href);
+        }
+    }
 }
 
 #[cfg(test)]

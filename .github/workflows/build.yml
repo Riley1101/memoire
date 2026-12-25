@@ -2,7 +2,7 @@ name: 'build'
 
 # Builds and tests the GPUI app on every platform it ships to, so a change
 # that breaks macOS or Windows shows up before a release, and checks the
-# formatting and clippy's correctness lints. Run by hand from the Actions tab
+# formatting and clippy, warnings refused. Run by hand from the Actions tab
 # (or `gh workflow run build.yml --ref <branch>`); pushes and pull requests
 # don't start it.
 on:
@@ -43,14 +43,14 @@ jobs:
       - name: the browser build
         run: |
           rustup target add wasm32-unknown-unknown
-          cargo clippy --locked -p memoire-web --target wasm32-unknown-unknown -- -D clippy::correctness -D clippy::suspicious
+          cargo clippy --locked -p memoire-web --target wasm32-unknown-unknown -- -D warnings
           cargo test --locked -p memoire-core --no-default-features
 
       # Style lints are left to review; these are the ones that catch bugs.
       - name: clippy
         run: >-
           cargo clippy --locked -p memoire-gpui -p memoire-core -p editor-core --all-targets
-          -- -D clippy::correctness -D clippy::suspicious
+          -- -D warnings
 
   build:
     strategy:

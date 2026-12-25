@@ -8,8 +8,6 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Identifies one document within a session. The engine never interprets it;
-/// the host maps it to whatever it uses (for Memorie, a writing's path).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DocumentId(pub String);
 
@@ -29,13 +27,9 @@ impl From<&str> for DocumentId {
     }
 }
 
-/// Identifies a block for the lifetime of a document. Ids are handed out by
-/// [`crate::Document`] and are never reused, so a stale id resolves to
-/// nothing rather than to the wrong block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct BlockId(pub u64);
 
-/// Hands out block ids for one document.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct IdGenerator {
     next: u64,
@@ -54,8 +48,6 @@ impl IdGenerator {
         id
     }
 
-    /// Makes sure ids handed out from now on are above `id`, after loading a
-    /// document whose blocks already carry ids.
     pub fn reserve_above(&mut self, id: BlockId) {
         self.next = self.next.max(id.0 + 1);
     }
