@@ -5,7 +5,7 @@ exclude = ["vendor"]
 
 # One version for the app and every crate in it; `scripts/release.js` bumps it.
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 license = "MIT"
 
