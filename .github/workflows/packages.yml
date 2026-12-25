@@ -1,0 +1,167 @@
+name: 'packages'
+
+# Hands a published stable release to the package managers: the apt and dnf
+# repositories (GitHub Pages), the Homebrew tap and the AUR.
+#
+# Run by hand, after publishing the draft release.yml made. It takes the latest
+# published release, never a draft or a prerelease. Each job is skipped, with a
+# warning, until its secret is set; CONTRIBUTING.md lists them.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: packages
+
+permissions:
+  contents: read
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      linux: ${{ steps.secrets.outputs.linux }}
+      homebrew: ${{ steps.secrets.outputs.homebrew }}
+      aur: ${{ steps.secrets.outputs.aur }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: find the secrets that are set
+        id: secrets
+        env:
+          LINUX: ${{ secrets.PACKAGES_GPG_PRIVATE_KEY != '' }}
+          HOMEBREW: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY != '' }}
+          AUR: ${{ secrets.AUR_SSH_PRIVATE_KEY != '' }}
+        run: |
+          echo "linux=$LINUX" >> "$GITHUB_OUTPUT"
+          echo "homebrew=$HOMEBREW" >> "$GITHUB_OUTPUT"
+          echo "aur=$AUR" >> "$GITHUB_OUTPUT"
+          [ "$LINUX" = true ] || echo "::warning::PACKAGES_GPG_PRIVATE_KEY isn't set: skipping apt and dnf"
+          [ "$HOMEBREW" = true ] || echo "::warning::HOMEBREW_TAP_DEPLOY_KEY isn't set: skipping Homebrew"
+          [ "$AUR" = true ] || echo "::warning::AUR_SSH_PRIVATE_KEY isn't set: skipping the AUR"
+
+      - name: download the latest release
+        id: release
+        run: |
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          gh release download "$tag" -D release -p '*.dmg' -p '*.deb' -p '*.rpm'
+          echo "version=${tag#app-v}" >> "$GITHUB_OUTPUT"
+
+      - name: fill in the cask and the AUR package
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: python3 .github/scripts/package-manifests.py "$VERSION" release manifests
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: manifests
+          path: manifests
+          include-hidden-files: true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            release/*.deb
+            release/*.rpm
+
+  linux:
+    needs: prepare
+    if: needs.prepare.outputs.linux == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: release
+
+      - uses: actions/configure-pages@v5
+        id: pages
+
+      - name: build the repositories
+        env:
+          GPG_KEY: ${{ secrets.PACKAGES_GPG_PRIVATE_KEY }}
+          SITE: ${{ steps.pages.outputs.base_url }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apt-utils createrepo-c gnupg rpm
+          printf '%s\n' "$GPG_KEY" | gpg --batch --import
+          .github/scripts/linux-repos.sh release site "$SITE"
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - uses: actions/deploy-pages@v4
+        id: deploy
+
+  homebrew:
+    needs: prepare
+    if: needs.prepare.outputs.homebrew == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: manifests
+          path: manifests
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/homebrew-tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          path: tap
+
+      - name: push the cask
+        working-directory: tap
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          mkdir -p Casks
+          cp ../manifests/memoire.rb Casks/
+          git add Casks/memoire.rb
+          if git diff --cached --quiet; then echo "Already at $VERSION"; exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "memoire $VERSION"
+          git push origin HEAD
+
+  aur:
+    needs: prepare
+    if: needs.prepare.outputs.aur == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: manifests
+          path: manifests
+
+      - name: push the package
+        env:
+          SSH_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          install -d -m 700 ~/.ssh
+          (umask 077 && printf '%s\n' "$SSH_KEY" > ~/.ssh/aur)
+          echo 'aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN' > ~/.ssh/aur_hosts
+          export GIT_SSH_COMMAND='ssh -i ~/.ssh/aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/aur_hosts'
+          git clone ssh://aur@aur.archlinux.org/memoire-bin.git aur
+          cp manifests/aur/PKGBUILD manifests/aur/.SRCINFO manifests/aur/LICENSE.md aur/
+          cd aur
+          git add PKGBUILD .SRCINFO LICENSE.md
+          if git diff --cached --quiet; then echo "Already at $VERSION"; exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Update to $VERSION"
+          git push origin HEAD:master

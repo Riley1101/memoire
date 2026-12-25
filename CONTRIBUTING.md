@@ -114,6 +114,27 @@ gh workflow run release.yml --ref main                      # the stable release
 It builds and signs every platform and writes the updater manifests. Publish the draft on
 GitHub; installed apps only see the update once it's published.
 
+### Package managers
+
+Once the release is published, hand it to Homebrew, apt, dnf and the AUR:
+
+```sh
+gh workflow run packages.yml --ref main
+```
+
+It takes the latest published release. The cask and `PKGBUILD` are filled in from
+`packaging/`; edit them there, not in the tap or the AUR. Each target needs setting up once,
+and is skipped until its secret is set:
+
+- **apt and dnf**: in the repo's settings, set Pages' source to **GitHub Actions**. Make a
+  signing key with no passphrase, `gpg --quick-gen-key "Memoire packages" rsa4096 sign never`,
+  and save `gpg --armor --export-secret-keys "Memoire packages"` as `PACKAGES_GPG_PRIVATE_KEY`.
+  Back it up: if it's replaced, everyone has to add the repository again.
+- **Homebrew**: create a public `homebrew-tap` repository with a first commit, add a deploy key
+  with write access, and save its private half as `HOMEBREW_TAP_DEPLOY_KEY`.
+- **AUR**: add an SSH key to an AUR account and save its private half as `AUR_SSH_PRIVATE_KEY`.
+  The first push creates `memoire-bin`.
+
 ### Update signing
 
 Updates are signed, and the app refuses any update it can't verify. The public key is

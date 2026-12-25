@@ -107,11 +107,54 @@ versions word by word. They are on their way back.
 Download the build for your computer from [Releases](https://github.com/Riley1101/memoire/releases).
 
 - **macOS** (Apple silicon or Intel): open the `.dmg` and drag **Memoire** into
-  Applications. The app isn't notarized yet, so the first time, right-click it and
-  choose **Open**.
+  Applications, then see [Opening it the first time on macOS](#opening-it-the-first-time-on-macos).
 - **Windows**: run the `.exe` installer (or the `.msi`). If SmartScreen warns you,
   choose **More info → Run anyway**.
 - **Linux**: the `.AppImage` runs anywhere; there's also a `.deb` and an `.rpm`.
+
+Or use a package manager.
+
+**Homebrew** (macOS)
+
+```sh
+brew tap riley1101/tap
+brew trust --cask riley1101/tap/memoire
+brew install --cask riley1101/tap/memoire
+```
+
+**apt** (Ubuntu 22.04, Debian 12 or newer, x86-64)
+
+```sh
+sudo install -d -m 0755 /etc/apt/keyrings
+sudo curl -fsSL https://riley1101.github.io/memoire/memoire.asc -o /etc/apt/keyrings/memoire.asc
+sudo curl -fsSL https://riley1101.github.io/memoire/memoire.sources -o /etc/apt/sources.list.d/memoire.sources
+sudo apt update && sudo apt install memoire
+```
+
+**dnf** (Fedora, x86-64)
+
+```sh
+sudo curl -fsSL https://riley1101.github.io/memoire/memoire.repo -o /etc/yum.repos.d/memoire.repo
+sudo dnf install memoire
+```
+
+**AUR** (Arch, x86-64)
+
+```sh
+yay -S memoire-bin
+```
+
+### Opening it the first time on macOS
+
+Memoire isn't notarized by Apple yet, so macOS blocks it the first time, however you
+installed it. On macOS 15 and newer, right-clicking and choosing **Open** no longer gets past this.
+
+1. Open **Memoire**. When macOS says it can't be opened, choose **Done**, not **Move to Trash**.
+2. Go to **System Settings → Privacy & Security** and scroll down to **Security**.
+3. Next to the message about Memoire, choose **Open Anyway**, then confirm.
+
+The button is only there for about an hour after you try to open the app; if it's gone, open
+Memoire again. You only need to do this once.
 
 0.3 updates to 0.4 by itself, and your library and settings carry over.
 
@@ -120,7 +163,8 @@ Download the build for your computer from [Releases](https://github.com/Riley110
 Memoire checks for new versions in the background and downloads them quietly.
 Nothing is installed until you restart, and you'll be offered a restart when an update is ready.
 You can also check by hand in **Settings → Updates** or from the command palette.
-The `.deb` and `.rpm` packages are updated by your package manager instead.
+Installs from apt, dnf or the AUR are updated by your package manager instead. If you downloaded
+a `.deb` or `.rpm` by hand, add the repository above to get updates.
 
 Every update is signed, and Memoire refuses any update it can't verify.
 
