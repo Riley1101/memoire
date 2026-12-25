@@ -2,6 +2,10 @@
 // (crates/web) in Chrome, with the demo library in ./library, captured with
 // Playwright in light and dark and written as WebP at 1800 px and 900 px.
 //
+// They go into the website's public/assets/shots/ (memoire-web beside this
+// repo), or into SHOTS_OUT. The full-size ones the README shows are also
+// written to docs/images/shots/.
+//
 //   crates/web/build.sh /tmp/shots/site/write
 //   PLAYWRIGHT=/path/to/node_modules/playwright/index.mjs \
 //     node scripts/shots/capture.mjs /tmp/shots/site [only-this-shot]
@@ -11,7 +15,7 @@
 // starts, so every run gives the same pictures.
 
 import { createServer } from "node:http";
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join, relative, extname, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -21,7 +25,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "../..");
 const site = process.argv[2] ?? "/tmp/shots/site";
 const only = process.argv[3];
-const out = join(root, "website/assets/shots");
+const out = process.env.SHOTS_OUT ?? join(root, "../memoire-web/public/assets/shots");
+const readmeOut = join(root, "docs/images/shots");
+const README_SHOTS = ["style-paper", "inspector", "palette", "library", "codex", "history"];
 
 // 1440 × 900 CSS pixels at 1.25×: 1800 × 1125, the old shots' size.
 const VIEWPORT = { width: 1440, height: 900 };
@@ -300,6 +306,7 @@ async function toWebp(browser, png) {
   return encoded.map((b64) => Buffer.from(b64, "base64"));
 }
 
+await mkdir(out, { recursive: true });
 const server = await serve();
 const url = `http://localhost:${server.address().port}/`;
 const browser = await chromium.launch({
@@ -333,6 +340,9 @@ for (const shot of SHOTS.filter((s) => !only || s.name === only)) {
     const [full, small] = await toWebp(browser, png);
     await writeFile(join(out, `${shot.name}-${theme}.webp`), full);
     await writeFile(join(out, `${shot.name}-${theme}-900.webp`), small);
+    if (README_SHOTS.includes(shot.name)) {
+      await writeFile(join(readmeOut, `${shot.name}-${theme}.webp`), full);
+    }
     console.log(`${shot.name}-${theme}.webp`);
     await context.close();
   }
