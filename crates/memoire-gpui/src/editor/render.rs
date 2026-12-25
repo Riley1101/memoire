@@ -853,22 +853,21 @@ impl Render for EditorView {
         let theme = theme::theme(cx);
         let colors = theme.colors();
         let layout = theme.layout();
-        let ch = window
-            .text_system()
-            .ch_width(
-                window.text_system().resolve_font(&font(theme::system_ui())),
-                px(13.),
-            )
-            .unwrap_or(px(7.));
-        let column = (px(54. * theme.rem())).min(ch * 100. + px(2. * layout.writer_padding_x));
+        let page_width = theme.page_width;
+        let padding = page_width.padding(layout.writer_padding_x);
+        if self.page_width != page_width {
+            self.page_width = page_width;
+            self.list.remeasure();
+        }
         let viewport = window.viewport_size().height;
         let shown = self.list.viewport_bounds().size.width;
-        let page = if shown > px(0.) {
-            column.min(shown)
+        let available = f32::from(if shown > px(0.) {
+            shown
         } else {
-            column
-        };
-        let measure = f32::from(page) - 2. * layout.writer_padding_x;
+            window.viewport_size().width
+        });
+        let narrowest = px(PageWidth::narrowest(available));
+        let measure = page_width.fit(available) - 2. * padding;
         let frame = Rc::new(Frame {
             entity: cx.entity(),
             focused: self.focus.is_focused(window),
@@ -949,9 +948,9 @@ impl Render for EditorView {
                     .into_any_element()
             };
             let mut page = div()
-                .w(column)
-                .max_w_full()
-                .px(px(layout.writer_padding_x))
+                .w(gpui::relative(page_width.share()))
+                .min_w(narrowest)
+                .px(px(padding))
                 .bg(colors.writer_surface_bg)
                 .child(content);
             if let Some(rim) = card {
