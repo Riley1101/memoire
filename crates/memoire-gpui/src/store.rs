@@ -37,6 +37,7 @@ pub mod key {
     pub const THEME_PALETTE: &str = "themePalette";
     pub const STYLE_FLAVOUR: &str = "styleFlavour";
     pub const DENSITY: &str = "density";
+    pub const PAGE_WIDTH: &str = "pageWidth";
     pub const FONT_SIZE: &str = "fontSize";
     pub const LIBRARY_OPEN: &str = "libraryOpen";
     pub const OUTLINE_OPEN: &str = "outlineOpen";

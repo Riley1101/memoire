@@ -1,11 +1,13 @@
 //! The design tokens. Colours and measures are in `tokens.rs`.
 
+mod page_width;
 mod tokens;
 
 use gpui::{App, Global, Rgba, WindowAppearance};
 
 use crate::store::{Store, key};
 
+pub use page_width::PageWidth;
 pub use tokens::{Colors, Layout};
 
 pub const SERIF: &str = "Source Serif 4";
@@ -97,6 +99,7 @@ pub struct Theme {
     pub palette: Palette,
     pub flavour: Flavour,
     pub density: Density,
+    pub page_width: PageWidth,
     pub font_size: f32,
     pub indented: bool,
 }
@@ -108,6 +111,7 @@ impl Default for Theme {
             palette: Palette::default(),
             flavour: Flavour::default(),
             density: Density::default(),
+            page_width: PageWidth::default(),
             font_size: 20.,
             indented: false,
         }
@@ -156,6 +160,7 @@ impl Theme {
             palette,
             flavour,
             density,
+            page_width: PageWidth::from_store(store),
             font_size,
             indented,
         }
