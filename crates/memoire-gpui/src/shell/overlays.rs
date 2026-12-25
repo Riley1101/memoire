@@ -356,6 +356,11 @@ impl Shell {
             Some(name) => memoire_core::name::binder(name).map(str::to_string),
             None => self.home.read(cx).binder().map(str::to_string),
         };
+        let came_from = self
+            .open_name
+            .clone()
+            .zip(self.writing.as_ref())
+            .map(|(name, screen)| (name, screen.read(cx).editor().read(cx).place()));
         if !self.leave_pages(cx) {
             return;
         }
@@ -366,26 +371,54 @@ impl Shell {
             Err(SaveFailed) => return,
         }
         let library = self.library.clone();
-        let screen = cx.new(|cx| CodexScreen::new(root, library, binder, window, cx));
+        let title = came_from
+            .as_ref()
+            .map(|(name, _)| memoire_core::name::title(name).to_string());
+        let screen = cx.new(|cx| CodexScreen::new(root, library, binder, title, window, cx));
         let subscription =
             cx.subscribe_in(&screen, window, |shell, _, event, window, cx| match event {
-                CodexEvent::Close => {
-                    let dir = shell.home.read(cx).dir().map(str::to_string);
-                    shell.go_home(dir, window, cx);
-                }
+                CodexEvent::Close => shell.leave_codex(window, cx),
                 CodexEvent::Open(name) => {
-                    if let Some(writing) = shell.library.find(name) {
-                        let path = writing.path.clone();
-                        shell.open(path, name.clone(), window, cx);
-                    }
+                    shell.open_named(name, window, cx);
                 }
             });
         screen.focus_handle(cx).focus(window, cx);
         self.page = Some(Page::Codex {
             screen,
+            came_from,
             _events: subscription,
         });
         cx.notify();
+    }
+
+    pub(super) fn open_codex_entry(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_codex(window, cx);
+        if let Some(Page::Codex { screen: codex, .. }) = &self.page {
+            codex.update(cx, |codex, cx| codex.show_entry(path, window, cx));
+        }
+    }
+
+    pub(super) fn leave_codex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let came_from = match &self.page {
+            Some(Page::Codex { came_from, .. }) => came_from.clone(),
+            _ => None,
+        };
+        if let Some((name, place)) = came_from
+            && self.open_named(&name, window, cx)
+        {
+            if let Some(screen) = &self.writing {
+                let editor = screen.read(cx).editor().clone();
+                editor.update(cx, |editor, cx| editor.return_to(place, window, cx));
+            }
+            return;
+        }
+        let dir = self.home.read(cx).dir().map(str::to_string);
+        self.go_home(dir, window, cx);
     }
 
     pub fn open_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {

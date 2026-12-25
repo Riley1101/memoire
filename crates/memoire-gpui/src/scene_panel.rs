@@ -1,69 +1,90 @@
-//! The scene panel: the open writing's
-//! status and synopsis, the codex entries it names and the names it uses that
-//! have no entry yet, and the writings that link to it. Its headings are on
-//! the contents rail (`toc_rail.rs`), down the paper's edge.
-//! Margin notes wait for that feature.
+//! The scene panel: the open writing's status and synopsis, the codex entries
+//! it names, the names it uses that have no entry yet, and the writings that
+//! link to it. A name opens its entry here, beside the writing, with every
+//! place it is mentioned a click away; so do the results of a codex check.
+//! The writing's headings are on the contents rail (`toc_rail.rs`).
 
+mod check;
+mod entry;
+mod header;
+mod names;
+
+use editor_core::{BlockId, Position};
 use gpui::{
-    AnyElement, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, StyledText, Subscription, Task, Window, div, prelude::*,
-    px,
+    AnyElement, App, AppContext, Context, ElementId, Empty, Entity, EventEmitter, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
-use memoire_core::codex::{self, EntityKind, MatchMode, NameCandidate};
+use memoire_core::codex::{self, NameCandidate};
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
-use crate::editor::{EditorView, OpenCodexEntry, OpenWriting};
-use crate::scene::{self, Backlink, STATUS_PRESETS};
+use crate::editor::EditorView;
+use crate::icons::{IconName, icon};
+use crate::library::head;
+use crate::scene::{self, Backlink};
+use crate::store::{Store, key};
 use crate::theme::{self, Theme};
-use crate::toast::{self, Toast};
 use crate::ui::Chrome;
 use crate::ui::field::{FieldEvent, TextField};
+use check::Checking;
+use entry::OpenEntry;
+use names::Adding;
 
-const SHARE: f32 = 0.3;
-const MIN_WIDTH: f32 = 240.;
-const MAX_WIDTH: f32 = 720.;
+const DEFAULT_WIDTH: f32 = 300.;
+const MIN_WIDTH: f32 = 260.;
+const MAX_WIDTH: f32 = 420.;
+const SAVE_WIDTH_DELAY: Duration = Duration::from_millis(300);
+const UNKNOWN_MIN_COUNT: usize = 3;
 
-type UnknownHere = (Rc<str>, Vec<String>, HashMap<usize, usize>);
+pub enum SceneEvent {
+    OpenWriting(String),
+    OpenEntry(String),
+    Jumped,
+}
+
+enum View {
+    Scene,
+    Entry(OpenEntry),
+    Check,
+}
+
+type UnknownHere = (Rc<str>, Rc<[NameCandidate]>);
+
+struct ResizeHandle;
 
 pub struct ScenePanel {
     editor: Entity<EditorView>,
     content_dir: Option<PathBuf>,
     binder: Option<String>,
-    backlinks: Option<Vec<Backlink>>,
-    unknown: Option<Vec<NameCandidate>>,
+    view: View,
+    width: f32,
+    backlinks: Vec<Backlink>,
+    unknown: Vec<NameCandidate>,
     unknown_here: RefCell<Option<UnknownHere>>,
     adding: Option<Adding>,
-    continuity: Option<Checking>,
-    custom: Option<(Entity<TextField>, [Subscription; 2])>,
+    checking: Option<Checking>,
+    status_menu: bool,
+    menu_closed_at: Option<Point<Pixels>>,
+    custom_status: Option<(Entity<TextField>, [Subscription; 2])>,
     synopsis: Entity<TextField>,
+    synopsis_edited: bool,
     _subscriptions: Vec<Subscription>,
     _scan: Task<()>,
+    _save_width: Option<Task<()>>,
 }
 
-struct Adding {
-    found: String,
-    name: Entity<TextField>,
-    kind: EntityKind,
-    _subscription: Subscription,
+impl EventEmitter<SceneEvent> for ScenePanel {}
+
+pub fn saved_width(store: &Store) -> f32 {
+    store
+        .get(key::SCENE_WIDTH)
+        .and_then(|width| width.parse().ok())
+        .unwrap_or(DEFAULT_WIDTH)
+        .clamp(MIN_WIDTH, MAX_WIDTH)
 }
-
-enum Checking {
-    Running(#[allow(dead_code)] Task<()>),
-    Done(Vec<codex::Clash>),
-}
-
-const KINDS: [EntityKind; 4] = [
-    EntityKind::Character,
-    EntityKind::Location,
-    EntityKind::Faction,
-    EntityKind::Item,
-];
-
-impl EventEmitter<OpenWriting> for ScenePanel {}
 
 impl ScenePanel {
     pub fn new(
@@ -75,40 +96,56 @@ impl ScenePanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let binder = memoire_core::name::binder(&name).map(str::to_string);
-        let entities = editor.read(cx).codex_entries();
-        let synopsis = cx.new(|cx| TextField::new("What happens here, in a line or two", cx));
-        let focus = synopsis.focus_handle(cx);
+        let text = editor.read(cx).meta().get("synopsis").to_string();
+        let synopsis = cx.new(|cx| {
+            let mut field = TextField::multiline("What happens here, in a line or two", 1, cx);
+            field.set_text(&text, cx);
+            field
+        });
         let subscriptions = vec![
-            cx.observe(&editor, |_, _, cx| cx.notify()),
-            cx.subscribe_in(
-                &synopsis,
-                window,
-                |panel, _, event, window, cx| match event {
-                    FieldEvent::Submit => panel.editor.focus_handle(cx).focus(window, cx),
-                    FieldEvent::Cancel => {
-                        let text = panel.editor.read(cx).meta().get("synopsis").to_string();
-                        panel.synopsis.update(cx, |f, cx| f.set_text(&text, cx));
-                        panel.editor.focus_handle(cx).focus(window, cx);
-                    }
-                    _ => {}
-                },
-            ),
-            cx.on_focus(&focus, window, |panel, _, cx| {
-                let text = panel.editor.read(cx).meta().get("synopsis").to_string();
-                panel.synopsis.update(cx, |f, cx| f.set_text(&text, cx));
+            cx.observe(&editor, |panel, _, cx| {
+                panel.refresh_mentions(cx);
                 cx.notify();
             }),
-            cx.on_blur(&focus, window, |panel, _, cx| {
-                let text = panel.synopsis.read(cx).text().to_string();
-                panel
-                    .editor
-                    .update(cx, |editor, cx| editor.set_meta("synopsis", &text, cx));
-                cx.notify();
+            cx.subscribe_in(&synopsis, window, Self::synopsis_event),
+            cx.on_blur(&synopsis.focus_handle(cx), window, |panel, _, cx| {
+                panel.save_synopsis(cx);
             }),
         ];
-        let in_binder = binder.as_ref().map(|b| format!("{b}/"));
-        let scan = cx.spawn(async move |panel, cx| {
-            let (links, unknown) = cx
+        let scan = Self::scan(&editor, binder.as_deref(), name, files, cx);
+        Self {
+            editor,
+            content_dir,
+            binder,
+            view: View::Scene,
+            width: saved_width(cx.global::<Store>()),
+            backlinks: Vec::new(),
+            unknown: Vec::new(),
+            unknown_here: RefCell::default(),
+            adding: None,
+            checking: None,
+            status_menu: false,
+            menu_closed_at: None,
+            custom_status: None,
+            synopsis,
+            synopsis_edited: false,
+            _subscriptions: subscriptions,
+            _scan: scan,
+            _save_width: None,
+        }
+    }
+
+    fn scan(
+        editor: &Entity<EditorView>,
+        binder: Option<&str>,
+        name: String,
+        files: Vec<(String, PathBuf)>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let entities = editor.read(cx).codex_entries();
+        let binder_prefix = binder.map(|binder| format!("{binder}/"));
+        cx.spawn(async move |panel, cx| {
+            let (backlinks, unknown) = cx
                 .background_executor()
                 .spawn(async move {
                     let texts: Vec<(String, String)> = files
@@ -117,692 +154,214 @@ impl ScenePanel {
                             Some((name, memoire_core::disk::read_to_string(path).ok()?))
                         })
                         .collect();
-                    let binder_texts: Vec<(String, String)> = texts
+                    let related: Vec<(String, String)> = texts
                         .iter()
-                        .filter(|(n, _)| {
-                            in_binder
-                                .as_ref()
-                                .is_some_and(|b| n.starts_with(b.as_str()))
-                                && !codex::is_codex_name(n)
+                        .filter(|(other, _)| match &binder_prefix {
+                            Some(prefix) => {
+                                other.starts_with(prefix) && !codex::is_codex_name(other)
+                            }
+                            None => *other == name,
                         })
                         .cloned()
                         .collect();
-                    let unknown = codex::unknown_names(&entities, &binder_texts, 3);
+                    let unknown = codex::unknown_names(&entities, &related, UNKNOWN_MIN_COUNT);
                     (scene::backlinks(&name, texts), unknown)
                 })
                 .await;
             let _ = panel.update(cx, |panel, cx| {
-                panel.backlinks = Some(links);
-                panel.unknown = Some(unknown);
+                panel.backlinks = backlinks;
+                panel.unknown = unknown;
+                panel.unknown_here.take();
                 cx.notify();
             });
-        });
-        Self {
-            editor,
-            content_dir,
-            binder,
-            backlinks: None,
-            unknown: None,
-            unknown_here: RefCell::default(),
-            adding: None,
-            continuity: None,
-            custom: None,
-            synopsis,
-            _subscriptions: subscriptions,
-            _scan: scan,
-        }
+        })
     }
 
-    fn set_status(&mut self, status: &str, cx: &mut Context<Self>) {
-        self.custom = None;
-        self.editor
-            .update(cx, |editor, cx| editor.set_meta("status", status, cx));
+    fn show(&mut self, view: View, cx: &mut Context<Self>) {
+        self.view = view;
         cx.notify();
     }
 
-    fn start_custom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let field = cx.new(|cx| TextField::new("Name this status", cx));
-        let status = self.editor.read(cx).meta().get("status").to_string();
-        field.update(cx, |f, cx| f.set_text(&status, cx));
-        let subscription =
-            cx.subscribe_in(
-                &field,
-                window,
-                |panel, field, event, window, cx| match event {
-                    FieldEvent::Submit => {
-                        let text = field.read(cx).text().to_string();
-                        panel.set_status(&text, cx);
-                        panel.editor.focus_handle(cx).focus(window, cx);
-                    }
-                    FieldEvent::Cancel => {
-                        panel.custom = None;
-                        panel.editor.focus_handle(cx).focus(window, cx);
-                        cx.notify();
-                    }
-                    _ => {}
-                },
-            );
-        let blur = cx.on_blur(&field.focus_handle(cx), window, |panel, _, cx| {
-            if let Some((field, _)) = &panel.custom {
-                let text = field.read(cx).text().to_string();
-                panel.set_status(&text, cx);
-            }
-        });
-        field.focus_handle(cx).focus(window, cx);
-        self.custom = Some((field, [subscription, blur]));
-        cx.notify();
-    }
-
-    fn start_adding(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let field = cx.new(|cx| {
-            let mut field = TextField::new("Name", cx);
-            field.set_text(name, cx);
-            field
-        });
-        let subscription =
-            cx.subscribe_in(&field, window, |panel, _, event, window, cx| match event {
-                FieldEvent::Submit => panel.add(window, cx),
-                FieldEvent::Cancel => panel.stop_adding(window, cx),
-                _ => {}
-            });
-        field.focus_handle(cx).focus(window, cx);
-        let kind = self
-            .unknown
-            .iter()
-            .flatten()
-            .find(|n| n.name == name)
-            .map_or(EntityKind::Character, |n| n.kind);
-        self.adding = Some(Adding {
-            found: name.to_string(),
-            name: field,
-            kind,
-            _subscription: subscription,
-        });
-        cx.notify();
-    }
-
-    fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(adding), Some(dir)) = (&self.adding, &self.content_dir) else {
-            return;
-        };
-        let name = adding.name.read(cx).text().trim().to_string();
-        if name.is_empty() {
-            return;
-        }
-        let input = codex::EntityInput {
-            scope: self.binder.clone(),
-            name: name.clone(),
-            kind: adding.kind,
-            aliases: Vec::new(),
-            summary: String::new(),
-            fields: Vec::new(),
-            relationships: Vec::new(),
-            match_mode: MatchMode::CaseSensitive,
-            pinned: false,
-            notes: String::new(),
-        };
-        match codex::save_entity(dir, &input, None) {
-            Ok(_) => {
-                if let Ok(entities) = codex::list_entities(dir, self.binder.as_deref()) {
-                    self.editor
-                        .update(cx, |editor, cx| editor.set_codex(entities, cx));
-                }
-                if let Some(unknown) = &mut self.unknown {
-                    unknown.retain(|n| n.name != name);
-                }
-                self.adding = None;
-                self.editor.focus_handle(cx).focus(window, cx);
-                toast::show(Toast::success(format!("Added “{name}” to the codex")), cx);
-            }
-            Err(error) => toast::error(format!("Couldn't add “{name}”"), error, cx),
-        }
-        cx.notify();
-    }
-
-    fn stop_adding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.adding = None;
+    fn focus_editor(&self, window: &mut Window, cx: &mut App) {
         self.editor.focus_handle(cx).focus(window, cx);
+    }
+
+    fn jump(&self, block: BlockId, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| {
+            editor.reveal(Position::new(block, offset), window, cx);
+        });
+        cx.emit(SceneEvent::Jumped);
+    }
+
+    fn resize(&mut self, width: f32, cx: &mut Context<Self>) {
+        let width = width.clamp(MIN_WIDTH, MAX_WIDTH).round();
+        if self.width == width {
+            return;
+        }
+        self.width = width;
+        self._save_width = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(SAVE_WIDTH_DELAY).await;
+            cx.update_global::<Store, _>(|store, _| {
+                store.set(key::SCENE_WIDTH, width.to_string());
+            });
+        }));
         cx.notify();
     }
 
-    fn unknown_here(&self, candidates: &[&NameCandidate], text: Rc<str>) -> HashMap<usize, usize> {
-        let names: Vec<String> = candidates.iter().map(|n| n.name.clone()).collect();
-        if let Some((seen, of, here)) = &*self.unknown_here.borrow()
-            && Rc::ptr_eq(seen, &text)
-            && *of == names
-        {
-            return here.clone();
-        }
-        let probes: Vec<codex::Entity> = candidates
-            .iter()
-            .map(|n| codex::Entity {
-                path: n.name.clone(),
-                scope: None,
-                name: n.name.clone(),
-                kind: EntityKind::Character,
-                aliases: Vec::new(),
-                summary: String::new(),
-                fields: Vec::new(),
-                relationships: Vec::new(),
-                match_mode: MatchMode::CaseSensitive,
-                pinned: false,
-                notes: String::new(),
-            })
-            .collect();
-        let here = codex::Matcher::new(&probes).counts(&text);
-        *self.unknown_here.borrow_mut() = Some((text, names, here.clone()));
-        here
+    fn back_row(theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
+        let muted = theme.colors().muted_foreground;
+        row("back-to-scene", theme)
+            .text_color(muted)
+            .child(icon(IconName::ArrowLeft, 14., 1.8).text_color(muted))
+            .child("In this scene")
+            .on_click(cx.listener(|panel, _, _, cx| panel.show(View::Scene, cx)))
     }
 
-    fn render_codex(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let c = theme.colors();
-        let l = theme.layout();
-        let editor = self.editor.read(cx);
-        if !editor.has_codex_entries() {
+    fn render_backlinks(&self, theme: &Theme, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.backlinks.is_empty() {
             return None;
         }
-        let named = editor.named_entries();
-        let chip = |id: SharedString| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .max_w_full()
-                .h(px(l.control_height - 4.))
-                .px(px(l.control_pad_x))
-                .rounded_full()
-                .text_size(px(12.))
-                .text_color(c.muted_foreground)
-                .cursor_pointer()
-        };
-        let mut chips: Vec<AnyElement> = named
-            .iter()
-            .take(16)
-            .enumerate()
-            .map(|(i, (entity, n))| {
-                let path = entity.path.clone();
-                let about: SharedString = entity.summary.trim().to_string().into();
-                crate::ui::chip(SharedString::from(format!("named-{i}")), false, theme)
-                    .flex_shrink(1.)
-                    .min_w_0()
-                    .max_w_full()
-                    .h(px(l.control_height - 4.))
-                    .px(px(l.control_pad_x))
-                    .child(div().truncate().child(entity.name.clone()))
-                    .child(div().text_color(c.placeholder).child(n.to_string()))
-                    .when(!about.is_empty(), |chip| {
-                        chip.tooltip(move |_, cx| {
-                            cx.new(|_| crate::ui::Tooltip(about.clone())).into()
-                        })
-                    })
-                    .on_click(cx.listener(move |panel, _, _, cx| {
-                        let path = path.clone();
-                        panel
-                            .editor
-                            .update(cx, |_, cx| cx.emit(OpenCodexEntry(path)));
-                    }))
-                    .into_any_element()
-            })
-            .collect();
-
-        let ignored = crate::codex::ignored(cx);
-        let candidates: Vec<&NameCandidate> = self
-            .unknown
-            .iter()
-            .flatten()
-            .filter(|n| !ignored.contains(&n.name))
-            .take(12)
-            .collect();
-        let here = if candidates.is_empty() {
-            HashMap::new()
-        } else {
-            self.unknown_here(&candidates, editor.plain_text())
-        };
-        for (i, n) in candidates
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| here.contains_key(i))
-            .take(4)
-        {
-            let add = n.name.clone();
-            let tip: SharedString =
-                format!("Not in the codex yet. Named {} times in all.", n.count).into();
-            chips.push(
-                chip(SharedString::from(format!("unknown-{i}")))
-                    .border_1()
-                    .border_dashed()
-                    .border_color(c.hair)
-                    .hover(|r| r.text_color(c.foreground))
-                    .child(div().truncate().child(n.name.clone()))
-                    .child(div().text_color(c.primary).child("+"))
-                    .tooltip(move |_, cx| cx.new(|_| crate::ui::Tooltip(tip.clone())).into())
-                    .on_click(cx.listener(move |panel, _, window, cx| {
-                        panel.start_adding(&add, window, cx);
-                    }))
-                    .into_any_element(),
-            );
-        }
-
-        let body = if chips.is_empty() {
-            empty("No codex names here yet", theme)
-        } else {
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(6.))
-                .px(px(12.))
-                .pb(px(10.))
-                .children(chips)
-                .into_any_element()
-        };
+        let muted = theme.colors().muted_foreground;
+        let rows = self.backlinks.iter().enumerate().map(|(i, link)| {
+            let name = link.name.clone();
+            row(("backlink", i), theme)
+                .child(div().min_w_0().truncate().child(link.title.clone()))
+                .when(!link.folder.is_empty(), |row| {
+                    row.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(muted)
+                            .child(link.folder.clone()),
+                    )
+                })
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(SceneEvent::OpenWriting(name.clone()));
+                }))
+        });
         Some(
             div()
-                .flex()
-                .flex_col()
-                .child(heading("In this scene", theme))
-                .child(body)
-                .children(
-                    self.adding
-                        .as_ref()
-                        .map(|adding| Self::render_adding(adding, theme, cx)),
-                )
-                .children(
-                    (!named.is_empty())
-                        .then(|| self.render_continuity(theme, cx))
-                        .flatten(),
-                )
+                .child(head(theme, "Referenced by"))
+                .children(rows)
                 .into_any_element(),
         )
     }
-
-    fn render_adding(adding: &Adding, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let c = theme.colors();
-        let mut kinds = crate::ui::segmented(theme);
-        for (i, kind) in KINDS.into_iter().enumerate() {
-            kinds = kinds.child(
-                crate::ui::seg_button(("add-kind", i), adding.kind == kind, theme)
-                    .text_size(px(12.))
-                    .child(crate::kinds::kind_info(kind).0)
-                    .on_click(cx.listener(move |panel, _, _, cx| {
-                        if let Some(adding) = &mut panel.adding {
-                            adding.kind = kind;
-                        }
-                        cx.notify();
-                    })),
-            );
-        }
-        let named = !adding.name.read(cx).text().trim().is_empty();
-        let skip = adding.found.clone();
-        div()
-            .raised(theme)
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .mx(px(12.))
-            .mb(px(12.))
-            .p(px(10.))
-            .rounded(px(10.))
-            .text_size(px(13.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(30.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .bg(c.fill)
-                    .overflow_hidden()
-                    .child(adding.name.clone()),
-            )
-            .child(div().flex().child(kinds))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(
-                        crate::ui::button(
-                            "skip-name",
-                            None,
-                            "Not a name",
-                            crate::ui::ButtonKind::Ghost,
-                            true,
-                            theme,
-                        )
-                        .text_color(c.muted_foreground)
-                        .on_click(cx.listener(
-                            move |panel, _, window, cx| {
-                                crate::codex::ignore(&skip, cx);
-                                panel.stop_adding(window, cx);
-                            },
-                        )),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        crate::ui::button(
-                            "cancel-add",
-                            None,
-                            "Cancel",
-                            crate::ui::ButtonKind::Ghost,
-                            true,
-                            theme,
-                        )
-                        .on_click(
-                            cx.listener(|panel, _, window, cx| panel.stop_adding(window, cx)),
-                        ),
-                    )
-                    .child(
-                        crate::ui::button(
-                            "confirm-add",
-                            None,
-                            "Add",
-                            crate::ui::ButtonKind::Primary,
-                            named,
-                            theme,
-                        )
-                        .when(named, |b| {
-                            b.on_click(cx.listener(|panel, _, window, cx| panel.add(window, cx)))
-                        }),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    fn check_continuity(&mut self, cx: &mut Context<Self>) {
-        let editor = self.editor.read(cx);
-        let entities: Vec<codex::Entity> =
-            editor.named_entries().into_iter().map(|(e, _)| e).collect();
-        let message = codex::continuity_message(&entities, &editor.plain_text());
-        let task = cx.spawn(async move |panel, cx| {
-            let reply = crate::ai::complete(
-                memoire_core::prompts::CODEX_CONTINUITY_PROMPT,
-                message,
-            )
-            .await
-            .and_then(|reply| {
-                memoire_core::responses::parse_json_reply::<codex::Continuity>(&reply).map_err(
-                    |_| {
-                        "The model's answer couldn't be read. Try again, or use a larger model."
-                            .to_string()
-                    },
-                )
-            });
-            let _ = panel.update(cx, |panel, cx| {
-                match reply {
-                    Ok(found) => panel.continuity = Some(Checking::Done(found.clashes)),
-                    Err(error) => {
-                        panel.continuity = None;
-                        toast::error("Couldn't check the scene", error, cx);
-                    }
-                }
-                cx.notify();
-            });
-        });
-        self.continuity = Some(Checking::Running(task));
-        cx.notify();
-    }
-
-    fn render_continuity(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !crate::ai::available(cx) {
-            return None;
-        }
-        let c = theme.colors();
-        let named = self.editor.read(cx).named_entries();
-        let link = |label: &'static str, cx: &mut Context<Self>| {
-            div()
-                .id("check-continuity")
-                .text_size(px(12.))
-                .text_color(c.primary)
-                .cursor_pointer()
-                .hover(gpui::Styled::underline)
-                .child(label)
-                .on_click(cx.listener(|panel, _, _, cx| panel.check_continuity(cx)))
-        };
-        let body = match &self.continuity {
-            None => div().child(link("Check against the codex", cx)),
-            Some(Checking::Running(_)) => {
-                div().meta(theme).child("Reading the scene and the sheets…")
-            }
-            Some(Checking::Done(clashes)) => div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .when(clashes.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .meta(theme)
-                            .child("Nothing here contradicts the codex."),
-                    )
-                })
-                .children(clashes.iter().enumerate().map(|(i, clash)| {
-                    let path = named
-                        .iter()
-                        .map(|(e, _)| e)
-                        .find(|e| e.name.eq_ignore_ascii_case(clash.entry.trim()))
-                        .map(|e| e.path.clone());
-                    let fill = c.fill;
-                    div()
-                        .id(("clash", i))
-                        .ml(px(-6.))
-                        .px(px(6.))
-                        .py(px(4.))
-                        .rounded(px(6.))
-                        .text_size(px(13.))
-                        .text_color(c.foreground)
-                        .child(StyledText::new(format!(
-                            "{}: the sheet says “{}”; ¶ {} says “{}”.",
-                            clash.entry, clash.sheet, clash.paragraph, clash.writing
-                        )))
-                        .when_some(path, |d, path| {
-                            d.cursor_pointer()
-                                .hover(move |s| s.bg(fill))
-                                .on_click(cx.listener(move |panel, _, _, cx| {
-                                    let path = path.clone();
-                                    panel
-                                        .editor
-                                        .update(cx, |_, cx| cx.emit(OpenCodexEntry(path)));
-                                }))
-                        })
-                }))
-                .child(link("Check again", cx)),
-        };
-        Some(div().px(px(16.)).pb(px(12.)).child(body).into_any_element())
-    }
-
-    fn render_status(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let c = theme.colors();
-        let status = self.editor.read(cx).meta().get("status").to_string();
-        let custom = (!status.is_empty() && !STATUS_PRESETS.contains(&status.as_str()))
-            .then(|| status.clone());
-        let chip = |id: SharedString, text: String, on: bool| {
-            let tone = scene::status_colour(&text, c);
-            let toned = tone.a >= 1.;
-            crate::ui::chip(id, on, theme)
-                .px(px(9.))
-                .map(|chip| {
-                    if on {
-                        chip.text_color(c.foreground)
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(div().flex_none().size(px(6.)).rounded_full().bg(if toned {
-                                tone
-                            } else {
-                                c.muted_foreground.into()
-                            }))
-                    } else {
-                        chip.text_color(c.muted_foreground)
-                    }
-                })
-                .child(text)
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(6.))
-                    .children(STATUS_PRESETS.iter().map(|preset| {
-                        let on = status == *preset;
-                        chip(SharedString::from(*preset), preset.to_string(), on).on_click(
-                            cx.listener(move |panel, _, _, cx| {
-                                panel.set_status(if on { "" } else { preset }, cx);
-                            }),
-                        )
-                    }))
-                    .children(custom.map(|text| {
-                        chip("custom-status".into(), text, true)
-                            .on_click(cx.listener(|panel, _, _, cx| panel.set_status("", cx)))
-                    }))
-                    .child(
-                        chip("custom".into(), "+".into(), false)
-                            .tooltip(|_, cx| {
-                                cx.new(|_| crate::ui::Tooltip("A status of your own".into()))
-                                    .into()
-                            })
-                            .on_click(
-                                cx.listener(|panel, _, window, cx| panel.start_custom(window, cx)),
-                            ),
-                    ),
-            )
-            .children(self.custom.as_ref().map(|(field, _)| {
-                div()
-                    .raised(theme)
-                    .flex()
-                    .items_center()
-                    .h(px(32.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .text_size(px(14.))
-                    .child(field.clone())
-            }))
-            .into_any_element()
-    }
-
-    fn render_synopsis(
-        &self,
-        theme: &Theme,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let c = theme.colors();
-        let editing = self.synopsis.focus_handle(cx).is_focused(window);
-        let text = self.editor.read(cx).meta().get("synopsis").to_string();
-        let empty = text.is_empty();
-        let focus = self.synopsis.focus_handle(cx);
-        div()
-            .id("synopsis")
-            .min_h(px(22.))
-            .font_family(theme::SERIF)
-            .text_size(px(15.))
-            .line_height(px(22.))
-            .cursor_text()
-            .map(|body| {
-                if editing {
-                    body.child(self.synopsis.clone())
-                } else if empty {
-                    body.italic()
-                        .text_color(c.placeholder)
-                        .child("What happens here, in a line or two")
-                } else {
-                    body.text_color(c.foreground).child(text)
-                }
-            })
-            .on_click(move |_, window, cx| focus.focus(window, cx))
-            .into_any_element()
-    }
-
-    fn render_backlinks(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let c = theme.colors();
-        let l = theme.layout();
-        match &self.backlinks {
-            None => div().into_any_element(),
-            Some(links) if links.is_empty() => empty("No writings link here", theme),
-            Some(links) => div()
-                .flex()
-                .flex_wrap()
-                .gap(px(6.))
-                .px(px(12.))
-                .pb(px(16.))
-                .children(links.iter().enumerate().map(|(i, link)| {
-                    let name = link.name.clone();
-                    let folder = (!link.folder.is_empty()).then(|| format!("{} / ", link.folder));
-                    crate::ui::chip(("backlink", i), false, theme)
-                        .flex_shrink(1.)
-                        .min_w_0()
-                        .max_w_full()
-                        .h(px(l.control_height - 4.))
-                        .px(px(l.control_pad_x))
-                        .text_color(c.muted_foreground)
-                        .child(
-                            div()
-                                .truncate()
-                                .children(folder)
-                                .child(SharedString::from(link.title.clone())),
-                        )
-                        .on_click(
-                            cx.listener(move |_, _, _, cx| cx.emit(OpenWriting(name.clone()))),
-                        )
-                }))
-                .into_any_element(),
-        }
-    }
 }
 
-fn heading(text: &'static str, theme: &Theme) -> impl IntoElement {
+fn row(id: impl Into<ElementId>, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    let fill = theme.colors().fill;
     div()
-        .pt(px(14.))
-        .px(px(14.))
-        .pb(px(6.))
-        .text_size(px(12.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme.colors().muted_foreground)
-        .child(text)
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .min_h(px(30.))
+        .px(px(theme.layout().row_pad_x))
+        .rounded(px(7.))
+        .cursor_pointer()
+        .hover(move |row| row.bg(fill))
 }
 
-fn empty(text: &'static str, theme: &Theme) -> AnyElement {
+fn link(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
     div()
-        .px(px(24.))
-        .pb(px(16.))
-        .text_size(px(14.))
-        .text_color(theme.colors().muted_foreground)
-        .child(text)
-        .into_any_element()
+        .id(id)
+        .flex_none()
+        .text_color(theme.colors().primary)
+        .cursor_pointer()
+        .hover(gpui::Styled::underline)
+        .child(label.into())
 }
 
-pub fn width(window_width: f32) -> f32 {
-    (window_width * SHARE).clamp(MIN_WIDTH, MAX_WIDTH).round()
+fn note(text: impl Into<SharedString>, theme: &Theme) -> gpui::Div {
+    div()
+        .px(px(theme.layout().row_pad_x))
+        .text_color(theme.colors().muted_foreground)
+        .child(text.into())
 }
 
 impl Render for ScenePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme::theme(cx);
-        let w = width(f32::from(window.viewport_size().width));
+        let (id, body, footer) = match &self.view {
+            View::Scene => (
+                "scene-view",
+                div()
+                    .child(self.render_status(&theme, cx))
+                    .child(self.render_synopsis(&theme, window, cx))
+                    .child(self.render_names(&theme, cx))
+                    .children(self.render_unknown(&theme, cx))
+                    .children(self.render_backlinks(&theme, cx)),
+                self.render_check_link(&theme, cx),
+            ),
+            View::Entry(open) => (
+                "entry-view",
+                div()
+                    .child(Self::back_row(&theme, cx))
+                    .children(self.render_entry(open, &theme, cx)),
+                Some(Self::render_entry_footer(open, &theme, cx)),
+            ),
+            View::Check => (
+                "check-view",
+                div()
+                    .child(Self::back_row(&theme, cx))
+                    .children(self.render_check(&theme, cx)),
+                self.render_check_again(&theme, cx),
+            ),
+        };
         div()
             .id("scene-panel")
             .well(&theme)
+            .relative()
+            .flex()
+            .flex_col()
             .flex_none()
-            .w(px(w))
+            .w(px(self.width))
             .h_full()
             .rounded(px(12.))
-            .overflow_y_scroll()
             .font_family(theme::system_ui())
-            .pb(px(12.))
+            .text_size(px(13.))
+            .line_height(px(18.))
+            .on_drag_move(
+                cx.listener(|panel, event: &gpui::DragMoveEvent<ResizeHandle>, _, cx| {
+                    let width = event.bounds.right() - event.event.position.x;
+                    panel.resize(f32::from(width), cx);
+                }),
+            )
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.))
-                    .pt(px(16.))
-                    .px(px(16.))
-                    .pb(px(10.))
-                    .child(self.render_status(&theme, cx))
-                    .child(self.render_synopsis(&theme, window, cx)),
+                    .id(id)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p(px(12.))
+                    .child(body),
             )
-            .children(self.render_codex(&theme, cx))
-            .child(heading("Referenced by", &theme))
-            .child(self.render_backlinks(&theme, cx))
+            .children(footer.map(|footer| {
+                div()
+                    .flex()
+                    .px(px(12. + theme.layout().row_pad_x))
+                    .pt(px(8.))
+                    .pb(px(14.))
+                    .child(footer)
+            }))
+            .child(
+                div()
+                    .id("scene-resize")
+                    .absolute()
+                    .left(px(-4.))
+                    .top_0()
+                    .bottom_0()
+                    .w(px(8.))
+                    .cursor(gpui::CursorStyle::ResizeLeftRight)
+                    .on_drag(ResizeHandle, |_, _, _, cx| cx.new(|_| Empty)),
+            )
     }
 }
+
+#[cfg(test)]
+mod tests;
