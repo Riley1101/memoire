@@ -41,6 +41,7 @@ pub mod key {
     pub const FONT_SIZE: &str = "fontSize";
     pub const LIBRARY_OPEN: &str = "libraryOpen";
     pub const OUTLINE_OPEN: &str = "outlineOpen";
+    pub const SCENE_WIDTH: &str = "sceneWidth";
     pub const LAST_WRITING: &str = "lastWriting";
     pub const CODEX_IGNORED: &str = "codexIgnored";
     pub const WRITING: &str = "writing";

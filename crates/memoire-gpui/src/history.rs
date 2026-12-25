@@ -278,7 +278,7 @@ impl Render for HistoryPanel {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(264.))
+            .w(px(crate::library::SIDE_PANEL_WIDTH))
             .h_full()
             .rounded(px(12.))
             .overflow_hidden()

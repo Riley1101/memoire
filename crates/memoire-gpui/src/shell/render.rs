@@ -77,6 +77,31 @@ impl Render for Shell {
                     .occlude(),
                 )
         });
+        let scene = self
+            .writing
+            .as_ref()
+            .and(self.scene.as_ref())
+            .filter(|_| !self.focus_mode)
+            .map(|(panel, _)| panel.clone());
+        let scene_floats = self.scene_floats(store, window);
+        let scene_sheet = scene
+            .clone()
+            .filter(|_| self.scene_sheet_open(store, window))
+            .map(|panel| {
+                div()
+                    .id("scene-sheet")
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .justify_end()
+                    .p(px(12.))
+                    .bg(crate::ui::mix(gpui::black(), 18.))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|shell, _, window, cx| shell.toggle_scene(window, cx)),
+                    )
+                    .child(div().h_full().occlude().child(panel))
+            });
         let screen = match (&self.writing, &self.page) {
             (Some(screen), _) => screen.clone().into_any_element(),
             (None, Some(Page::Settings(settings))) => settings.clone().into_any_element(),
@@ -172,6 +197,8 @@ impl Render for Shell {
                     shell.set_focus_mode(false, window, cx);
                 } else if shell.library_sheet_open(cx.global::<Store>(), window) {
                     shell.toggle_library(window, cx);
+                } else if shell.scene_sheet_open(cx.global::<Store>(), window) {
+                    shell.toggle_scene(window, cx);
                 } else {
                     cx.propagate();
                 }
@@ -238,14 +265,9 @@ impl Render for Shell {
             .children(sidebar)
             .children(history)
             .child(screen)
-            .children(
-                self.writing
-                    .as_ref()
-                    .and(self.scene.as_ref())
-                    .filter(|_| !self.focus_mode)
-                    .map(|(panel, _)| panel.clone()),
-            )
+            .children(scene.filter(|_| !scene_floats))
             .children(sheet)
+            .children(scene_sheet)
             .children(palette)
             .children(export)
             .children(import)

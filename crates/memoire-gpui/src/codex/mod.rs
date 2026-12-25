@@ -149,6 +149,7 @@ pub struct CodexScreen {
     content_dir: PathBuf,
     library: Rc<Library>,
     binder: Option<String>,
+    came_from: Option<String>,
     entries: Vec<Entry>,
     tab: Tab,
     search: Entity<TextField>,
@@ -174,6 +175,7 @@ impl CodexScreen {
         content_dir: PathBuf,
         library: Rc<Library>,
         binder: Option<String>,
+        came_from: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -197,6 +199,7 @@ impl CodexScreen {
             content_dir,
             library,
             binder: binder.filter(|b| !b.is_empty()),
+            came_from,
             entries: Vec::new(),
             tab: Tab::Sheet,
             search,

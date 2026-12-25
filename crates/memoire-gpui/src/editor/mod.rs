@@ -15,6 +15,7 @@ mod mentions;
 mod motion;
 mod mouse;
 pub use links::DOC_REF_PREFIX;
+pub use mentions::Mention;
 
 mod popover;
 mod prose;
@@ -213,7 +214,7 @@ const AUTOSCROLL_EDGE: Pixels = px(32.);
 const AUTOSCROLL_TICK: std::time::Duration = std::time::Duration::from_millis(16);
 const CARET_BLINK: std::time::Duration = std::time::Duration::from_millis(530);
 
-type NamedEntries = Vec<(memoire_core::codex::Entity, usize)>;
+type NamedEntries = Rc<[(memoire_core::codex::Entity, usize)]>;
 
 pub enum SaveStatus {
     Untouched,
@@ -227,6 +228,12 @@ pub struct Heading {
     pub level: u8,
     pub text: String,
     item: usize,
+}
+
+#[derive(Clone, Copy)]
+pub struct CaretPlace {
+    block: usize,
+    offset: usize,
 }
 
 struct LinkForm {
@@ -541,8 +548,36 @@ impl EditorView {
 
     pub fn reveal_heading(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
         let end = self.engine_text(id).chars().count();
-        self.collapse_to(Position::new(id, end), cx);
-        if let Some(item) = self.item_of(id) {
+        self.reveal(Position::new(id, end), window, cx);
+    }
+
+    pub fn has_block(&self, id: BlockId) -> bool {
+        self.block(id).is_some()
+    }
+
+    pub fn place(&self) -> CaretPlace {
+        let head = self.editor.selection().head;
+        let block = text_blocks(self.editor.document())
+            .iter()
+            .position(|id| *id == head.block)
+            .unwrap_or(0);
+        CaretPlace {
+            block,
+            offset: head.offset,
+        }
+    }
+
+    pub fn return_to(&mut self, place: CaretPlace, window: &mut Window, cx: &mut Context<Self>) {
+        let blocks = text_blocks(self.editor.document());
+        if let Some(&block) = blocks.get(place.block) {
+            let len = self.engine_text(block).chars().count();
+            self.reveal(Position::new(block, place.offset.min(len)), window, cx);
+        }
+    }
+
+    pub fn reveal(&mut self, at: Position, window: &mut Window, cx: &mut Context<Self>) {
+        self.collapse_to(at, cx);
+        if let Some(item) = self.item_of(at.block) {
             self.list.scroll_to(ListOffset {
                 item_ix: item,
                 offset_in_item: px(0.),

@@ -51,6 +51,7 @@ pub struct WritingScreen {
     editor: Entity<EditorView>,
     toc: Entity<crate::toc_rail::TocRail>,
     history_open: bool,
+    scene_open: bool,
     _tick: gpui::Task<()>,
     focus_mode: bool,
     find: Option<(Entity<FindBar>, gpui::Subscription)>,
@@ -90,6 +91,7 @@ impl WritingScreen {
             editor,
             toc,
             history_open: false,
+            scene_open: false,
             _tick: tick,
             focus_mode: false,
             find: None,
@@ -174,8 +176,9 @@ impl WritingScreen {
         cx.notify();
     }
 
-    pub fn set_history_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.history_open = open;
+    pub fn set_panels_open(&mut self, history: bool, scene: bool, cx: &mut Context<Self>) {
+        self.history_open = history;
+        self.scene_open = scene;
         cx.notify();
     }
 
@@ -248,7 +251,6 @@ impl Render for WritingScreen {
         let c = theme.colors();
         let l = theme.layout();
         let store = cx.global::<Store>();
-        let outline_open = store.flag(key::OUTLINE_OPEN);
         let docked = docked_beside_writing(store, window);
         let library_open = store.flag(key::LIBRARY_OPEN) && !self.history_open;
         let (name, words, selected, status, library_name, screenplay) = {
@@ -401,7 +403,7 @@ impl Render for WritingScreen {
                                 cx,
                             ),
                         )
-                        .pressed(outline_open)
+                        .pressed(self.scene_open)
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(crate::actions::ToggleScene), cx);
                         })

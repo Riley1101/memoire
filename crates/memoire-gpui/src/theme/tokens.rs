@@ -143,7 +143,7 @@ const SHARED: [Shared; 2] = [
         hair: c(0x100f0d, 0.100),
         heading_foreground: c(0x0a0907, 1.000),
         muted: c(0xf1f0ee, 1.000),
-        muted_foreground: c(0x5c5b57, 1.000),
+        muted_foreground: c(0x565551, 1.000),
         placeholder: c(0x82807c, 1.000),
         popover_foreground: c(0x100f0d, 1.000),
         primary_hover: c(0x6b4522, 1.000),
