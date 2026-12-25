@@ -1,24 +1,14 @@
-use super::error::GitError;
+use crate::error::GitError;
+use crate::secret::Secret;
 use git2::{Cred, PushOptions, RemoteCallbacks, Repository, Signature};
-use keyring::Entry;
-use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::sync::Mutex;
 
-/// Public GitHub OAuth App client id (device flow, no client secret needed).
-/// Register one at https://github.com/settings/developers with "Enable Device Flow" checked.
-/// Set at build time via `GITHUB_CLIENT_ID=... cargo build` / `.cargo/config.toml` env,
-/// since this ends up baked into the compiled binary either way (device-flow client ids
-/// are not secret — gh CLI and VSCode ship theirs the same way).
 const GITHUB_CLIENT_ID: &str = match option_env!("GIT_CLIENT_ID") {
     Some(id) => id,
     None => "Iv23licYPOLsngZ7NztG",
 };
 
-const KEYRING_SERVICE: &str = "memoire";
-const KEYRING_USER: &str = "github_token";
-
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug)]
 pub struct DeviceCode {
     pub device_code: String,
     pub user_code: String,
@@ -27,8 +17,7 @@ pub struct DeviceCode {
     pub expires_in: u64,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
+#[derive(Debug)]
 pub enum DevicePollResult {
     Pending,
     SlowDown,
@@ -37,67 +26,46 @@ pub enum DevicePollResult {
     Error { message: String },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct GitHubUser {
     pub login: String,
     pub name: Option<String>,
     pub avatar_url: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct GitFileStatus {
-    pub path: String,
-    pub status: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitChange {
+    Added,
+    Deleted,
+    Renamed,
+    Modified,
 }
 
-/// What the keyring holds, as far as this run knows: `None` means "not read
-/// yet", `Some(None)` means "read, and there is no token".
-///
-/// Every `get_password` is a separate keychain item access, and macOS asks the
-/// user to allow each one, so a run that reads on each mount and each push
-/// stacks up prompts. The token is read once per run and kept here instead;
-/// it never touches disk, and quitting drops it.
-static TOKEN_CACHE: Mutex<Option<Option<String>>> = Mutex::new(None);
-
-fn token_entry() -> Result<Entry, GitError> {
-    Ok(Entry::new(KEYRING_SERVICE, KEYRING_USER)?)
-}
-
-fn cache_token(value: Option<String>) {
-    if let Ok(mut cached) = TOKEN_CACHE.lock() {
-        *cached = Some(value);
-    }
-}
-
-pub fn save_token(token: &str) -> Result<(), GitError> {
-    token_entry()?.set_password(token)?;
-    cache_token(Some(token.to_string()));
-    Ok(())
-}
-
-pub fn load_token() -> Result<Option<String>, GitError> {
-    if let Ok(cached) = TOKEN_CACHE.lock() {
-        if let Some(token) = cached.as_ref() {
-            return Ok(token.clone());
+impl GitChange {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::Deleted => "deleted",
+            Self::Renamed => "renamed",
+            Self::Modified => "modified",
         }
     }
+}
 
-    let token = match token_entry()?.get_password() {
-        Ok(token) => Some(token),
-        Err(keyring::Error::NoEntry) => None,
-        Err(e) => return Err(e.into()),
-    };
+#[derive(Debug)]
+pub struct GitFileStatus {
+    pub path: String,
+    pub change: GitChange,
+}
 
-    cache_token(token.clone());
-    Ok(token)
+static TOKEN: Secret = Secret::new("github_token");
+
+pub fn load_token() -> Result<Option<String>, GitError> {
+    Ok(TOKEN.load()?)
 }
 
 pub fn clear_token() -> Result<(), GitError> {
-    cache_token(None);
-    match token_entry()?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(e.into()),
-    }
+    Ok(TOKEN.clear()?)
 }
 
 pub async fn start_device_flow() -> Result<DeviceCode, GitError> {
@@ -143,7 +111,7 @@ pub async fn poll_device_flow(device_code: &str) -> Result<DevicePollResult, Git
         .await?;
 
     if let Some(token) = res.get("access_token").and_then(|v| v.as_str()) {
-        save_token(token)?;
+        TOKEN.save(token)?;
         let user = fetch_github_user(token).await?;
         return Ok(DevicePollResult::Success { user });
     }
@@ -185,8 +153,10 @@ pub async fn fetch_github_user(token: &str) -> Result<GitHubUser, GitError> {
 
     Ok(GitHubUser {
         login,
-        name: res["name"].as_str().map(|s| s.to_string()),
-        avatar_url: res["avatar_url"].as_str().map(|s| s.to_string()),
+        name: res["name"].as_str().map(std::string::ToString::to_string),
+        avatar_url: res["avatar_url"]
+            .as_str()
+            .map(std::string::ToString::to_string),
     })
 }
 
@@ -199,11 +169,6 @@ pub fn ensure_repo(path: &Path) -> Result<Repository, GitError> {
     Ok(repo)
 }
 
-/// Keeps deleted writings out of the repository.
-///
-/// `commit_and_push` adds everything under the content directory, so without
-/// this the trash would be committed and pushed — publishing drafts the writer
-/// had just thrown away. Written once; a line the writer removes stays removed.
 fn ensure_gitignore(path: &Path) {
     let gitignore = path.join(".gitignore");
     let entry = format!("{}/", crate::trash::TRASH_DIR);
@@ -237,19 +202,16 @@ pub fn status(path: &Path) -> Result<Vec<GitFileStatus>, GitError> {
         .filter_map(|entry| {
             let path = entry.path().ok()?.to_string();
             let flags = entry.status();
-            let status = if flags.is_wt_new() || flags.is_index_new() {
-                "added"
+            let change = if flags.is_wt_new() || flags.is_index_new() {
+                GitChange::Added
             } else if flags.is_wt_deleted() || flags.is_index_deleted() {
-                "deleted"
+                GitChange::Deleted
             } else if flags.is_wt_renamed() || flags.is_index_renamed() {
-                "renamed"
+                GitChange::Renamed
             } else {
-                "modified"
+                GitChange::Modified
             };
-            Some(GitFileStatus {
-                path,
-                status: status.to_string(),
-            })
+            Some(GitFileStatus { path, change })
         })
         .collect())
 }
@@ -275,9 +237,6 @@ fn remote_callbacks(token: &str) -> RemoteCallbacks<'static> {
     callbacks
 }
 
-/// Fetches `origin` and fast-forwards (or, for a brand-new local repo, checks out)
-/// the working directory to match. Used to pull an existing GitHub repo's content
-/// into `content_directory` — e.g. importing writing that already lives on GitHub.
 pub fn pull(path: &Path, token: &str) -> Result<(), GitError> {
     let repo = ensure_repo(path)?;
 
@@ -317,7 +276,6 @@ pub fn pull(path: &Path, token: &str) -> Result<(), GitError> {
     checkout.force();
 
     if repo.head().is_err() {
-        // Fresh/empty local repo: adopt the remote branch directly.
         repo.branch(&branch, &fetch_commit, true)?;
         repo.set_head(&format!("refs/heads/{branch}"))?;
         repo.checkout_head(Some(&mut checkout))?;

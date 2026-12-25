@@ -17,7 +17,7 @@ fn block(editor: &Editor, index: usize) -> BlockId {
 fn text(editor: &Editor, index: usize) -> String {
     editor.document().blocks()[index]
         .content()
-        .map(|content| content.plain_text())
+        .map(editor_core::InlineContent::plain_text)
         .unwrap_or_else(|| editor.document().blocks()[index].own_text())
 }
 
@@ -28,8 +28,6 @@ fn select(editor: &mut Editor, block: BlockId, start: usize, end: usize) {
         )))
         .unwrap();
 }
-
-// --- text editing -----------------------------------------------------------
 
 #[test]
 fn inserts_text_at_the_caret() {
@@ -124,7 +122,6 @@ fn backspace_at_the_start_merges_with_the_block_before() {
 
     assert_eq!(editor.document().blocks().len(), 1);
     assert_eq!(text(&editor, 0), "firstsecond");
-    // The surviving block keeps its identity, and the caret sits at the seam.
     assert_eq!(editor.selection(), SelectionRange::in_block(first, 5, 5));
 }
 
@@ -194,8 +191,6 @@ fn splitting_over_a_selection_drops_it() {
     assert_eq!(text(&editor, 1), "three");
 }
 
-// --- formatting -------------------------------------------------------------
-
 #[test]
 fn toggling_bold_marks_then_unmarks_the_selection() {
     let mut editor = editor(vec![BlockKind::paragraph("one two")]);
@@ -209,10 +204,12 @@ fn toggling_bold_marks_then_unmarks_the_selection() {
     assert_eq!(content.plain_text(), "one two");
 
     editor.apply(EditorCommand::toggle_bold()).unwrap();
-    assert!(!editor.document().blocks()[0]
-        .content()
-        .unwrap()
-        .has_mark_throughout(0, 3, MarkSet::BOLD));
+    assert!(
+        !editor.document().blocks()[0]
+            .content()
+            .unwrap()
+            .has_mark_throughout(0, 3, MarkSet::BOLD)
+    );
 }
 
 #[test]
@@ -228,10 +225,12 @@ fn toggling_over_a_partly_marked_selection_marks_all_of_it() {
 
     editor.apply(EditorCommand::toggle_bold()).unwrap();
 
-    assert!(editor.document().blocks()[0]
-        .content()
-        .unwrap()
-        .has_mark_throughout(0, 7, MarkSet::BOLD));
+    assert!(
+        editor.document().blocks()[0]
+            .content()
+            .unwrap()
+            .has_mark_throughout(0, 7, MarkSet::BOLD)
+    );
 }
 
 #[test]
@@ -255,7 +254,6 @@ fn toggling_a_mark_with_no_selection_arms_it_for_the_next_keystroke() {
     let paragraph = block(&editor, 0);
     select(&mut editor, paragraph, 5, 5);
 
-    // Nothing is selected, so nothing is edited — and no history is recorded.
     let revision = editor.revision();
     editor.apply(EditorCommand::toggle_bold()).unwrap();
     assert_eq!(editor.revision(), revision);
@@ -286,10 +284,12 @@ fn armed_marks_are_dropped_when_the_caret_moves() {
     assert_eq!(editor.pending_marks(), None);
 
     editor.apply(EditorCommand::insert_text("a")).unwrap();
-    assert!(!editor.document().blocks()[0]
-        .content()
-        .unwrap()
-        .has_mark_throughout(0, 1, MarkSet::BOLD));
+    assert!(
+        !editor.document().blocks()[0]
+            .content()
+            .unwrap()
+            .has_mark_throughout(0, 1, MarkSet::BOLD)
+    );
 }
 
 #[test]
@@ -424,7 +424,6 @@ fn quoting_nests_the_block_but_keeps_editing_it() {
     editor.apply(EditorCommand::WrapInQuote).unwrap();
     assert_eq!(editor.document().blocks()[0].kind.name(), "quote");
 
-    // The nested block kept its id, so inline editing still reaches it.
     editor.apply(EditorCommand::insert_text("!")).unwrap();
     assert_eq!(
         editor.document().block(paragraph).unwrap().own_text(),
@@ -461,8 +460,6 @@ fn images_and_rules_are_inserted() {
     assert_eq!(editor.selection().head.block, block(&editor, 1));
 }
 
-// --- selection --------------------------------------------------------------
-
 #[test]
 fn a_selection_survives_an_edit_in_another_block() {
     let mut editor = editor(vec![
@@ -475,7 +472,6 @@ fn a_selection_survives_an_edit_in_another_block() {
     select(&mut editor, first, 0, 0);
     editor.apply(EditorCommand::insert_text("the ")).unwrap();
 
-    // Whatever happened above it, this position still means the same place.
     let range = SelectionRange::in_block(second, 0, 6);
     assert_eq!(
         range.clamp(editor.document(), Position::new(second, 0)),
@@ -487,22 +483,18 @@ fn a_selection_survives_an_edit_in_another_block() {
 fn a_selection_moves_with_the_text_it_follows() {
     let range = SelectionRange::in_block(BlockId(7), 10, 14);
 
-    // Four characters inserted before it push it along.
     assert_eq!(
         range.map_after_replace(BlockId(7), 2, 2, 4),
         SelectionRange::in_block(BlockId(7), 14, 18)
     );
-    // Text removed before it pulls it back.
     assert_eq!(
         range.map_after_replace(BlockId(7), 0, 5, 0),
         SelectionRange::in_block(BlockId(7), 5, 9)
     );
-    // Text replaced under it collapses to the end of the replacement.
     assert_eq!(
         range.map_after_replace(BlockId(7), 8, 20, 3),
         SelectionRange::in_block(BlockId(7), 11, 11)
     );
-    // Another block is none of its business.
     assert_eq!(range.map_after_replace(BlockId(8), 0, 5, 0), range);
 }
 
@@ -515,7 +507,6 @@ fn selection_ends_are_reported_in_document_order() {
     let first = block(&editor, 0);
     let second = block(&editor, 1);
 
-    // Dragged upwards: anchor after head.
     let backwards = SelectionRange::new(Position::new(second, 2), Position::new(first, 1));
     let (start, end) = backwards.ordered(editor.document());
     assert_eq!(start, Position::new(first, 1));
@@ -552,8 +543,6 @@ fn moving_the_caret_is_not_an_edit() {
     assert!(editor.history().is_empty());
 }
 
-// --- commands that can't be honoured ---------------------------------------
-
 #[test]
 fn a_selection_ending_inside_a_quote_joins_the_two_ends() {
     let mut editor = editor(vec![
@@ -577,8 +566,6 @@ fn a_selection_ending_inside_a_quote_joins_the_two_ends() {
         .unwrap();
     editor.apply(EditorCommand::insert_text("x")).unwrap();
 
-    // The quote's only paragraph was consumed by the selection, so the quote
-    // goes with it and what survived joined the first block.
     assert_eq!(text(&editor, 0), "fxoted");
     assert_eq!(editor.document().blocks().len(), 1);
     assert_eq!(editor.document().block(quoted), None);
@@ -593,8 +580,6 @@ fn a_selection_ending_inside_a_quote_joins_the_two_ends() {
 
 #[test]
 fn a_failed_command_leaves_the_document_alone() {
-    // A rule holds no text at all, so there is nowhere for a character to go.
-    // (A code block does hold text, and is editable.)
     let mut editor = editor(vec![BlockKind::ThematicBreak]);
     let rule = block(&editor, 0);
     editor
@@ -611,8 +596,6 @@ fn a_failed_command_leaves_the_document_alone() {
     assert_eq!(editor.revision(), revision);
     assert_eq!(editor.document().blocks()[0].kind.name(), "thematicBreak");
 }
-
-// --- history ----------------------------------------------------------------
 
 #[test]
 fn undo_and_redo_walk_back_and_forth() {
@@ -674,17 +657,16 @@ fn undo_puts_structure_back() {
 
 #[test]
 fn undoing_and_editing_again_branches_instead_of_forgetting() {
-    // A → B → C, undo to B, then D: both C and D hang off B.
     let mut editor = editor(vec![BlockKind::paragraph("A")]);
     let paragraph = block(&editor, 0);
     select(&mut editor, paragraph, 1, 1);
 
-    editor.apply(EditorCommand::insert_text("B")).unwrap(); // node 0
-    editor.apply(EditorCommand::insert_text("C")).unwrap(); // node 1
+    editor.apply(EditorCommand::insert_text("B")).unwrap();
+    editor.apply(EditorCommand::insert_text("C")).unwrap();
     editor.apply(EditorCommand::Undo).unwrap();
     assert_eq!(text(&editor, 0), "AB");
 
-    editor.apply(EditorCommand::insert_text("D")).unwrap(); // node 2, a branch
+    editor.apply(EditorCommand::insert_text("D")).unwrap();
     assert_eq!(text(&editor, 0), "ABD");
 
     let history = editor.history();
@@ -696,8 +678,6 @@ fn undoing_and_editing_again_branches_instead_of_forgetting() {
         "newest branch first"
     );
 
-    // Undo leaves the branch; redo takes the newest one, so the older line of
-    // work is still reachable through the tree rather than lost.
     editor.apply(EditorCommand::Undo).unwrap();
     assert_eq!(text(&editor, 0), "AB");
     editor.apply(EditorCommand::Redo).unwrap();
@@ -726,13 +706,10 @@ fn every_edit_moves_the_revision_once() {
     select(&mut editor, paragraph, 3, 3);
 
     let start = editor.revision();
-    // One command, two operations (join the text, drop the block).
     editor.apply(EditorCommand::SplitBlock).unwrap();
     editor.apply(EditorCommand::MergeBlocks).unwrap();
     assert_eq!(editor.revision(), start + 2);
 }
-
-// --- document -----------------------------------------------------------
 
 #[test]
 fn plain_text_reaches_into_nested_blocks() {
@@ -765,7 +742,6 @@ fn plain_text_reaches_into_nested_blocks() {
     );
     assert_eq!(editor.document().outline()[0].text, "Title");
 
-    // Nested text blocks — and the code block — are part of the caret's path.
     let ids = editor.document().text_block_ids();
     assert_eq!(ids.len(), 4);
     editor
@@ -776,7 +752,6 @@ fn plain_text_reaches_into_nested_blocks() {
     editor.apply(EditorCommand::insert_text("!")).unwrap();
     assert!(editor.document().plain_text().contains("an item!"));
 
-    // Ids from `document` above were reused here; nothing collides with them.
     assert!(!document.blocks().is_empty());
 }
 
@@ -818,12 +793,9 @@ fn a_document_survives_serialization() {
 
     assert_eq!(back.plain_text(), editor.document().plain_text());
     assert_eq!(back.blocks(), editor.document().blocks());
-    // Ids handed out after loading don't collide with the ones loaded.
     let fresh = back.new_block(BlockKind::paragraph("new"));
     assert!(editor.document().block(fresh.id).is_none());
 }
-
-// --- figures ----------------------------------------------------------------
 
 fn figure_kind(source: &str) -> BlockKind {
     BlockKind::Paragraph {
@@ -879,7 +851,6 @@ fn typing_beside_a_figure_starts_a_paragraph() {
     assert_eq!(text(&editor, 0), "above");
     assert!(is_figure(&editor, 1));
 
-    // A selected figure is replaced like any selection.
     select(&mut editor, figure, 0, 1);
     editor.apply(EditorCommand::insert_text("x")).unwrap();
     assert_eq!(text(&editor, 1), "x");
@@ -894,7 +865,6 @@ fn deleting_at_a_figure_never_joins_it_to_text() {
     ]);
     let (one, figure, two) = (block(&editor, 0), block(&editor, 1), block(&editor, 2));
 
-    // Backspace after a figure selects it; the next press removes it.
     select(&mut editor, two, 0, 0);
     editor
         .apply(EditorCommand::Delete(Direction::Backward))
@@ -902,7 +872,6 @@ fn deleting_at_a_figure_never_joins_it_to_text() {
     assert_eq!(editor.selection(), SelectionRange::in_block(figure, 0, 1));
     assert!(is_figure(&editor, 1));
 
-    // Backspace before a figure steps over the seam without joining.
     select(&mut editor, figure, 0, 0);
     editor
         .apply(EditorCommand::Delete(Direction::Backward))
@@ -910,7 +879,6 @@ fn deleting_at_a_figure_never_joins_it_to_text() {
     assert_eq!(editor.selection().head, Position::new(one, 3));
     assert_eq!(text(&editor, 0), "one");
 
-    // Delete before a figure selects it too.
     editor
         .apply(EditorCommand::Delete(Direction::Forward))
         .unwrap();

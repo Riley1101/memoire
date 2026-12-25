@@ -3,8 +3,8 @@
 //! installs until the writer says so. Settings' Updates pane shows the state
 //! and looks again on demand.
 //!
-//! The release's `latest.json` stays in the Tauri updater's shape, so installs
-//! of 0.3 (the Tauri app) can update onto this one. `cargo-packager-updater` reads
+//! The release's `latest.json` stays in the shape 0.3's updater reads, so
+//! installs of 0.3 can update onto this one. `cargo-packager-updater` reads
 //! a manifest of its own, `latest-gpui.json`, keyed by how this copy was
 //! installed (see [`target`]). Debian and RPM installs, and builds run from
 //! source, don't update themselves.
@@ -18,32 +18,20 @@ use std::time::Duration;
 use crate::shell::Shell;
 use crate::toast::{self, Toast};
 
-/// The manifest this app's updater reads.
 const ENDPOINT: &str =
     "https://github.com/Riley1101/memorie/releases/latest/download/latest-gpui.json";
-/// The minisign key releases are signed with. 0.3 installs
-/// trust it too, so one key signs both manifests' files.
 const PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY1NTQ2MDdDODlFQUI3REEKUldUYXQrcUpmR0JVWlNVNjNFMHpscVJhaFdFWEtORXdidlVOUHZZY2FVNXFnc2tqd1pIcmtQSGkK";
-/// Lets the window and the library settle before the first look.
 const FIRST_CHECK: Duration = Duration::from_secs(10);
-/// How often a running app looks again.
 const RECHECK: Duration = Duration::from_secs(6 * 60 * 60);
-/// How often the download's progress is redrawn.
 const PROGRESS_TICK: Duration = Duration::from_millis(150);
 
-/// The version running.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The manifest key for this install: `<os>-<arch>-<format>`, one per kind
-/// of installer, so an MSI install is offered an MSI and an NSIS one NSIS.
-/// None where this copy can't replace itself.
 fn target() -> Option<String> {
     let arch = std::env::consts::ARCH;
     let format = if cfg!(target_os = "macos") {
         "app"
     } else if cfg!(target_os = "windows") {
-        // The NSIS installer puts the app in the user's local app data; the
-        // MSI one under Program Files.
         let exe = std::env::current_exe().ok()?;
         let local = dirs::data_local_dir()?;
         if exe.starts_with(local) {
@@ -64,17 +52,13 @@ fn target() -> Option<String> {
 pub enum Status {
     Idle,
     Checking,
-    /// From 0 to 1, or None while the size is unknown.
     Downloading(Option<f32>),
-    /// Downloaded and verified, waiting for a restart.
     Ready,
-    /// Publishing to cloud sync, then installing.
     Installing,
     UpToDate,
     Error(String),
 }
 
-/// The release found.
 #[derive(Clone)]
 pub struct Available {
     pub version: String,
@@ -85,8 +69,6 @@ pub struct Updater {
     pub status: Status,
     pub available: Option<Available>,
     pub last_checked: Option<web_time::SystemTime>,
-    /// Where this copy can update itself: `None` for Debian and RPM installs
-    /// and builds run from source.
     target: Option<String>,
     ready: Option<(Update, Vec<u8>)>,
 }
@@ -98,8 +80,6 @@ pub fn updater(cx: &App) -> Option<Entity<Updater>> {
     cx.try_global::<Host>().map(|host| host.0.clone())
 }
 
-/// Makes the updater and starts looking. Only release builds look on their
-/// own: a debug build isn't a signed release to update from.
 pub fn init(cx: &mut App) {
     let target = if cfg!(debug_assertions) {
         None
@@ -127,7 +107,6 @@ pub fn init(cx: &mut App) {
             }) else {
                 return;
             };
-            // Found and downloaded: offered until the writer restarts.
             if done {
                 return;
             }
@@ -138,7 +117,6 @@ pub fn init(cx: &mut App) {
 }
 
 impl Updater {
-    /// Whether this copy can replace itself.
     pub fn can_update(&self) -> bool {
         self.target.is_some()
     }
@@ -150,8 +128,6 @@ impl Updater {
         )
     }
 
-    /// Looks for a newer release and downloads it. `silent` keeps "up to
-    /// date" and failures to the pane and the log, as background looks do.
     pub fn check(&mut self, silent: bool, cx: &mut Context<Self>) {
         if self.is_busy() {
             return;
@@ -206,7 +182,6 @@ impl Updater {
                 });
                 this.status = Status::Downloading(None);
                 cx.notify();
-                // Redraws the progress while the download runs.
                 let (seen, size) = (received.clone(), total.clone());
                 cx.spawn(async move |this, cx| {
                     loop {
@@ -229,7 +204,6 @@ impl Updater {
                     }
                 })
                 .detach();
-                // Verified against the signature before it's handed back.
                 cx.background_spawn(async move {
                     let bytes = update
                         .download_extended(
@@ -262,7 +236,6 @@ impl Updater {
         .detach();
     }
 
-    /// The toast that stays until the writer restarts.
     fn announce(&self, cx: &mut App) {
         let Some(available) = &self.available else {
             return;
@@ -270,14 +243,13 @@ impl Updater {
         toast::show(
             Toast::success(format!("Memoire {} is ready", available.version))
                 .description("Restart to finish updating. Your writing is saved.")
-                .action("Restart", |window, cx| restart(window, cx))
+                .action("Restart", restart)
                 .persistent(),
             cx,
         );
     }
 }
 
-/// Asks the manifest whether there's a newer release.
 fn look(target: String) -> Result<Option<Update>, String> {
     let config = Config {
         endpoints: vec![Url::parse(ENDPOINT).expect("a valid address")],
@@ -293,18 +265,12 @@ fn look(target: String) -> Result<Option<Update>, String> {
         .map_err(|e| e.to_string())
 }
 
-/// A look or a download that went wrong: logged, shown in the pane, and in
-/// a toast when the writer asked. A missed background look is tried again
-/// later.
 fn failed(this: &gpui::WeakEntity<Updater>, error: String, silent: bool, cx: &mut AsyncApp) {
     eprintln!("memoire: update check failed: {error}");
     this.update(cx, |this, cx| {
         this.last_checked = Some(web_time::SystemTime::now());
         if !silent {
-            toast::show(
-                Toast::error("Couldn't check for updates").description(error.clone()),
-                cx,
-            );
+            toast::error("Couldn't check for updates", error.clone(), cx);
         }
         this.status = Status::Error(error);
         cx.notify();
@@ -312,10 +278,6 @@ fn failed(this: &gpui::WeakEntity<Updater>, error: String, silent: bool, cx: &mu
     .ok();
 }
 
-/// Saves the open writing, publishes to cloud sync as closing the window
-/// does (when that's turned on), installs the update and starts the new
-/// version. On Windows the installer takes over: it ends this process and
-/// relaunches the app when it's done, so publishing has to come first.
 pub fn restart(window: &mut Window, cx: &mut App) {
     let Some(updater) = updater(cx) else { return };
     if updater.read(cx).status != Status::Ready {
@@ -324,10 +286,9 @@ pub fn restart(window: &mut Window, cx: &mut App) {
     let shell = window.root::<Shell>().flatten();
     if let Some(shell) = shell
         && shell
-            .update(cx, |shell, cx| shell.leave_writing(cx))
+            .update(cx, super::shell::Shell::leave_writing)
             .is_err()
     {
-        // The writing couldn't be saved; it stays open with its error.
         return;
     }
     updater.update(cx, |updater, cx| {
@@ -336,7 +297,7 @@ pub fn restart(window: &mut Window, cx: &mut App) {
     });
     let publish = crate::sync::sync(cx).and_then(|sync| {
         let label = sync.read(cx).target().label;
-        let work = sync.update(cx, |sync, cx| sync.push_on_exit(cx))?;
+        let work = sync.update(cx, super::sync::Sync::push_on_exit)?;
         toast::show(
             Toast::success(format!("Publishing to {label} before updating…")),
             cx,
@@ -358,18 +319,13 @@ fn install(updater: &Entity<Updater>, cx: &mut App) {
     };
     if let Err(error) = update.install(bytes) {
         let error = error.to_string();
-        toast::show(
-            Toast::error("The update couldn't be installed").description(error.clone()),
-            cx,
-        );
+        toast::error("The update couldn't be installed", error.clone(), cx);
         updater.update(cx, |updater, cx| {
             updater.status = Status::Error(error);
             cx.notify();
         });
         return;
     }
-    // An AppImage runs from a mount that goes with this process: start the
-    // file that was just replaced.
     if let Some(appimage) = std::env::var_os("APPIMAGE") {
         cx.set_restart_path(appimage.into());
     }

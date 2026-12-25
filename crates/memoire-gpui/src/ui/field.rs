@@ -48,15 +48,11 @@ actions!(
     ]
 );
 
-/// What a field tells its owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldEvent {
     Changed,
-    /// Enter.
     Submit,
-    /// Escape.
     Cancel,
-    /// ↑, ↓ and Tab, for an owner with a list or more fields.
     Up,
     Down,
     Next,
@@ -66,20 +62,14 @@ pub struct TextField {
     focus: FocusHandle,
     content: String,
     placeholder: SharedString,
-    /// Byte offsets into `content`.
     selected: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
     last_line: Option<ShapedLine>,
-    /// Where the text was drawn last frame: the field's box moved left by
-    /// how far the text is scrolled, so offsets map to and from points directly.
     last_bounds: Option<Bounds<Pixels>>,
-    /// How far a line longer than the field is scrolled to keep the caret in.
     scroll_x: Pixels,
     selecting: bool,
-    /// Several lines, wrapped, at least this many tall: a text area.
     rows: Option<usize>,
-    /// A text area's text as last laid out, for clicks and the caret.
     layout: Option<TextLayout>,
 }
 
@@ -103,8 +93,6 @@ impl TextField {
         }
     }
 
-    /// A text area: several lines, wrapped to the field's width, and at least
-    /// `rows` lines tall.
     pub fn multiline(
         placeholder: impl Into<SharedString>,
         rows: usize,
@@ -116,7 +104,6 @@ impl TextField {
         }
     }
 
-    /// Text as this field holds it: one line, or line breaks as `\n`.
     fn clean(&self, text: &str) -> String {
         if self.rows.is_some() {
             text.replace("\r\n", "\n").replace('\r', "\n")
@@ -129,7 +116,6 @@ impl TextField {
         &self.content
     }
 
-    /// Replaces the text, selecting all of it, as a form opening on a value does.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.content = self.clean(text);
         self.selected = 0..self.content.len();
@@ -265,7 +251,6 @@ impl TextField {
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.select_all_text(cx);
     }
-    /// Selects all of it, so typing replaces it.
     pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
         self.selected = 0..self.content.len();
         self.reversed = false;
@@ -326,8 +311,6 @@ impl TextField {
         self.replace(self.selected.clone(), "\n", cx);
     }
 
-    /// The byte a row above (`rows` < 0) or below the caret holds at the
-    /// caret's x: the text's start or end past the first or last row.
     fn vertical(&self, rows: f32) -> usize {
         let Some(layout) = self.layout.as_ref().filter(|_| !self.content.is_empty()) else {
             return 0;
@@ -575,8 +558,6 @@ impl Render for TextField {
 }
 
 impl TextField {
-    /// A text area: the text wrapped by GPUI's own layout, with the
-    /// selection and caret painted under and over it from that layout.
     fn render_area(
         &mut self,
         rows: usize,
@@ -607,7 +588,6 @@ impl TextField {
             }),
             strikethrough: None,
         };
-        // What an input method is composing shows underlined.
         let runs = match (&self.marked, empty) {
             (Some(marked), false) => [
                 run(marked.start, false),
@@ -668,7 +648,6 @@ impl TextField {
     }
 }
 
-/// The field's text, caret and selection, shaped as one line.
 struct Line {
     field: Entity<TextField>,
 }
@@ -763,7 +742,6 @@ impl Element for Line {
         } else {
             (field.selected.clone(), field.cursor())
         };
-        // Scroll a long line just enough to keep the caret in the field.
         let width = bounds.size.width;
         let caret_x = line.x_for_index(cursor);
         let mut scroll = field.scroll_x;
@@ -831,14 +809,12 @@ impl Element for Line {
         );
         let scroll = shaped.scroll;
         let text_bounds = Bounds::new(point(bounds.left() - scroll, bounds.top()), bounds.size);
-        // A scrolled line is clipped to the field; the caret may sit on its edge.
         let clip = Bounds::new(
             point(bounds.left() - px(1.), bounds.top()),
             size(bounds.size.width + px(2.), bounds.size.height),
         );
         let focused = focus.is_focused(window);
         window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
-            // As an input, the selection shows only while the field has focus.
             if focused && let Some(selection) = shaped.selection.take() {
                 window.paint_quad(selection);
             }
@@ -863,7 +839,6 @@ impl Element for Line {
     }
 }
 
-/// Text for a one-line field: every line break, whatever the platform's, a space.
 fn one_line(text: &str) -> String {
     text.replace("\r\n", " ").replace(['\r', '\n'], " ")
 }

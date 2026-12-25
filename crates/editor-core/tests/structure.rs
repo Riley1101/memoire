@@ -2,8 +2,8 @@
 //! collapses into one undo step.
 
 use editor_core::{
-    markdown, BlockId, BlockKind, Direction, Document, Editor, EditorCommand, EditorError,
-    Position, SelectionRange,
+    BlockId, BlockKind, Direction, Document, Editor, EditorCommand, EditorError, Position,
+    SelectionRange, markdown,
 };
 
 fn open(source: &str) -> Editor {
@@ -27,8 +27,6 @@ fn select_across(editor: &mut Editor, from: Position, to: Position) {
         .apply(EditorCommand::SetSelection(SelectionRange::new(from, to)))
         .unwrap();
 }
-
-// --- selections across blocks -----------------------------------------------
 
 #[test]
 fn deleting_across_blocks_joins_what_is_left() {
@@ -73,7 +71,6 @@ fn a_backwards_selection_across_blocks_deletes_the_same_text() {
     let mut editor = open("one two\n\nthree four\n");
     let first = block(&editor, 0);
     let second = block(&editor, 1);
-    // Dragged upwards: the head is before the anchor.
     select_across(
         &mut editor,
         Position::new(second, 6),
@@ -126,8 +123,6 @@ fn a_cross_block_delete_keeps_marks_on_both_sides() {
     assert_eq!(markdown::to_markdown(editor.document()), "**bold**_text_\n");
 }
 
-// --- lists ------------------------------------------------------------------
-
 #[test]
 fn a_paragraph_becomes_a_list_and_back() {
     let mut editor = open("an item\n");
@@ -138,7 +133,6 @@ fn a_paragraph_becomes_a_list_and_back() {
         .apply(EditorCommand::ToggleList { ordered: false })
         .unwrap();
     assert_eq!(markdown::to_markdown(editor.document()), "- an item\n");
-    // The paragraph kept its id, so the caret is still in it and typing works.
     editor.apply(EditorCommand::insert_text("other")).unwrap();
     assert_eq!(markdown::to_markdown(editor.document()), "- another item\n");
 
@@ -191,7 +185,6 @@ fn unwrapping_a_nested_list_lifts_it_into_the_item_around_it() {
         .apply(EditorCommand::ToggleList { ordered: false })
         .unwrap();
 
-    // One level of list gone, not both: the outer item keeps the text.
     let outer = editor.document().blocks();
     assert_eq!(outer.len(), 1);
     assert_eq!(outer[0].kind.name(), "list");
@@ -248,8 +241,6 @@ fn toggling_a_task_outside_a_list_says_so() {
     ));
 }
 
-// --- tables -----------------------------------------------------------------
-
 #[test]
 fn a_table_is_inserted_with_the_caret_in_its_first_cell() {
     let mut editor = open("before\n");
@@ -274,7 +265,7 @@ fn a_table_is_inserted_with_the_caret_in_its_first_cell() {
 #[test]
 fn rows_and_columns_are_added_around_the_caret() {
     let mut editor = open("| a | b |\n| --- | --- |\n| c | d |\n");
-    let cell = editor.document().text_block_ids()[2]; // the cell holding "c"
+    let cell = editor.document().text_block_ids()[2];
     select(&mut editor, cell, 0, 0);
 
     editor
@@ -318,7 +309,7 @@ fn a_row_inserted_before_the_header_lands_under_it() {
 fn editing_a_cell_leaves_the_rest_of_the_table_alone() {
     let source = "| a | b |\n| :--- | ---: |\n| c | d |\n";
     let mut editor = open(source);
-    let cell = editor.document().text_block_ids()[3]; // "d"
+    let cell = editor.document().text_block_ids()[3];
     select(&mut editor, cell, 1, 1);
 
     editor.apply(EditorCommand::insert_text("!")).unwrap();
@@ -342,8 +333,6 @@ fn a_table_command_outside_a_table_says_so() {
         Err(EditorError::Unsupported(_))
     ));
 }
-
-// --- coalescing -------------------------------------------------------------
 
 #[test]
 fn a_burst_of_typing_is_one_undo_step() {
@@ -453,8 +442,6 @@ fn without_timestamps_nothing_coalesces() {
     editor.apply(EditorCommand::insert_text("a")).unwrap();
     editor.apply(EditorCommand::insert_text("b")).unwrap();
 
-    // Guessing that two undated edits belong together would be worse than an
-    // extra undo press.
     assert_eq!(editor.history().nodes().len(), 2);
 }
 
@@ -476,8 +463,6 @@ fn a_coalesced_burst_does_not_swallow_a_branch() {
     editor.apply(EditorCommand::Undo).unwrap();
     assert_eq!(editor.document().plain_text(), "");
 
-    // The undone burst is a node with history of its own; typing again must
-    // branch off its parent rather than reopen it.
     editor
         .apply_at(EditorCommand::insert_text("c"), Some(1_100))
         .unwrap();
@@ -485,12 +470,8 @@ fn a_coalesced_burst_does_not_swallow_a_branch() {
     assert_eq!(editor.history().nodes().len(), 2);
 }
 
-// --- text reported back by the view (composition, autocorrect, paste) -------
-
 #[test]
 fn reported_text_becomes_the_smallest_edit_that_explains_it() {
-    // What an IME leaves behind: the block now reads differently, and only the
-    // before/after pair says what happened.
     let mut editor = open("I typed nihongo here\n");
     let paragraph = block(&editor, 0);
     select(&mut editor, paragraph, 20, 20);
@@ -500,7 +481,6 @@ fn reported_text_becomes_the_smallest_edit_that_explains_it() {
         .unwrap();
 
     assert_eq!(editor.document().plain_text(), "I typed 日本語 here");
-    // The caret sits after the composed text, not at the end of the block.
     assert_eq!(
         editor.selection(),
         SelectionRange::in_block(paragraph, 11, 11)
@@ -513,7 +493,6 @@ fn reported_text_leaves_formatting_on_either_side_alone() {
     let paragraph = block(&editor, 0);
     select(&mut editor, paragraph, 0, 0);
 
-    // Only the middle word changed.
     editor
         .apply(EditorCommand::SetBlockText("bold PLAIN italic".into()))
         .unwrap();
@@ -555,7 +534,6 @@ fn reported_text_can_delete_and_can_be_undone_in_one_step() {
 
 #[test]
 fn reported_text_counts_an_atom_as_one_character() {
-    // The view writes U+FFFC where an image sits, so offsets line up.
     let mut editor = open("see ![a map](map.png) here\n");
     let paragraph = block(&editor, 0);
     select(&mut editor, paragraph, 0, 0);
@@ -583,8 +561,6 @@ fn reporting_unchanged_text_does_nothing() {
     ));
     assert_eq!(editor.revision(), revision);
 }
-
-// --- code blocks ------------------------------------------------------------
 
 #[test]
 fn a_caret_can_type_in_a_code_block() {
@@ -631,8 +607,6 @@ fn deleting_in_code_stops_at_its_edges() {
         "before\n\n```\ny\n```\n"
     );
 
-    // At the start there is nothing to join to: merging code into prose would
-    // lose the fence, so the delete is refused rather than guessed at.
     select(&mut editor, code, 0, 0);
     assert!(matches!(
         editor.apply(EditorCommand::Delete(Direction::Backward)),
@@ -695,8 +669,6 @@ fn offsets_in_code_count_characters() {
 
 #[test]
 fn a_backspace_at_a_code_blocks_seam_does_nothing_rather_than_failing() {
-    // Joining prose and code would lose the fence, so the delete is refused —
-    // and refused cleanly, before any operation has been applied.
     let source = "prose\n\n```\ncode\n```\n\nmore\n";
     let mut editor = open(source);
     let after = editor.document().text_block_ids()[2];
@@ -712,7 +684,6 @@ fn a_backspace_at_a_code_blocks_seam_does_nothing_rather_than_failing() {
 #[test]
 fn words_are_counted_without_building_the_document() {
     let editor = open("# Title\n\n> quoted words here\n\n- one two\n\n```\ncode here\n```\n");
-    // Title, the quote, the list item and the code: nested blocks included.
     assert_eq!(editor.document().word_count(), 8);
     assert_eq!(
         editor.document().word_count(),
@@ -720,8 +691,6 @@ fn words_are_counted_without_building_the_document() {
         "the cheap count agrees with the one that builds the text"
     );
 }
-
-// --- in-place transforms inside containers -----------------------------------
 
 #[test]
 fn a_heading_can_be_made_inside_a_quote() {
@@ -771,8 +740,6 @@ fn a_block_inside_a_list_can_be_wrapped_in_a_quote() {
     assert_eq!(markdown::to_markdown(editor.document()), "- one\n");
 }
 
-// --- structural edits inside containers --------------------------------------
-
 #[test]
 fn return_inside_a_quote_splits_within_the_quote() {
     let mut editor = open("> onetwo\n");
@@ -785,7 +752,6 @@ fn return_inside_a_quote_splits_within_the_quote() {
         markdown::to_markdown(editor.document()),
         "> one\n>\n> two\n"
     );
-    // Still one top-level block: the split happened inside the quote.
     assert_eq!(editor.document().blocks().len(), 1);
     let second = editor.document().text_block_ids()[1];
     assert_eq!(editor.selection(), SelectionRange::in_block(second, 0, 0));
@@ -802,7 +768,6 @@ fn return_inside_a_list_item_splits_within_the_item() {
 
     editor.apply(EditorCommand::SplitBlock).unwrap();
 
-    // One top-level list still, with two paragraphs in its one item.
     assert_eq!(editor.document().blocks().len(), 1);
     assert_eq!(editor.document().text_block_ids().len(), 2);
     assert_eq!(editor.document().plain_text(), "one\n\ntwo");
@@ -839,7 +804,6 @@ fn backspace_at_the_top_of_a_quote_joins_it_to_the_block_before() {
         .apply(EditorCommand::Delete(Direction::Backward))
         .unwrap();
 
-    // The quote held nothing else, so it went with its paragraph.
     assert_eq!(markdown::to_markdown(editor.document()), "beforequoted\n");
     assert_eq!(editor.document().blocks().len(), 1);
     assert_eq!(editor.selection(), SelectionRange::in_block(before, 6, 6));
@@ -877,7 +841,6 @@ fn backspace_at_the_start_of_a_list_joins_the_item_to_the_block_before() {
         .apply(EditorCommand::Delete(Direction::Backward))
         .unwrap();
 
-    // The first item is absorbed; the rest of the list stays a list.
     assert_eq!(
         markdown::to_markdown(editor.document()),
         "beforeone\n\n- two\n"
@@ -952,8 +915,6 @@ fn a_container_is_refused_inside_a_table_cell() {
     );
 }
 
-// --- selections that run through containers -----------------------------------
-
 #[test]
 fn a_selection_from_prose_into_a_list_keeps_the_items_it_did_not_cover() {
     let mut editor = open("before\n\n- one\n- two\n- three\n");
@@ -997,7 +958,6 @@ fn a_selection_spanning_a_quote_and_a_list_removes_what_it_covers() {
         .apply(EditorCommand::Delete(Direction::Backward))
         .unwrap();
 
-    // The quote keeps the start block, the list is gone entirely.
     assert_eq!(markdown::to_markdown(editor.document()), "> quoter\n");
     assert_eq!(editor.document().blocks().len(), 1);
 
@@ -1023,8 +983,6 @@ fn a_selection_ending_in_code_leaves_the_code_after_it() {
         .apply(EditorCommand::Delete(Direction::Backward))
         .unwrap();
 
-    // Prose can't absorb code, so the code block stays — minus what was
-    // selected.
     assert_eq!(
         markdown::to_markdown(editor.document()),
         "bef\n\n```rust\nlet b = 2;\n```\n"
@@ -1066,7 +1024,6 @@ fn return_works_two_containers_deep() {
 
     editor.apply(EditorCommand::SplitBlock).unwrap();
 
-    // Still a list holding a quote: the split happened inside the quote.
     assert_eq!(editor.document().blocks().len(), 1);
     assert_eq!(editor.document().blocks()[0].kind.name(), "list");
     assert_eq!(editor.document().text_block_ids().len(), 2);
@@ -1083,7 +1040,6 @@ fn backspace_joins_a_paragraph_onto_the_quote_before_it() {
         .apply(EditorCommand::Delete(Direction::Backward))
         .unwrap();
 
-    // The text joins the quote's last paragraph, where the caret now is.
     assert_eq!(markdown::to_markdown(editor.document()), "> quotedafter\n");
     assert_eq!(editor.document().blocks().len(), 1);
 }
@@ -1101,7 +1057,6 @@ fn return_over_a_selection_spanning_blocks_splits_where_it_was() {
 
     editor.apply(EditorCommand::SplitBlock).unwrap();
 
-    // One press, one undo step: the selection went and the split happened.
     assert_eq!(markdown::to_markdown(editor.document()), "one\n\nfour\n");
     let second = editor.document().text_block_ids()[1];
     assert_eq!(editor.selection(), SelectionRange::in_block(second, 0, 0));
@@ -1147,7 +1102,6 @@ fn bold_over_a_selection_spanning_blocks_marks_every_block_it_covers() {
         "one **two**\n\n> **three**\n\n- **four** five\n"
     );
 
-    // Toggling again over the same selection takes it all off.
     editor.apply(EditorCommand::toggle_bold()).unwrap();
     assert_eq!(
         markdown::to_markdown(editor.document()),
@@ -1169,8 +1123,6 @@ fn bold_across_blocks_leaves_a_code_block_between_them_alone() {
         "**one**\n\n```\nlet a = 1;\n```\n\n**two**\n"
     );
 }
-
-// --- block commands over a selection that spans blocks -------------------------
 
 #[test]
 fn a_heading_over_a_selection_spanning_blocks_changes_every_block() {

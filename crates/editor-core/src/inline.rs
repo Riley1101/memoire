@@ -22,14 +22,11 @@
 //! Offsets count **Unicode scalar values** (Rust `char`s), not bytes and not
 //! UTF-16 code units. Atoms — an inline image, a hard break — count as one.
 //! Bytes would put positions inside multi-byte characters; UTF-16 would bake
-//! a JavaScript detail into the engine. A UI converts at the
+//! one platform's text encoding into the engine. A UI converts at the
 //! boundary, where its own units are known.
 
 use serde::{Deserialize, Serialize};
 
-/// The marks a run of text can carry. Code is a mark rather than a node so
-/// `` `code` `` inside a link, or a partially code-spanned selection, needs no
-/// special case.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct MarkSet(pub u8);
@@ -58,8 +55,6 @@ impl MarkSet {
     }
 }
 
-/// A link target. Kept on the run rather than wrapping it, so a link and the
-/// marks inside it are independent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
     pub url: String,
@@ -76,7 +71,6 @@ impl Link {
     }
 }
 
-/// An image, inline or as a block.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageNode {
     pub source: String,
@@ -84,8 +78,6 @@ pub struct ImageNode {
     pub alt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// How wide it's drawn, as a percentage of the column; `None` for its
-    /// own size. Kept in Markdown after the alt text: `![The quay|50%](…)`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<u8>,
 }
@@ -101,9 +93,6 @@ impl ImageNode {
     }
 }
 
-/// Splits an image's Markdown alt text into its description and the width
-/// written after it: `"The quay|50%"` is `("The quay", Some(50))`. Anything
-/// else after a `|` is part of the description.
 pub fn split_width(alt: &str) -> (&str, Option<u8>) {
     let width = alt.rsplit_once('|').and_then(|(text, size)| {
         let percent: u8 = size.trim().strip_suffix('%')?.trim_end().parse().ok()?;
@@ -117,11 +106,9 @@ pub fn split_width(alt: &str) -> (&str, Option<u8>) {
     }
 }
 
-/// One piece of inline content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Inline {
-    /// A run of characters sharing marks and link target.
     Text {
         text: String,
         #[serde(default)]
@@ -130,10 +117,7 @@ pub enum Inline {
         link: Option<Link>,
     },
     Image(ImageNode),
-    /// Raw inline HTML (`<br>`, `<span …>`), kept verbatim. Treated as one
-    /// indivisible unit so an edit can never cut a tag in half.
     Html(String),
-    /// A line break inside a block (`\` or two trailing spaces in Markdown).
     HardBreak,
 }
 
@@ -162,7 +146,6 @@ impl Inline {
         }
     }
 
-    /// Length in offset units: the character count of a text run, 1 for an atom.
     pub fn len(&self) -> usize {
         match self {
             Inline::Text { text, .. } => text.chars().count(),
@@ -174,7 +157,6 @@ impl Inline {
         self.len() == 0
     }
 
-    /// The marks on this piece; atoms carry none.
     pub fn marks(&self) -> MarkSet {
         match self {
             Inline::Text { marks, .. } => *marks,
@@ -182,20 +164,15 @@ impl Inline {
         }
     }
 
-    /// Plain text, as search, word counts and embeddings see it. Atoms
-    /// contribute their alt text (images) or a newline (hard breaks).
     fn write_plain_text(&self, out: &mut String) {
         match self {
             Inline::Text { text, .. } => out.push_str(text),
             Inline::Image(image) => out.push_str(&image.alt),
-            // Raw HTML is markup, not prose: it stays out of plain text.
             Inline::Html(_) => {}
             Inline::HardBreak => out.push('\n'),
         }
     }
 
-    /// The piece cut down to `range` (in this piece's own offsets). An atom is
-    /// kept whole or dropped; it is never split.
     fn slice(&self, start: usize, end: usize) -> Option<Inline> {
         match self {
             Inline::Text { text, marks, link } => {
@@ -211,10 +188,6 @@ impl Inline {
     }
 }
 
-/// The inline content of one block: a flat, normalised sequence of runs.
-///
-/// Normalised means no empty text runs and no two adjacent text runs that
-/// share marks and link, so equal text always compares equal.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct InlineContent(Vec<Inline>);
@@ -230,7 +203,6 @@ impl InlineContent {
         Self(Vec::new())
     }
 
-    /// Plain unmarked text, the common case.
     pub fn from_text(text: impl Into<String>) -> Self {
         Self::new(vec![Inline::text(text)])
     }
@@ -255,11 +227,6 @@ impl InlineContent {
         out
     }
 
-    /// One character per offset unit: text as written, and U+FFFC (the Unicode
-    /// object-replacement character) for each atom. An index into this string
-    /// *is* an offset into this content, which makes it the right thing to diff
-    /// against text the view hands back — after an IME composition, a paste, or
-    /// a mobile autocorrect.
     pub fn offset_text(&self) -> String {
         let mut out = String::new();
         for piece in &self.0 {
@@ -271,7 +238,6 @@ impl InlineContent {
         out
     }
 
-    /// Drops empty runs and merges neighbours that carry the same formatting.
     fn normalize(&mut self) {
         let mut out: Vec<Inline> = Vec::with_capacity(self.0.len());
         for piece in self.0.drain(..) {
@@ -293,7 +259,6 @@ impl InlineContent {
         self.0 = out;
     }
 
-    /// The content between two offsets. Offsets past the end clamp.
     pub fn slice(&self, start: usize, end: usize) -> InlineContent {
         let len = self.len();
         let (start, end) = (start.min(len), end.min(len));
@@ -321,8 +286,6 @@ impl InlineContent {
         Self::new(out)
     }
 
-    /// Replaces `start..end` with `content` and returns what was there, so the
-    /// change can be inverted exactly.
     pub fn replace_range(
         &mut self,
         start: usize,
@@ -341,8 +304,6 @@ impl InlineContent {
         removed
     }
 
-    /// Whether every text run in `start..end` carries `mark`. An empty range,
-    /// or one holding only atoms, is not marked.
     pub fn has_mark_throughout(&self, start: usize, end: usize, mark: MarkSet) -> bool {
         let slice = self.slice(start, end);
         let runs: Vec<&Inline> = slice
@@ -353,7 +314,6 @@ impl InlineContent {
         !runs.is_empty() && runs.iter().all(|p| p.marks().contains(mark))
     }
 
-    /// Adds and removes marks over `start..end`, splitting runs at the edges.
     pub fn apply_marks(&mut self, start: usize, end: usize, add: MarkSet, remove: MarkSet) {
         let mut middle = self.slice(start, end);
         for piece in middle.0.iter_mut() {
@@ -364,7 +324,6 @@ impl InlineContent {
         self.replace_range(start, end, middle);
     }
 
-    /// Sets or clears the link target over `start..end`.
     pub fn apply_link(&mut self, start: usize, end: usize, link: Option<Link>) {
         let mut middle = self.slice(start, end);
         for piece in middle.0.iter_mut() {
@@ -375,7 +334,6 @@ impl InlineContent {
         self.replace_range(start, end, middle);
     }
 
-    /// The link at `offset`, looking at the run the offset sits inside.
     pub fn link_at(&self, offset: usize) -> Option<&Link> {
         let mut at = 0;
         for piece in &self.0 {
@@ -391,9 +349,6 @@ impl InlineContent {
         None
     }
 
-    /// The link covering `offset` on both sides, i.e. the one that typing
-    /// there should join. A caret at either edge of a link inherits nothing,
-    /// so typing just after a link doesn't silently extend it.
     pub fn link_spanning(&self, offset: usize) -> Option<&Link> {
         if offset == 0 || offset >= self.len() {
             return None;
@@ -412,8 +367,6 @@ impl InlineContent {
         None
     }
 
-    /// The marks that typing at `offset` should inherit: those of the run
-    /// ending there, which is how editors behave at a mark's trailing edge.
     pub fn marks_at(&self, offset: usize) -> MarkSet {
         if offset == 0 {
             return self.0.first().map(Inline::marks).unwrap_or(MarkSet::NONE);

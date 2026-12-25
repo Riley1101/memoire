@@ -9,12 +9,12 @@ use gpui::{
     div, point, prelude::*, px,
 };
 
+use super::*;
 use super::{EditorView, Popover};
 use crate::icons::{IconName, icon};
 use crate::theme::{self, Theme};
 use crate::ui::{ButtonKind, Chrome, Tooltip, mix, shadow, tb_btn};
 
-/// `--radius-group`: the corners of a floating group.
 const GROUP_RADIUS: f32 = 12.;
 
 impl EditorView {
@@ -29,7 +29,7 @@ impl EditorView {
             Popover::Spelling(spelling) => (self.spelling_menu(spelling, theme, cx), 6.),
             Popover::Slash(_, items) => (self.slash_menu(&items, theme, cx), 6.),
             Popover::Selection => (self.selection_pill(theme, cx), 8.),
-            Popover::Link(link) => (self.link_bar(link, theme, cx), 6.),
+            Popover::Link(link) => (Self::link_bar(link, theme, cx), 6.),
             Popover::LinkForm => (self.link_form(theme)?, 6.),
             Popover::Image(block) => (self.image_bar(block, theme, cx), 8.),
             Popover::AltForm => (self.alt_form(theme)?, 8.),
@@ -47,8 +47,6 @@ impl EditorView {
         )
     }
 
-    /// What a right-clicked misspelled word might be, and learning it as
-    /// it is: the menu a webview's spellcheck gives.
     fn spelling_menu(
         &self,
         spelling: super::Spelling,
@@ -114,7 +112,6 @@ impl EditorView {
             .is_some_and(|s| s.suggestions.is_empty())
     }
 
-    /// The slash menu: a glass list of label and description rows.
     fn slash_menu(
         &self,
         items: &[&'static super::slash::Item],
@@ -165,8 +162,6 @@ impl EditorView {
             .into_any_element()
     }
 
-    /// The selection pill: Bold and Italic, lit when the selection
-    /// already carries them, and Link. Note and the AI wait for their features.
     fn selection_pill(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let c = theme.colors();
         let active = self.editor.active_marks();
@@ -219,10 +214,7 @@ impl EditorView {
             .into_any_element()
     }
 
-    /// The link toolbar: where the link goes, then edit and
-    /// remove. Clicking the address follows it, as ⌘-click does.
     fn link_bar(
-        &self,
         link: super::links::LinkRange,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -240,7 +232,6 @@ impl EditorView {
         } else {
             "Ctrl"
         };
-        // Only writings and web or mail addresses open; anything else just shows.
         let openable = doc || super::links::is_web_or_mail(&link.href);
         let tip: SharedString = if doc {
             "Open writing".into()
@@ -298,7 +289,7 @@ impl EditorView {
                 .child(div().min_w_0().truncate().child(label))
                 .tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone())).into())
                 .when(openable, |b| {
-                    b.on_click(cx.listener(move |view, _, _, cx| view.open_link(&href, cx)))
+                    b.on_click(cx.listener(move |_, _, _, cx| Self::open_link(&href, cx)))
                 })
             })
             .child(
@@ -316,8 +307,6 @@ impl EditorView {
             .into_any_element()
     }
 
-    /// A selected figure's toolbar: describe it, put another picture in its
-    /// place, find its file, take it out.
     fn image_bar(
         &self,
         block: editor_core::BlockId,
@@ -339,22 +328,20 @@ impl EditorView {
             .glass(theme)
             .font_family(theme::system_ui())
             .child(
-                button("describe", IconName::Pencil, "Description").on_click(
-                    cx.listener(move |view, _, window, cx| {
-                        view.edit_description(block, window, cx)
-                    }),
-                ),
+                button("describe", IconName::Pencil, "Description").on_click(cx.listener(
+                    move |view, _, window, cx| {
+                        view.edit_description(block, window, cx);
+                    },
+                )),
             )
             .child(div().w(px(1.)).h(px(18.)).mx(px(4.)).bg(c.border))
             .child(self.size_buttons(block, theme, cx))
             .child(div().w(px(1.)).h(px(18.)).mx(px(4.)).bg(c.border))
             .child(
                 button("replace", IconName::Replace, "Replace…")
-                    .on_click(cx.listener(move |view, _, _, cx| view.ask_replace_image(block, cx))),
+                    .on_click(cx.listener(move |_, _, _, cx| Self::ask_replace_image(block, cx))),
             )
             .children({
-                // A picture on the web opens in the browser; one on disk shows
-                // in the file manager, which a browser hasn't got.
                 let web = self.figure_in(block).is_some_and(|image| {
                     memoire_core::images::web_address(&image.source).is_some()
                 });
@@ -375,8 +362,6 @@ impl EditorView {
             .into_any_element()
     }
 
-    /// Preset widths for a figure, the one it's at lit. "Auto" is its own
-    /// size; a width dragged to that isn't a preset lights none.
     fn size_buttons(
         &self,
         block: editor_core::BlockId,
@@ -396,8 +381,6 @@ impl EditorView {
             .into_any_element()
     }
 
-    /// The description form: what the picture shows, said for anyone who
-    /// can't see it, and shown under it as its caption.
     fn alt_form(&self, theme: &Theme) -> Option<AnyElement> {
         let form = self.alt.as_ref()?;
         let c = theme.colors();
@@ -437,7 +420,6 @@ impl EditorView {
         )
     }
 
-    /// The link form: the new link's text, if it needs one, and its address.
     fn link_form(&self, theme: &Theme) -> Option<AnyElement> {
         let form = self.link.as_ref()?;
         let c = theme.colors();
@@ -476,5 +458,165 @@ impl EditorView {
                 .child(div().px(px(8.)).pb(px(2.)).meta(theme).child(hint))
                 .into_any_element(),
         )
+    }
+}
+
+impl EditorView {
+    pub(super) fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
+        if self.link.take().is_some() {
+            cx.notify();
+        } else if let Some(Popover::Slash(trigger, _)) = self.popover() {
+            self.menu.dismissed = Some(self.menu_key(&trigger));
+            cx.notify();
+        } else if !self.editor.selection().is_collapsed() {
+            let head = self.editor.selection().head;
+            self.collapse_to(head, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
+    pub(super) fn typing_rule(&self, character: char, cx: &App) -> Option<Vec<EditorCommand>> {
+        self.with_typing_context(cx, |context| typing::for_character(character, context))
+    }
+
+    pub(super) fn with_typing_context(
+        &self,
+        cx: &App,
+        rule: impl FnOnce(&typing::Context) -> Option<Vec<EditorCommand>>,
+    ) -> Option<Vec<EditorCommand>> {
+        let selection = self.editor.selection();
+        if selection.anchor.block != selection.head.block
+            || self.block(selection.head.block)?.kind.code().is_some()
+            || self.editor.active_marks().contains(MarkSet::CODE)
+        {
+            return None;
+        }
+        let store = cx.try_global::<crate::store::Store>();
+        let pref = |key: &str| store.is_none_or(|store| store.writing_flag(key, true));
+        let text = self.engine_text(selection.head.block);
+        let (start, end) = (
+            selection.anchor.offset.min(selection.head.offset),
+            selection.anchor.offset.max(selection.head.offset),
+        );
+        rule(&typing::Context {
+            block: selection.head.block,
+            start,
+            end,
+            text: &text,
+            smart_punctuation: pref("smartPunctuation"),
+            auto_pair: pref("autoPair"),
+            screenplay: self
+                .editor
+                .document()
+                .block(selection.head.block)
+                .and_then(|b| b.kind.script_element())
+                .is_some(),
+        })
+    }
+
+    pub(super) fn popover(&self) -> Option<Popover> {
+        if self.link.is_some() {
+            return Some(Popover::LinkForm);
+        }
+        if self.alt.is_some() {
+            return Some(Popover::AltForm);
+        }
+        if let Some(block) = self.selected_figure() {
+            return (!self.selecting && self.resize.is_none()).then_some(Popover::Image(block));
+        }
+        let selection = self.editor.selection();
+        if let Some(spelling) = &self.spelling
+            && selection.anchor == Position::new(spelling.block, spelling.range.start)
+            && selection.head == Position::new(spelling.block, spelling.range.end)
+        {
+            return Some(Popover::Spelling(spelling.clone()));
+        }
+        if !selection.is_collapsed() {
+            return (!self.selecting).then_some(Popover::Selection);
+        }
+        if self.composition.is_some() {
+            return None;
+        }
+        let head = selection.head;
+        let block = self.block(head.block)?;
+        if !matches!(
+            block.kind,
+            BlockKind::Paragraph { .. } | BlockKind::Heading { .. }
+        ) {
+            return None;
+        }
+        let link = || links::link_at(block, head.offset).map(Popover::Link);
+        let Some(trigger) = slash::trigger(&self.engine_text(head.block), head.offset) else {
+            return link();
+        };
+        if self.menu.dismissed.as_ref() == Some(&self.menu_key(&trigger)) {
+            return link();
+        }
+        let items = slash::filter(&trigger.query);
+        if items.is_empty() {
+            return link();
+        }
+        Some(Popover::Slash(trigger, items))
+    }
+
+    pub(super) fn menu_key(&self, trigger: &slash::Trigger) -> MenuKey {
+        let block = self.editor.selection().head.block;
+        (block, trigger.start, trigger.query.clone())
+    }
+
+    pub(super) fn step_menu(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
+        let Some(Popover::Slash(_, items)) = self.popover() else {
+            return false;
+        };
+        let n = items.len();
+        self.menu.selected = if down {
+            (self.menu.selected + 1) % n
+        } else {
+            (self.menu.selected + n - 1) % n
+        };
+        self.menu.scroll.scroll_to_item(self.menu.selected);
+        cx.notify();
+        true
+    }
+
+    pub(super) fn pick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(Popover::Slash(_, items)) = self.popover() else {
+            return false;
+        };
+        let ix = self.menu.selected.min(items.len() - 1);
+        self.run_item(ix, window, cx);
+        true
+    }
+
+    pub(super) fn run_item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Popover::Slash(trigger, items)) = self.popover() else {
+            return;
+        };
+        let Some(item) = items.get(ix) else { return };
+        let head = self.editor.selection().head;
+        let mut commands = vec![
+            select(head.block, trigger.start, head.offset),
+            EditorCommand::Delete(Direction::Forward),
+        ];
+        match item.action {
+            slash::Action::Run(command) => {
+                commands.push(command());
+                self.apply_all(commands, cx);
+            }
+            slash::Action::Link => {
+                self.apply_all(commands, cx);
+                self.edit_link(true, window, cx);
+            }
+            slash::Action::Image => {
+                self.apply_all(commands, cx);
+                self.pick_images(cx);
+            }
+        }
+    }
+
+    pub(super) fn apply_all(&mut self, commands: Vec<EditorCommand>, cx: &mut Context<Self>) {
+        let result = self.editor.apply_all(commands, Some(now_millis()));
+        self.after_edit(result, cx);
     }
 }

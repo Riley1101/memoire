@@ -13,14 +13,12 @@ use crate::theme::{self, Theme};
 use crate::trash::plural;
 use crate::ui::{ButtonKind, Chrome, Tooltip, group_head, inset_group, inset_row, row_label};
 
-/// At most this many things worth a look.
 const LOOKS: usize = 5;
 
 impl CodexScreen {
-    /// The bar over the overview: its name and New entry.
     pub(super) fn page_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let l = theme.layout();
-        let new = self.opens(
+        let new = Self::opens(
             div().id("codex-new-entry").child(
                 crate::ui::tb_btn("codex-new-entry-button", IconName::SquarePen, "New entry")
                     .accent(true)
@@ -46,7 +44,7 @@ impl CodexScreen {
     fn empty(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let c = theme.colors();
         let whose = self.binder.clone().unwrap_or("your stories".into());
-        let new = self.opens(
+        let new = Self::opens(
             crate::ui::button(
                 "empty-new",
                 Some(IconName::Plus),
@@ -72,7 +70,6 @@ impl CodexScreen {
             .into_any_element()
     }
 
-    /// "8 entries · 187 mentions across 12 chapters".
     fn tally(&self) -> String {
         let mut line = match self.entries.len() {
             1 => "1 entry".to_string(),
@@ -121,8 +118,6 @@ impl CodexScreen {
             .into_any_element()
     }
 
-    /// A few things to look at: names with no entry, entries with nothing in
-    /// them, characters who leave the story or go missing from it.
     fn worth_a_look(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = theme.colors();
         let ignored = Self::ignored(cx);
@@ -132,7 +127,6 @@ impl CodexScreen {
                 .flex_none()
                 .text_color(c.placeholder)
         };
-        // A row that opens an entry.
         let opens = |entry: &Entry, hint: String, cx: &mut Context<Self>| {
             let open = entry.clone();
             let fill = c.fill;
@@ -174,7 +168,7 @@ impl CodexScreen {
                             theme,
                         )
                         .text_color(c.muted_foreground)
-                        .on_click(cx.listener(move |screen, _, _, cx| screen.ignore(&skip, cx))),
+                        .on_click(cx.listener(move |_, _, _, cx| Self::ignore(&skip, cx))),
                     )
                     .child(
                         crate::ui::button(
@@ -245,8 +239,6 @@ impl CodexScreen {
         })
     }
 
-    /// Every entry the writing names, against every chapter: a dot where it
-    /// appears, darker the more it's named there.
     fn across(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = theme.colors();
         let chapters = self.study.chapters.len();
@@ -309,7 +301,7 @@ impl CodexScreen {
                     .hover(move |s| s.text_color(foreground))
                     .child(entry.name.clone())
                     .on_click(cx.listener(move |screen, _, window, cx| {
-                        screen.open_entry(&open, window, cx)
+                        screen.open_entry(&open, window, cx);
                     })),
             );
             for (i, n) in self.study.row(&entry.path).into_iter().enumerate() {

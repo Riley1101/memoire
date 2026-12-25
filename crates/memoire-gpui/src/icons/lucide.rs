@@ -92,7 +92,6 @@ pub enum IconName {
 }
 
 impl IconName {
-    /// The Lucide name, as on lucide.dev.
     pub fn name(self) -> &'static str {
         match self {
             Self::ArrowDown => "arrow-down",
@@ -276,7 +275,6 @@ impl IconName {
         })
     }
 
-    /// The shapes inside the 24×24 `<svg>`.
     pub fn body(self) -> &'static str {
         match self {
             Self::ArrowDown => r#"<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>"#,

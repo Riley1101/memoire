@@ -1,9 +1,9 @@
 [package]
 name = "memoire-gpui"
 version.workspace = true
-edition = "2024"
+edition.workspace = true
 description = "Memoire on GPUI: the desktop app."
-license = "MIT"
+license.workspace = true
 
 # Named as the Tauri app's binary was: installs being updated from it run
 # `memoire`, and the Windows installers relaunch `memoire.exe`.
@@ -38,39 +38,41 @@ desktop = [
     "gpui_platform/font-kit",
 ]
 
+[lints]
+workspace = true
+
 [dependencies]
-dirs = "6"
-editor-core = { path = "../editor-core" }
+dirs.workspace = true
+editor-core.workspace = true
 # What the file picker answers with: GPUI's own channel.
-futures-channel = "0.3"
-memoire-core = { path = "../memoire-core", default-features = false }
-chrono = "0.4"
-gpui = "0.3"
-gpui_platform = { version = "0.3", default-features = false, optional = true }
-regex = "1"
-serde_json = "1"
+futures-channel.workspace = true
+memoire-core.workspace = true
+chrono.workspace = true
+gpui.workspace = true
+gpui_platform = { workspace = true, optional = true }
+regex.workspace = true
+serde_json.workspace = true
 unicode-segmentation = "1.13"
 scraper = { version = "0.29", default-features = false }
 spellbook = "0.4"
-image = { version = "0.25", default-features = false }
+image.workspace = true
 # The clock, which `std` doesn't have in the browser; `std`'s on the desktop.
-web-time = "1"
+web-time.workspace = true
 rusqlite = { version = "0.44", features = ["bundled"], optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "sync"], optional = true }
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"], optional = true }
 cargo-packager-updater = { version = "0.2.3", optional = true }
-interprocess = { version = "2.4.11", default-features = false, optional = true }
 
 # The local time (the day's word count), read from the browser's clock;
 # whether the visitor's keys are a Mac's; the browser's file picker, and its
 # downloads (`files.rs`).
 [target.'cfg(target_family = "wasm")'.dependencies]
 anyhow = "1"
-chrono = { version = "0.4", features = ["wasmbind"] }
-js-sys = "0.3"
-wasm-bindgen = "0.2"
-wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = [
+chrono = { workspace = true, features = ["wasmbind"] }
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = [
     "Blob",
     "Document",
     "Element",
@@ -86,6 +88,11 @@ web-sys = { version = "0.3", features = [
     "console",
 ] }
 
+# "Open with" on Linux and Windows: the socket a second copy of the app hands
+# its files over on.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", windows))'.dependencies]
+interprocess = { version = "2.4.11", default-features = false, optional = true }
+
 # The log: pointing the error stream at its file.
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
@@ -97,8 +104,8 @@ rusty-leveldb = { version = "4.0.2", optional = true }
 
 [dev-dependencies]
 rusty-leveldb = "4.0.2"
-gpui = { version = "0.3", features = ["test-support"] }
-tempfile = "3"
+gpui = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
 
 # Installers, made with `cargo packager --release` (cargo-packager 0.11.8;
 # see .github/workflows/release.yml). The name, identifier and binary match
@@ -194,7 +201,7 @@ files = { "packaging/linux/memoire-mime.xml" = "usr/share/mime/packages/memoire.
 [package.metadata.generate-rpm]
 name = "memoire"
 summary = "A writing app for long-form fiction"
-license = "MIT"
+license.workspace = true
 assets = [
     { source = "target/release/memoire", dest = "/usr/bin/memoire", mode = "755" },
     { source = "packaging/linux/memoire.desktop", dest = "/usr/share/applications/memoire.desktop", mode = "644" },

@@ -4,26 +4,19 @@ mod tokens;
 
 use gpui::{App, Global, Rgba, WindowAppearance};
 
-use crate::store::Store;
+use crate::store::{Store, key};
 
 pub use tokens::{Colors, Layout};
 
-/// The CSS's `--font-serif` and `--font-sans` families, as bundled.
 pub const SERIF: &str = "Source Serif 4";
 pub const SANS: &str = "Public Sans";
-/// `--font-writer-heading` in Paper.
 pub const DISPLAY: &str = "Playfair Display";
-/// The interface face, `--font-ui` (`-apple-system, BlinkMacSystemFont,
-/// 'Public Sans', …`) as the webview resolves it: the system UI font on macOS;
-/// on Linux WebKitGTK asks fontconfig, which always answers, so Public Sans is
-/// never reached there either. GPUI's own generic sans differs, so ask too.
 pub fn system_ui() -> &'static str {
     static FAMILY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     FAMILY.get_or_init(|| {
         if cfg!(target_os = "macos") {
             return ".SystemUIFont".into();
         }
-        // A page has only the faces it was given.
         if cfg!(target_family = "wasm") {
             return SANS.into();
         }
@@ -37,16 +30,12 @@ pub fn system_ui() -> &'static str {
     })
 }
 
-/// `--font-mono`: code.
 pub const MONO: &str = "JetBrains Mono";
 
-/// A screenplay's face: Courier, the way every script is set.
 pub const COURIER: &str = "Courier Prime";
 
-/// The largest fixed corner step.
 pub const RADIUS_XL: f32 = 12.;
 
-/// Light or dark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Appearance {
     #[default]
@@ -54,7 +43,6 @@ pub enum Appearance {
     Dark,
 }
 
-/// The accent palette.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Palette {
     #[default]
@@ -67,18 +55,15 @@ pub enum Palette {
     Violet,
 }
 
-/// The reading style.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Flavour {
     #[default]
     Paper,
-    /// "Classic" in Settings; `style-default` in the CSS.
     Classic,
     Minimal,
     Technical,
 }
 
-/// Spacing and text size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Density {
     #[default]
@@ -87,7 +72,6 @@ pub enum Density {
 }
 
 impl Density {
-    /// The writing's text size a density brings, as `setDensity` sets it.
     pub fn font_size(self) -> f32 {
         match self {
             Density::Default => 20.,
@@ -96,7 +80,6 @@ impl Density {
     }
 }
 
-/// One layer of a CSS `box-shadow`. Only the rim's colour is drawn so far.
 #[allow(dead_code)]
 #[derive(Debug)]
 pub struct Shadow {
@@ -108,17 +91,13 @@ pub struct Shadow {
     pub inset: bool,
 }
 
-/// The tokens in effect, kept as a global so any view can read them.
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
     pub appearance: Appearance,
     pub palette: Palette,
     pub flavour: Flavour,
     pub density: Density,
-    /// The writing's text size in px (`fontSize`; ⌘+ and ⌘− change it).
     pub font_size: f32,
-    /// Paragraphs set as a printed page: first-line indent, no gap between
-    /// them (`writing.paragraphStyle` "indented"; "spaced" otherwise).
     pub indented: bool,
 }
 
@@ -138,9 +117,8 @@ impl Default for Theme {
 impl Global for Theme {}
 
 impl Theme {
-    /// The theme the saved preferences pick.
     pub fn from_store(store: &Store, system: WindowAppearance) -> Self {
-        let appearance = match store.get("theme") {
+        let appearance = match store.get(key::THEME) {
             Some("light") => Appearance::Light,
             Some("dark") => Appearance::Dark,
             _ => match system {
@@ -148,7 +126,7 @@ impl Theme {
                 WindowAppearance::Light | WindowAppearance::VibrantLight => Appearance::Light,
             },
         };
-        let palette = match store.get("themePalette") {
+        let palette = match store.get(key::THEME_PALETTE) {
             Some("zinc") => Palette::Zinc,
             Some("slate") => Palette::Slate,
             Some("rose") => Palette::Rose,
@@ -157,22 +135,21 @@ impl Theme {
             Some("violet") => Palette::Violet,
             _ => Palette::Default,
         };
-        let flavour = match store.get("styleFlavour") {
+        let flavour = match store.get(key::STYLE_FLAVOUR) {
             Some("default") => Flavour::Classic,
             Some("minimal") => Flavour::Minimal,
             Some("technical") => Flavour::Technical,
             _ => Flavour::Paper,
         };
-        let density = match store.get("density") {
+        let density = match store.get(key::DENSITY) {
             Some("compact") => Density::Compact,
             _ => Density::Default,
         };
         let font_size = store
-            .get("fontSize")
+            .get(key::FONT_SIZE)
             .and_then(|s| s.parse::<f32>().ok())
             .unwrap_or(density.font_size());
-        // The writing preferences are one JSON object.
-        let indented = store.object("writing").get("paragraphStyle")
+        let indented = store.object(key::WRITING).get("paragraphStyle")
             == Some(&serde_json::Value::from("indented"));
         Self {
             appearance,
@@ -184,8 +161,6 @@ impl Theme {
         }
     }
 
-    /// The theme with words like `dark classic zinc compact` applied, for
-    /// comparing screens (`MEMOIRE_THEME`; never saved).
     pub fn with_overrides(mut self, spec: &str) -> Self {
         for word in spec.split([' ', ',', '/']).filter(|w| !w.is_empty()) {
             match word {
@@ -211,7 +186,6 @@ impl Theme {
         self
     }
 
-    /// The face titles are set in: Paper's display face, else the writing's.
     pub fn title_family(&self) -> &'static str {
         let layout = self.layout();
         if layout.writer_heading_display {
@@ -231,7 +205,6 @@ impl Theme {
         tokens::layout(self.flavour, self.density)
     }
 
-    /// The root font size rem is relative to (the layout sets 18px or 15px).
     pub fn rem(&self) -> f32 {
         match self.density {
             Density::Default => 18.,
@@ -240,9 +213,6 @@ impl Theme {
     }
 }
 
-/// Reads the theme again from the store, after Settings changed it or the
-/// system went light or dark, and redraws every window with it.
-/// `MEMOIRE_THEME` still wins, as at launch.
 pub fn refresh(cx: &mut App) {
     let mut theme = Theme::from_store(cx.global::<Store>(), cx.window_appearance());
     if let Ok(spec) = std::env::var("MEMOIRE_THEME") {
@@ -252,25 +222,22 @@ pub fn refresh(cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// The writing's text size, as small and as large as ⌘− and ⌘+ take it.
 const FONT_SIZES: (f32, f32) = (12., 40.);
 
-/// Makes the writing's text `delta` px larger (or smaller), within
-/// [`FONT_SIZES`], and keeps it, as `increaseFontSize` does.
 pub fn step_font_size(delta: f32, cx: &mut App) {
     let size = (theme(cx).font_size + delta).clamp(FONT_SIZES.0, FONT_SIZES.1);
-    cx.global_mut::<Store>().set("fontSize", size.to_string());
+    cx.global_mut::<Store>()
+        .set(key::FONT_SIZE, size.to_string());
     refresh(cx);
 }
 
-/// ⌘0: the writing's text back to the size its density brings.
 pub fn reset_font_size(cx: &mut App) {
     let size = theme(cx).density.font_size();
-    cx.global_mut::<Store>().set("fontSize", size.to_string());
+    cx.global_mut::<Store>()
+        .set(key::FONT_SIZE, size.to_string());
     refresh(cx);
 }
 
-/// The theme in effect.
 pub fn theme(cx: &App) -> Theme {
     cx.try_global::<Theme>().copied().unwrap_or_default()
 }

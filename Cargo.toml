@@ -1,11 +1,49 @@
 [workspace]
 members = ["crates/editor-core", "crates/memoire-core", "crates/memoire-gpui", "crates/web"]
-resolver = "2"
+resolver = "3"
 exclude = ["vendor"]
 
-# One version for the app and every crate in it; `bun run release` bumps it.
+# One version for the app and every crate in it; `scripts/release.js` bumps it.
 [workspace.package]
 version = "0.4.0"
+edition = "2024"
+license = "MIT"
+
+# What more than one crate depends on, at one version.
+[workspace.dependencies]
+editor-core = { path = "crates/editor-core" }
+memoire-core = { path = "crates/memoire-core", default-features = false }
+memoire-gpui = { path = "crates/memoire-gpui", default-features = false }
+chrono = "0.4.42"
+dirs = "6"
+futures-channel = "0.3"
+gpui = "0.3"
+gpui_platform = { version = "0.3", default-features = false }
+image = { version = "0.25", default-features = false }
+js-sys = "0.3"
+pulldown-cmark = { version = "0.12", default-features = false }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = "0.3"
+web-time = "1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+redundant_closure_for_method_calls = "warn"
+redundant_clone = "warn"
+unused_self = "warn"
+needless_raw_string_hashes = "warn"
+uninlined_format_args = "warn"
+manual_let_else = "warn"
+semicolon_if_nothing_returned = "warn"
 
 # GPUI with a backdrop blur (`Style::backdrop_blur`), for glass panels: the
 # scene gains a primitive for it and each renderer draws it. See

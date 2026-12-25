@@ -10,6 +10,7 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, prelude::*, px,
 };
+use memoire_core::error::ImportError;
 use memoire_core::import::ImportReport;
 
 use crate::icons::{IconName, icon};
@@ -20,7 +21,6 @@ use crate::ui::{ButtonKind, Chrome, button, checkbox, inset_group, inset_row, ro
 
 pub enum ImportEvent {
     Close,
-    /// Done: the shell closes the dialog and shows what came in.
     Imported {
         report: ImportReport,
         destination: String,
@@ -30,18 +30,14 @@ pub enum ImportEvent {
 enum Status {
     Ready,
     Busy,
-    /// An import with warnings, shown before leaving.
     Report(ImportReport),
 }
 
 pub struct ImportDialog {
     focus: FocusHandle,
     content_dir: PathBuf,
-    /// Every folder in the library, content-relative, in name order.
     locations: Vec<String>,
-    /// What the writer picked, absolute.
     sources: Vec<PathBuf>,
-    /// The folder it goes into, content-relative; "" for the top level.
     destination: String,
     split_docx: bool,
     menu_open: bool,
@@ -75,7 +71,6 @@ impl ImportDialog {
         dialog
     }
 
-    /// Adds files or folders to bring in, each once.
     pub fn add_sources(
         &mut self,
         paths: impl IntoIterator<Item = PathBuf>,
@@ -93,9 +88,7 @@ impl ImportDialog {
         cx.notify();
     }
 
-    /// The system's picker, for files or for folders. Scrivener projects are
-    /// files on macOS and folders elsewhere.
-    fn pick(&mut self, directories: bool, cx: &mut Context<Self>) {
+    fn pick(directories: bool, cx: &mut Context<Self>) {
         let chosen = crate::files::pick(
             PathPromptOptions {
                 files: !directories,
@@ -112,10 +105,7 @@ impl ImportDialog {
                 Ok(Err(error)) => {
                     let error = error.to_string();
                     cx.update(|cx| {
-                        toast::show(
-                            Toast::error("Couldn't open the file picker").description(error),
-                            cx,
-                        )
+                        toast::error("Couldn't open the file picker", error, cx);
                     });
                     return;
                 }
@@ -156,12 +146,12 @@ impl ImportDialog {
         .detach();
     }
 
-    fn finish(&mut self, result: Result<ImportReport, String>, cx: &mut Context<Self>) {
+    fn finish(&mut self, result: Result<ImportReport, ImportError>, cx: &mut Context<Self>) {
         let report = match result {
             Ok(report) => report,
             Err(error) => {
                 self.status = Status::Ready;
-                toast::show(Toast::error("Import failed").description(error), cx);
+                toast::error("Import failed", error, cx);
                 cx.notify();
                 return;
             }
@@ -192,7 +182,6 @@ impl ImportDialog {
         });
     }
 
-    /// A press outside the dialog: closes it, unless an import is running.
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
         self.close(cx);
     }
@@ -200,13 +189,10 @@ impl ImportDialog {
     fn close(&mut self, cx: &mut Context<Self>) {
         match std::mem::replace(&mut self.status, Status::Ready) {
             Status::Busy => self.status = Status::Busy,
-            // Something did come in: show it on the way out.
             Status::Report(report) if !report.created.is_empty() => self.emit_imported(report, cx),
             _ => cx.emit(ImportEvent::Close),
         }
     }
-
-    // ----- drawing -------------------------------------------------------
 
     fn render_sources(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let c = theme.colors();
@@ -225,7 +211,7 @@ impl ImportDialog {
                 )
                 .flex_1()
                 .when(!busy, |b| {
-                    b.on_click(cx.listener(|dialog, _, _, cx| dialog.pick(false, cx)))
+                    b.on_click(cx.listener(|_, _, _, cx| Self::pick(false, cx)))
                 }),
             )
             .when(crate::files::CAN_PICK_FOLDERS, |row| {
@@ -240,7 +226,7 @@ impl ImportDialog {
                     )
                     .flex_1()
                     .when(!busy, |b| {
-                        b.on_click(cx.listener(|dialog, _, _, cx| dialog.pick(true, cx)))
+                        b.on_click(cx.listener(|_, _, _, cx| Self::pick(true, cx)))
                     }),
                 )
             });
@@ -303,7 +289,6 @@ impl ImportDialog {
             .into_any_element()
     }
 
-    /// "Import into": a popup of the library's folders.
     fn render_destination(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let c = theme.colors();
         let trigger = div()
@@ -394,7 +379,7 @@ impl ImportDialog {
             .into_any_element()
     }
 
-    fn render_report(&self, report: &ImportReport, theme: &Theme) -> AnyElement {
+    fn render_report(report: &ImportReport, theme: &Theme) -> AnyElement {
         let n = report.created.len();
         div()
             .flex()
@@ -455,7 +440,7 @@ impl Render for ImportDialog {
             Status::Report(report) => {
                 let created = !report.created.is_empty();
                 (
-                    self.render_report(report, &theme),
+                    Self::render_report(report, &theme),
                     div()
                         .flex()
                         .justify_end()
@@ -554,11 +539,9 @@ impl Render for ImportDialog {
                     d.close(cx);
                 }
             }))
-            // Files dropped on the dialog join the list.
             .on_drop(cx.listener(|d, paths: &gpui::ExternalPaths, _, cx| {
-                d.add_sources(paths.paths().iter().cloned(), cx)
+                d.add_sources(paths.paths().iter().cloned(), cx);
             }))
-            // A press on the scrim around closes; one inside doesn't.
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .w(px(480.))
             .max_w_full()
@@ -577,7 +560,6 @@ impl Render for ImportDialog {
     }
 }
 
-/// `.ex-label`: the small heading over a control.
 fn label(text: &'static str, theme: &Theme) -> AnyElement {
     div()
         .ml(px(2.))
@@ -607,7 +589,6 @@ fn has_extension(path: &Path, ext: &str) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case(ext))
 }
 
-/// What a source is, as the list says it.
 fn describe(path: &Path) -> &'static str {
     let ext = |e| has_extension(path, e);
     if ext("scriv") || ext("scrivx") {
@@ -664,7 +645,6 @@ mod tests {
         });
 
         dialog.update(cx, |dialog, cx| {
-            // A drop of the same file again lists it once.
             dialog.add_sources([note.clone(), rtf.clone()], cx);
             assert_eq!(dialog.sources, vec![note.clone(), rtf.clone()]);
             assert!(!dialog.has_docx());
@@ -693,7 +673,7 @@ mod tests {
         std::fs::write(&odt, "x").unwrap();
         let root = content.path().to_path_buf();
         let dialog = cx.new(|cx| ImportDialog::new(root, "", &Library::default(), vec![odt], cx));
-        dialog.update(cx, |dialog, cx| dialog.run_import(cx));
+        dialog.update(cx, super::ImportDialog::run_import);
         cx.run_until_parked();
         dialog.update(cx, |dialog, _| match &dialog.status {
             Status::Report(report) => {

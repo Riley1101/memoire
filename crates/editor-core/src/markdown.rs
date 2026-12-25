@@ -6,8 +6,8 @@
 //!
 //! # Why pulldown-cmark
 //!
-//! `pulldown-cmark` is already in Memorie's dependency tree (the chunker, the
-//! exporter and the PDF writer each walk it), it is CommonMark-correct with
+//! `pulldown-cmark` is already in Memoire's dependency tree (the exporter and
+//! the PDF writer each walk it), it is CommonMark-correct with
 //! the GFM extensions this app needs, and its events carry byte offsets — the
 //! hook an incremental reparse would need later.
 //!
@@ -34,11 +34,9 @@ use crate::inline::{ImageNode, Inline, InlineContent, Link, MarkSet};
 use crate::node::{Block, BlockKind, ColumnAlignment, ListItem, TableCell, TableNode, TableRow};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
-/// Parses a whole file: front matter, then blocks.
 pub fn parse(id: impl Into<crate::ids::DocumentId>, text: &str) -> Document {
     let (frontmatter, body) = split_frontmatter(text);
     let mut ids = IdGenerator::default();
-    // A screenplay's body is Fountain, not Markdown (see `fountain`).
     let screenplay = frontmatter
         .as_ref()
         .and_then(|f| f.fields.get("format"))
@@ -53,11 +51,7 @@ pub fn parse(id: impl Into<crate::ids::DocumentId>, text: &str) -> Document {
     document
 }
 
-/// Parses just the body — no front matter handling — into top-level blocks.
 pub fn parse_blocks(body: &str, ids: &mut IdGenerator) -> Vec<Block> {
-    // Footnotes and metadata blocks stay off: footnotes have no place in the
-    // model yet, so `[^1]` is better left as the text it looks like, and front
-    // matter is split off before the parser sees the body.
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut events = Parser::new_ext(body, options).peekable();
@@ -65,7 +59,6 @@ pub fn parse_blocks(body: &str, ids: &mut IdGenerator) -> Vec<Block> {
     builder.blocks(&mut events, None)
 }
 
-/// Prints a whole file: front matter, then blocks.
 pub fn to_markdown(document: &Document) -> String {
     let body = if crate::fountain::is_screenplay(document) {
         crate::fountain::blocks_to_fountain(document.blocks())
@@ -78,96 +71,30 @@ pub fn to_markdown(document: &Document) -> String {
     }
 }
 
-/// Prints blocks only, without front matter.
 pub fn blocks_to_markdown(blocks: &[Block], _depth: usize) -> String {
     let mut out = String::new();
     write_blocks(blocks, &mut out, true);
     out
 }
 
-// --- front matter -----------------------------------------------------------
-
-/// Splits a leading YAML front matter block off `text`.
-///
-/// A document may also open with a thematic break, so a block only counts as
-/// front matter when it reads like YAML — the same rule the app's JavaScript
-/// used, kept so opening a file classifies it the same way it always did.
 pub fn split_frontmatter(text: &str) -> (Option<Frontmatter>, &str) {
-    let after_open = match text
-        .strip_prefix("---\n")
-        .or_else(|| text.strip_prefix("---\r\n"))
-    {
-        Some(rest) => rest,
-        None => return (None, text),
+    let Some(split) = crate::frontmatter::split(text) else {
+        return (None, text);
     };
-    let open_len = text.len() - after_open.len();
-
-    // The closing fence is the next line that is exactly `---`.
-    let mut inner_len = 0;
-    let mut close_len = 0;
-    for line in after_open.split_inclusive('\n') {
-        if line.trim_end() == "---" {
-            close_len = line.len();
-            break;
-        }
-        inner_len += line.len();
-    }
-    if close_len == 0 {
-        return (None, text);
-    }
-
-    let inner = &after_open[..inner_len];
-    if !looks_like_yaml(inner) {
-        return (None, text);
-    }
-
-    // A blank line conventionally follows the block, and belongs to it.
-    let mut raw_len = open_len + inner_len + close_len;
-    let rest = &text[raw_len..];
+    let mut raw_len = split.block.len();
     for blank in ["\r\n", "\n"] {
-        if rest.starts_with(blank) {
+        if split.body.starts_with(blank) {
             raw_len += blank.len();
             break;
         }
     }
-
     let frontmatter = Frontmatter {
         raw: text[..raw_len].to_string(),
-        fields: parse_yaml_fields(inner),
+        fields: parse_yaml_fields(split.inner),
     };
     (Some(frontmatter), &text[raw_len..])
 }
 
-fn looks_like_yaml(inner: &str) -> bool {
-    let mut lines = inner.lines();
-    let Some(first) = lines.next() else {
-        return false;
-    };
-    if key_of(first).is_none() {
-        return false;
-    }
-    inner.lines().all(|line| {
-        line.is_empty()
-            || key_of(line).is_some()
-            || line.starts_with(char::is_whitespace)
-            || line.starts_with("- ")
-            || line.starts_with('#')
-    })
-}
-
-/// The key of a `key: value` line, if it is one.
-fn key_of(line: &str) -> Option<(&str, &str)> {
-    let (key, value) = line.split_once(':')?;
-    let mut chars = key.chars();
-    let first = chars.next()?;
-    let ok = (first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-    ok.then(|| (key, value.trim()))
-}
-
-/// Top-level scalar fields, enough for the metadata this app keeps
-/// (`synopsis`, `status`, `label`). Anything else in the block is left to
-/// `raw`, which is what gets written back.
 fn parse_yaml_fields(inner: &str) -> std::collections::BTreeMap<String, String> {
     let mut fields = std::collections::BTreeMap::new();
     let lines: Vec<&str> = inner.lines().collect();
@@ -175,11 +102,9 @@ fn parse_yaml_fields(inner: &str) -> std::collections::BTreeMap<String, String> 
     while at < lines.len() {
         let line = lines[at];
         at += 1;
-        let Some((key, value)) = key_of(line) else {
+        let Some((key, value)) = crate::frontmatter::key_of(line) else {
             continue;
         };
-        // A block scalar's value is the indented lines below it: `|` keeps the
-        // line breaks, `>` folds them into spaces.
         if value == "|" || value == ">" {
             let mut body = Vec::new();
             while at < lines.len() && (lines[at].is_empty() || lines[at].starts_with(' ')) {
@@ -213,9 +138,6 @@ fn unquote(value: &str) -> String {
 }
 
 impl Frontmatter {
-    /// The block as it should be written, including its trailing blank line.
-    /// `raw` wins whenever it is there, so an untouched block is written back
-    /// byte for byte and saving never reformats somebody's YAML.
     pub fn to_markdown(&self) -> String {
         if !self.raw.is_empty() {
             return self.raw.clone();
@@ -232,7 +154,6 @@ impl Frontmatter {
     }
 }
 
-/// Written as a JSON string, which is valid YAML, so quotes and newlines survive.
 fn quote_yaml(value: &str) -> String {
     let escaped = value
         .replace('\\', "\\\\")
@@ -240,8 +161,6 @@ fn quote_yaml(value: &str) -> String {
         .replace('\n', "\\n");
     format!("\"{escaped}\"")
 }
-
-// --- parsing ----------------------------------------------------------------
 
 struct Builder<'a> {
     ids: &'a mut IdGenerator,
@@ -252,7 +171,6 @@ impl Builder<'_> {
         Block::new(self.ids.next_id(), kind)
     }
 
-    /// Blocks until `until` closes (or the events run out, for the root).
     fn blocks<'e, I>(
         &mut self,
         events: &mut std::iter::Peekable<I>,
@@ -272,7 +190,6 @@ impl Builder<'_> {
                 }
                 Event::Rule => blocks.push(self.block(BlockKind::ThematicBreak)),
                 Event::Html(html) => {
-                    // Consecutive HTML events are one block in the source.
                     let mut raw = html.to_string();
                     while let Some(Event::Html(more)) = events.peek() {
                         raw.push_str(more);
@@ -282,8 +199,6 @@ impl Builder<'_> {
                         html: raw.trim_end_matches('\n').to_string(),
                     }));
                 }
-                // A tight list item's text comes with no paragraph around
-                // it: the run of inline events, marks and all, is one.
                 event if is_inline(&event) => {
                     let mut run = vec![event];
                     while events.peek().is_some_and(is_inline) {
@@ -298,7 +213,6 @@ impl Builder<'_> {
         blocks
     }
 
-    /// One block, from its opening tag to its close.
     fn start<'e, I>(&mut self, tag: Tag<'e>, events: &mut std::iter::Peekable<I>) -> Option<Block>
     where
         I: Iterator<Item = Event<'e>>,
@@ -376,13 +290,11 @@ impl Builder<'_> {
                     html: raw.trim_end_matches('\n').to_string(),
                 }
             }
-            // Inline tags can't open a block; skipping is the honest response.
             _ => return None,
         };
         Some(self.block(kind))
     }
 
-    /// One list item, and whether it was loose (its text wrapped in a paragraph).
     fn list_item<'e, I>(&mut self, events: &mut std::iter::Peekable<I>) -> (ListItem, bool)
     where
         I: Iterator<Item = Event<'e>>,
@@ -431,8 +343,6 @@ impl Builder<'_> {
         }
     }
 
-    /// Inline content until `until` closes. Marks and links are collected as
-    /// they nest and flattened onto each run.
     fn inline<'e, I>(&mut self, events: &mut std::iter::Peekable<I>, until: TagEnd) -> InlineContent
     where
         I: Iterator<Item = Event<'e>>,
@@ -462,7 +372,6 @@ impl Builder<'_> {
                 Event::Start(Tag::Image {
                     dest_url, title, ..
                 }) => {
-                    // The alt text is the events up to the image's close.
                     let alt = self.inline(events, TagEnd::Image).plain_text();
                     let (alt, width) = crate::inline::split_width(&alt);
                     pieces.push(Inline::Image(ImageNode {
@@ -483,8 +392,6 @@ impl Builder<'_> {
                     link: links.last().cloned(),
                 }),
                 Event::InlineHtml(html) => pieces.push(Inline::Html(html.to_string())),
-                // The author's own line wrapping, kept so saving doesn't
-                // reflow the paragraph.
                 Event::SoftBreak => pieces.push(Inline::Text {
                     text: "\n".to_string(),
                     marks,
@@ -498,7 +405,6 @@ impl Builder<'_> {
     }
 }
 
-/// Whether an event belongs inside a paragraph rather than between blocks.
 fn is_inline(event: &Event) -> bool {
     match event {
         Event::Text(_)
@@ -544,14 +450,10 @@ fn column_alignment(alignment: Alignment) -> ColumnAlignment {
     }
 }
 
-// --- serializing ------------------------------------------------------------
-
 fn write_blocks(blocks: &[Block], out: &mut String, at_document_start: bool) {
-    write_blocks_spaced(blocks, out, at_document_start, true)
+    write_blocks_spaced(blocks, out, at_document_start, true);
 }
 
-/// `spaced` is false inside a tight list item, where a paragraph and the list
-/// nested under it sit on consecutive lines with no blank line between them.
 fn write_blocks_spaced(blocks: &[Block], out: &mut String, at_document_start: bool, spaced: bool) {
     for (index, block) in blocks.iter().enumerate() {
         if index > 0 {
@@ -576,7 +478,6 @@ fn write_block(block: &Block, out: &mut String, at_document_start: bool) {
             out.push_str(&inline_at(content, false));
         }
         BlockKind::CodeBlock { language, code } => {
-            // A fence has to be longer than any backtick run in the code.
             let longest = code
                 .split(|c| c != '`')
                 .map(str::len)
@@ -606,12 +507,8 @@ fn write_block(block: &Block, out: &mut String, at_document_start: bool) {
         }
         BlockKind::Image { image } => out.push_str(&image_to_markdown(image)),
         BlockKind::Table { table } => write_table(table, out),
-        // `---` at the very start of a document would be read back as front
-        // matter, so there it is spelled `***` instead.
         BlockKind::ThematicBreak => out.push_str(if at_document_start { "***" } else { "---" }),
         BlockKind::Html { html } => out.push_str(html),
-        // A screenplay element out of its screenplay (copied, say) is the
-        // line of text it reads as.
         BlockKind::Script { content, .. } => out.push_str(&inline_to_markdown(content)),
     }
 }
@@ -638,12 +535,6 @@ fn write_list(
         } else {
             "- ".to_string()
         };
-        // The indent that continuation lines take is the width of the list
-        // marker, worked out before a task's checkbox is added to it: `[x] ` is
-        // the item's content, not part of the marker, so indenting past it
-        // would put a nested list four columns beyond where its content starts
-        // — which reads as indented code on the way back in, and loses the
-        // list.
         let indent = " ".repeat(marker.chars().count());
         let marker = match item.checked {
             Some(true) => format!("{marker}[x] "),
@@ -701,8 +592,6 @@ fn write_table(table: &TableNode, out: &mut String) {
     }
 }
 
-/// Puts `first` in front of the first line and `rest` in front of the others,
-/// which is how both quotes and list items indent their contents.
 fn prefix_lines(text: &str, first: &str, rest: &str) -> String {
     text.split('\n')
         .enumerate()
@@ -735,8 +624,6 @@ fn image_to_markdown(image: &ImageNode) -> String {
     )
 }
 
-/// A URL needs angle brackets when it holds anything that would end the link
-/// early.
 fn url(source: &str) -> String {
     if source.contains([' ', '(', ')']) {
         format!("<{source}>")
@@ -745,14 +632,10 @@ fn url(source: &str) -> String {
     }
 }
 
-/// Prints inline content that starts at the beginning of a line, the usual
-/// case (a paragraph, or a list item's first paragraph).
 pub fn inline_to_markdown(content: &InlineContent) -> String {
     inline_at(content, true)
 }
 
-/// Prints inline content, saying whether it begins at the start of a line —
-/// which is what decides whether a leading `#`, `-` or `1.` has to be escaped.
 pub fn inline_at(content: &InlineContent, line_start: bool) -> String {
     let mut out = String::new();
     let mut at_line_start = line_start;
@@ -766,20 +649,12 @@ pub fn inline_at(content: &InlineContent, line_start: bool) -> String {
     out
 }
 
-/// Marks are written outermost first, so nested markup comes out in a stable
-/// order; code, inside which nothing is marked up, is innermost.
 const MARK_ORDER: [(MarkSet, &str); 3] = [
     (MarkSet::STRIKE, "~~"),
     (MarkSet::BOLD, "**"),
     (MarkSet::ITALIC, "_"),
 ];
 
-/// Prints runs, wrapping each maximal group that shares a link or a mark in one
-/// pair of markers.
-///
-/// Grouping is what keeps `**bold _and italic_**` from coming back as
-/// `**bold** **_and italic_**`: the space between those two runs is bold in the
-/// model, and only a shared wrapper can say so.
 fn emit_runs(
     runs: &[Inline],
     applied: MarkSet,
@@ -791,7 +666,6 @@ fn emit_runs(
     while at < runs.len() {
         let (text, marks, run_link) = match &runs[at] {
             Inline::Text { text, marks, link } => (text, *marks, link.as_ref()),
-            // Atoms carry no marks of their own.
             Inline::Image(image) => {
                 out.push_str(&image_to_markdown(image));
                 *at_line_start = false;
@@ -812,7 +686,6 @@ fn emit_runs(
             }
         };
 
-        // A link wraps everything inside it, so it is grouped first.
         if run_link != link {
             match run_link {
                 Some(target) => {
@@ -829,8 +702,6 @@ fn emit_runs(
                     at = end;
                     continue;
                 }
-                // This run is outside the link being printed; it belongs to
-                // the level above, which the caller is still walking.
                 None => return,
             }
         }
@@ -843,8 +714,6 @@ fn emit_runs(
             continue;
         }
 
-        // Code is innermost and holds raw text, so its group is written in one
-        // go rather than recursed into.
         if remaining == MarkSet::CODE {
             let end = group_end(runs, at, |piece| match piece {
                 Inline::Text {
@@ -875,8 +744,6 @@ fn emit_runs(
             _ => false,
         });
 
-        // Emphasis markers can't sit against whitespace — `**a **` is not
-        // strong — so whitespace at either edge of the group moves outside.
         let (lead, group, tail) = peel_whitespace(runs[at..end].to_vec());
         if group.is_empty() {
             let whitespace = format!("{lead}{tail}");
@@ -903,7 +770,6 @@ fn emit_runs(
     }
 }
 
-/// Where the run of pieces satisfying `keep` that starts at `from` ends.
 fn group_end(runs: &[Inline], from: usize, keep: impl Fn(&Inline) -> bool) -> usize {
     let mut end = from + 1;
     while end < runs.len() && keep(&runs[end]) {
@@ -933,8 +799,6 @@ fn title_suffix(title: &Option<String>) -> String {
         .unwrap_or_default()
 }
 
-/// Splits whitespace off both ends of a group of runs, so it can be printed
-/// outside the emphasis markers.
 fn peel_whitespace(mut group: Vec<Inline>) -> (String, Vec<Inline>, String) {
     let is_space = |c: char| c == ' ' || c == '\n';
     let mut lead = String::new();
@@ -959,8 +823,6 @@ fn peel_whitespace(mut group: Vec<Inline>) -> (String, Vec<Inline>, String) {
     (lead, group, tail)
 }
 
-/// A code span, with a fence longer than any backtick run inside it and
-/// padding when the content would otherwise touch the fence.
 fn code_span(code: &str) -> String {
     let longest = code.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat(longest + 1);
@@ -972,9 +834,6 @@ fn code_span(code: &str) -> String {
     format!("{fence}{pad}{code}{pad}{fence}")
 }
 
-/// Escapes what would otherwise be read back as markup. Characters that only
-/// mean something at the start of a line are escaped only there, so ordinary
-/// prose stays readable.
 fn escape_text(text: &str, mut at_line_start: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -1002,7 +861,6 @@ fn escape_text(text: &str, mut at_line_start: bool) -> String {
                 out.push('\\');
                 out.push('=');
             }
-            // `1.` or `1)` at the start of a line starts a list.
             c if c.is_ascii_digit() && at_line_start => {
                 out.push(c);
                 let mut digits = String::new();
@@ -1022,11 +880,6 @@ fn escape_text(text: &str, mut at_line_start: bool) -> String {
     out
 }
 
-/// A document's plain text and Markdown, for the systems that consume
-/// documents rather than edit them: the indexer, search, export, the AI
-/// prompts. Anything that only needs to *read* a document should take this
-/// rather than a `&Document`, so a future source (a buffer, a remote document)
-/// can stand in.
 pub trait DocumentSource {
     fn document(&self) -> &Document;
 
@@ -1045,7 +898,6 @@ impl DocumentSource for Document {
     }
 }
 
-/// Convenience: parse, so callers don't have to name the module.
 impl Document {
     pub fn from_markdown(id: impl Into<crate::ids::DocumentId>, text: &str) -> Self {
         parse(id, text)

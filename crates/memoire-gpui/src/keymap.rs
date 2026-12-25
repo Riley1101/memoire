@@ -16,8 +16,6 @@ use crate::find_bar;
 use crate::ui::field;
 use crate::{home, trash};
 
-/// Whether the keys are a Mac's (⌘ rather than Ctrl): the build's platform,
-/// or in the browser the visitor's.
 pub fn is_mac() -> bool {
     #[cfg(target_family = "wasm")]
     {
@@ -33,7 +31,6 @@ pub fn is_mac() -> bool {
         cfg!(target_os = "macos")
     }
 }
-/// The paste keys, mac and other; none in the browser (see `bind`).
 const PASTE: (&str, &str) = if cfg!(target_family = "wasm") {
     ("", "")
 } else {
@@ -46,8 +43,6 @@ const PASTE_PLAIN: (&str, &str) = if cfg!(target_family = "wasm") {
 };
 const WINDOWS: bool = cfg!(target_os = "windows");
 
-/// Binds every key. Within a context the first binding of an action is the
-/// one its hint shows; later ones are alternatives.
 pub fn bind(cx: &mut App) {
     let mut keys = Vec::new();
     macro_rules! keys {
@@ -56,12 +51,10 @@ pub fn bind(cx: &mut App) {
         };
     }
 
-    // Anywhere in the window.
     {
         keys!("Shell";
             ("cmd-k", "ctrl-k", shell::OpenPalette),
             ("cmd-shift-p", "ctrl-shift-p", shell::OpenPalette),
-            // Ctrl+? is Ctrl+Shift+/; Linux reports it as `?`.
             ("cmd-?", "ctrl-?", shell::ShowShortcuts),
             ("cmd-shift-/", "ctrl-shift-/", shell::ShowShortcuts),
             ("cmd-/", "ctrl-/", shell::ShowShortcuts),
@@ -81,7 +74,6 @@ pub fn bind(cx: &mut App) {
             ("cmd-.", "ctrl-.", shell::ToggleFocusMode),
             ("cmd-shift-e", "ctrl-shift-e", shell::Export),
             ("cmd-shift-i", "ctrl-shift-i", shell::Import),
-            // ⌘= is ⌘+ without Shift, as browsers take it.
             ("cmd-+", "ctrl-+", shell::LargerText),
             ("cmd-=", "ctrl-=", shell::LargerText),
             ("cmd--", "ctrl--", shell::SmallerText),
@@ -90,7 +82,6 @@ pub fn bind(cx: &mut App) {
         );
     }
 
-    // Home and the binders' folders and pages.
     {
         keys!("Home";
             ("left", "left", home::SelectLeft),
@@ -107,7 +98,6 @@ pub fn bind(cx: &mut App) {
         );
     }
 
-    // The open writing, wherever the focus is in it.
     keys!("Writing";
         ("cmd-f", "ctrl-f", find_bar::OpenFind),
         ("cmd-alt-f", "ctrl-h", find_bar::OpenReplace),
@@ -122,8 +112,6 @@ pub fn bind(cx: &mut App) {
         ("alt-c", "alt-c", find_bar::ToggleCase),
         ("alt-w", "alt-w", find_bar::ToggleWholeWord),
         ("alt-r", "alt-r", find_bar::ToggleRegex),
-        // The fields keep no history of their own: ⌘Z undoes in the writing,
-        // so a Replace all can be taken back without leaving the bar.
         ("cmd-z", "ctrl-z", editor::Undo),
         ("cmd-shift-z", "ctrl-shift-z", editor::Redo),
         ("", "ctrl-y", editor::Redo),
@@ -138,7 +126,6 @@ pub fn bind(cx: &mut App) {
         ("tab", "tab", editor::Indent),
         ("shift-tab", "shift-tab", editor::Outdent),
         ("escape", "escape", editor::Dismiss),
-        // Moving.
         ("left", "left", editor::Left),
         ("right", "right", editor::Right),
         ("up", "up", editor::Up),
@@ -151,7 +138,6 @@ pub fn bind(cx: &mut App) {
         ("alt-down", "ctrl-down", editor::ParagraphDown),
         ("cmd-up", "ctrl-home", editor::DocumentStart),
         ("cmd-down", "ctrl-end", editor::DocumentEnd),
-        // Selecting.
         ("shift-left", "shift-left", editor::SelectLeft),
         ("shift-right", "shift-right", editor::SelectRight),
         ("shift-up", "shift-up", editor::SelectUp),
@@ -165,18 +151,14 @@ pub fn bind(cx: &mut App) {
         ("cmd-shift-up", "ctrl-shift-home", editor::SelectDocumentStart),
         ("cmd-shift-down", "ctrl-shift-end", editor::SelectDocumentEnd),
         ("cmd-a", "ctrl-a", editor::SelectAll),
-        // Editing.
         ("cmd-z", "ctrl-z", editor::Undo),
         ("cmd-shift-z", "ctrl-shift-z", editor::Redo),
         ("", "ctrl-y", editor::Redo),
         ("cmd-c", "ctrl-c", editor::Copy),
         ("cmd-x", "ctrl-x", editor::Cut),
-        // In the browser only its paste event reads the clipboard: these
-        // keys are left to it, and the event comes to the editor.
         (PASTE.0, PASTE.1, editor::Paste),
         (PASTE_PLAIN.0, PASTE_PLAIN.1, editor::PastePlain),
         ("cmd-s", "ctrl-s", editor::Save),
-        // Formatting.
         ("cmd-b", "ctrl-b", editor::Bold),
         ("cmd-i", "ctrl-i", editor::Italic),
         ("cmd-e", "ctrl-e", editor::InlineCode),
@@ -185,7 +167,6 @@ pub fn bind(cx: &mut App) {
         ("cmd-alt-2", "ctrl-alt-2", editor::Heading2),
         ("cmd-alt-3", "ctrl-alt-3", editor::Heading3),
         ("cmd-alt-0", "ctrl-alt-0", editor::BodyText),
-        // A screenplay's elements, on the keys Final Draft gives them.
         ("cmd-1", "ctrl-1", editor::SceneHeading),
         ("cmd-2", "ctrl-2", editor::ActionLine),
         ("cmd-3", "ctrl-3", editor::CharacterCue),
@@ -193,20 +174,17 @@ pub fn bind(cx: &mut App) {
         ("cmd-5", "ctrl-5", editor::DialogueLine),
         ("cmd-6", "ctrl-6", editor::TransitionLine),
         ("cmd-7", "ctrl-7", editor::CenteredLine),
-        // Ctrl+Shift+8 and 7, which Linux reports as `*` and `&`.
         ("cmd-shift-8", "ctrl-shift-8", editor::BulletedList),
         ("cmd-*", "ctrl-*", editor::BulletedList),
         ("cmd-shift-7", "ctrl-shift-7", editor::NumberedList),
         ("cmd-&", "ctrl-&", editor::NumberedList),
     );
 
-    // The codex saves its open entry as a writing saves.
     keys!("Codex";
         ("cmd-s", "ctrl-s", editor::Save),
     );
 
     {
-        // Recently deleted.
         keys!("Trash";
             ("up", "up", trash::Up),
             ("down", "down", trash::Down),
@@ -221,7 +199,6 @@ pub fn bind(cx: &mut App) {
         );
     }
 
-    // Text fields, one line and several, share their editing keys.
     for context in ["TextField", "TextArea"] {
         keys!(context;
             ("backspace", "backspace", field::Backspace),
@@ -248,8 +225,6 @@ pub fn bind(cx: &mut App) {
         ("up", "up", field::Up),
         ("down", "down", field::Down),
     );
-    // Several lines: Enter breaks the line and the arrows move between rows;
-    // ⌘/Ctrl+Enter submits, as a form's text area does.
     keys!("TextArea";
         ("enter", "enter", field::Newline),
         ("shift-enter", "shift-enter", field::Newline),
@@ -260,7 +235,6 @@ pub fn bind(cx: &mut App) {
 
     #[cfg(feature = "desktop")]
     {
-        // Wherever the focus is, or with none.
         if is_mac() {
             keys.push(KeyBinding::new("cmd-q", crate::menu::Quit, None));
             keys.push(KeyBinding::new("cmd-h", crate::menu::Hide, None));
@@ -273,7 +247,6 @@ pub fn bind(cx: &mut App) {
     cx.bind_keys(keys);
 }
 
-/// `mac` on macOS, `other` elsewhere; an empty one isn't bound there.
 fn key<A: Action>(
     keys: &mut Vec<KeyBinding>,
     mac: &'static str,
@@ -287,8 +260,6 @@ fn key<A: Action>(
     }
 }
 
-/// The key for `action` as the writer reads it ("Ctrl+Shift+H", "⌘⇧H"):
-/// its first binding, if it has one.
 pub fn hint(action: &dyn Action, cx: &App) -> Option<String> {
     let keymap = cx.key_bindings();
     let keymap = keymap.borrow();
@@ -301,7 +272,6 @@ pub fn hint(action: &dyn Action, cx: &App) -> Option<String> {
     Some(keys.join(" "))
 }
 
-/// `hint` for a tooltip: "Find (Ctrl+F)", or just the name without a key.
 pub fn with_hint(name: &str, action: &dyn Action, cx: &App) -> String {
     match hint(action, cx) {
         Some(keys) => format!("{name} ({keys})"),
@@ -309,8 +279,6 @@ pub fn with_hint(name: &str, action: &dyn Action, cx: &App) -> String {
     }
 }
 
-/// One keystroke in the platform's own spelling: ⌃⌥⇧⌘ before the key on a
-/// Mac, "Ctrl+Alt+Shift+" elsewhere.
 fn label(modifiers: &Modifiers, key: &str) -> String {
     let mut out = String::new();
     let named = |mac: &'static str, other: &'static str| if is_mac() { mac } else { other };

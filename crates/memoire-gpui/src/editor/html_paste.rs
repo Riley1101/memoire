@@ -10,7 +10,6 @@ use std::sync::LazyLock;
 use regex::Regex;
 use scraper::{ElementRef, Node};
 
-/// A pattern compiled once.
 macro_rules! regex {
     ($pattern:expr) => {{
         static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new($pattern).unwrap());
@@ -18,9 +17,6 @@ macro_rules! regex {
     }};
 }
 
-/// What to insert for a paste: the HTML's Markdown when there is HTML worth
-/// reading, else the plain text. A code editor's HTML is only colouring,
-/// so its plain text is taken instead.
 pub fn pasted_markdown(plain: &str, html: Option<&str>) -> String {
     let Some(html) = html.filter(|h| !h.trim().is_empty()) else {
         return plain.to_owned();
@@ -39,7 +35,6 @@ pub fn pasted_markdown(plain: &str, html: Option<&str>) -> String {
     }
 }
 
-/// A parsed node: just what the conversion reads.
 #[derive(Debug)]
 enum Html {
     Text(String),
@@ -81,7 +76,6 @@ impl Html {
     }
 }
 
-/// The document's `<body>`.
 fn parse(html: &str) -> Option<Html> {
     let document = scraper::Html::parse_document(html);
     let body = document
@@ -112,8 +106,6 @@ fn convert(element: ElementRef) -> Html {
     }
 }
 
-/// VS Code and its kin copy a monospace `white-space: pre` block of
-/// coloured spans.
 fn is_code_editor(body: &Html) -> bool {
     body.children()
         .iter()
@@ -126,12 +118,10 @@ fn is_code_editor(body: &Html) -> bool {
         })
 }
 
-/// Elements whose content is never text the writer meant.
 const SKIP: &[&str] = &[
     "script", "style", "head", "meta", "link", "title", "template", "noscript", "button", "svg",
 ];
 
-/// Elements that start a block of their own.
 const BLOCK: &[&str] = &[
     "p",
     "div",
@@ -169,7 +159,6 @@ fn in_set(node: &Html, set: &[&str]) -> bool {
     node.tag().is_some_and(|t| set.contains(&t))
 }
 
-/// Markdown for a parsed fragment, or '' when it holds no text.
 fn to_markdown(root: &Html) -> String {
     let nodes = match root {
         Html::Element { children, .. } => children.iter().collect(),
@@ -178,8 +167,6 @@ fn to_markdown(root: &Html) -> String {
     blocks(&nodes).join("\n\n").trim().to_owned()
 }
 
-/// Bold by tag or by style. Google Docs wraps a whole paste in a `<b>`
-/// styled `font-weight:normal`, which is not bold.
 fn is_bold(node: &Html) -> bool {
     let css = node.style();
     if regex!(r"font-weight:\s*(normal|[1-5]00)\b").is_match(&css) {
@@ -201,8 +188,6 @@ fn is_strike(node: &Html) -> bool {
         || regex!(r"text-decoration[^;]*line-through").is_match(&node.style())
 }
 
-/// The blocks in a list of nodes, as Markdown blocks. Inline content
-/// between blocks becomes a paragraph.
 fn blocks(nodes: &[&Html]) -> Vec<String> {
     let mut out = Vec::new();
     let mut pending: Vec<&Html> = Vec::new();
@@ -221,7 +206,6 @@ fn blocks(nodes: &[&Html]) -> Vec<String> {
             flush(&mut pending, &mut out);
             out.extend(block(node));
         } else if node.is("br") && pending.is_empty() {
-            // A <br> between blocks is spacing, not a line of its own.
         } else {
             pending.push(node);
         }
@@ -282,7 +266,6 @@ fn block(node: &Html) -> Vec<String> {
     }
 }
 
-/// Inline Markdown on one line: its hard breaks become spaces.
 fn joined_lines(text: &str) -> String {
     regex!(r"\s*\\\n\s*")
         .replace_all(text, " ")
@@ -316,8 +299,6 @@ fn list(node: &Html) -> String {
     let mut items: Vec<String> = Vec::new();
     for item in node.children() {
         if item.is("ul") || item.is("ol") {
-            // A list nested straight in a list, as some editors write it:
-            // it belongs to the item before.
             let nested = list(item);
             let nested = regex!(r"(?m)^").replace_all(&nested, "   ");
             if let Some(last) = items.last_mut() {
@@ -409,8 +390,6 @@ fn table(node: &Html) -> String {
     out.join("\n")
 }
 
-/// Inline content as Markdown: emphasis, links, code, images and line
-/// breaks. Whitespace is collapsed the way the browser would draw it.
 fn inline(nodes: &[&Html]) -> String {
     let mut out = String::new();
     for &node in nodes {
@@ -478,8 +457,6 @@ fn inline(nodes: &[&Html]) -> String {
     out
 }
 
-/// Wraps text in an emphasis marker, keeping the spaces at either end
-/// outside it: `** bold**` is not bold in Markdown.
 fn wrap(text: &str, marker: &str) -> String {
     let core = text.trim();
     if core.is_empty() {
@@ -490,8 +467,6 @@ fn wrap(text: &str, marker: &str) -> String {
     format!("{}{marker}{core}{marker}{}", &text[..start], &text[end..])
 }
 
-/// A link or image destination, in angle brackets when it has spaces or
-/// parentheses.
 fn destination(url: &str) -> String {
     if url.chars().any(|c| c.is_whitespace() || "()<>".contains(c)) {
         format!("<{}>", url.replace('<', "%3C").replace('>', "%3E"))
@@ -500,7 +475,6 @@ fn destination(url: &str) -> String {
     }
 }
 
-/// Text that Markdown would otherwise read as syntax.
 fn escape_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -512,8 +486,6 @@ fn escape_text(text: &str) -> String {
     out
 }
 
-/// A paragraph's first characters, where Markdown would read a heading, a
-/// quote, a list or a rule.
 fn escape_line_start(text: &str) -> String {
     if text.starts_with(['#', '>', '+', '-']) {
         return format!("\\{text}");
@@ -525,7 +497,6 @@ fn escape_line_start(text: &str) -> String {
     text.to_owned()
 }
 
-/// All the text under a node, verbatim.
 fn text_of(node: &Html) -> String {
     match node {
         Html::Text(value) => value.clone(),

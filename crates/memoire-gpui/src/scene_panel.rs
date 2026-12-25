@@ -23,49 +23,34 @@ use crate::toast::{self, Toast};
 use crate::ui::Chrome;
 use crate::ui::field::{FieldEvent, TextField};
 
-/// Untouched, the panel takes this share of the window, within these bounds.
 const SHARE: f32 = 0.3;
 const MIN_WIDTH: f32 = 240.;
 const MAX_WIDTH: f32 = 720.;
 
-/// The text counted, the names counted in it, and each name's count by index.
 type UnknownHere = (Rc<str>, Vec<String>, HashMap<usize, usize>);
 
 pub struct ScenePanel {
     editor: Entity<EditorView>,
     content_dir: Option<PathBuf>,
-    /// The binder the writing is in.
     binder: Option<String>,
-    /// `None` until the first scan finishes.
     backlinks: Option<Vec<Backlink>>,
-    /// Names the binder's writing uses often that no entry has; `None`
-    /// until the first scan finishes.
     unknown: Option<Vec<NameCandidate>>,
-    /// How often the scene uses each of the names shown from `unknown`, for
-    /// the text and names counted: drawing asks on every frame.
     unknown_here: RefCell<Option<UnknownHere>>,
-    /// Adding one of them to the codex.
     adding: Option<Adding>,
-    /// The assistant checking the scene against the codex.
     continuity: Option<Checking>,
-    /// The custom status field, while it's asked for.
     custom: Option<(Entity<TextField>, [Subscription; 2])>,
     synopsis: Entity<TextField>,
     _subscriptions: Vec<Subscription>,
     _scan: Task<()>,
 }
 
-/// The little form that adds a name to the codex: what to call it, and what
-/// kind of thing it is.
 struct Adding {
-    /// The name as the writing uses it, to leave alone if it isn't one.
     found: String,
     name: Entity<TextField>,
     kind: EntityKind,
     _subscription: Subscription,
 }
 
-/// A continuity check under way, or what it found.
 enum Checking {
     Running(#[allow(dead_code)] Task<()>),
     Done(Vec<codex::Clash>),
@@ -89,12 +74,11 @@ impl ScenePanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let binder = name.split_once('/').map(|(b, _)| b.to_string());
+        let binder = memoire_core::name::binder(&name).map(str::to_string);
         let entities = editor.read(cx).codex_entries();
         let synopsis = cx.new(|cx| TextField::new("What happens here, in a line or two", cx));
         let focus = synopsis.focus_handle(cx);
         let subscriptions = vec![
-            // Headings and metadata follow the writing.
             cx.observe(&editor, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &synopsis,
@@ -122,8 +106,6 @@ impl ScenePanel {
                 cx.notify();
             }),
         ];
-        // Links into this writing, and names its binder uses that have no
-        // entry, read off the thread.
         let in_binder = binder.as_ref().map(|b| format!("{b}/"));
         let scan = cx.spawn(async move |panel, cx| {
             let (links, unknown) = cx
@@ -178,7 +160,6 @@ impl ScenePanel {
         cx.notify();
     }
 
-    /// "Custom…": a field for a status of the writer's own.
     fn start_custom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let field = cx.new(|cx| TextField::new("Name this status", cx));
         let status = self.editor.read(cx).meta().get("status").to_string();
@@ -201,7 +182,6 @@ impl ScenePanel {
                     _ => {}
                 },
             );
-        // Clicking away keeps what was typed, as the synopsis does.
         let blur = cx.on_blur(&field.focus_handle(cx), window, |panel, _, cx| {
             if let Some((field, _)) = &panel.custom {
                 let text = field.read(cx).text().to_string();
@@ -213,7 +193,6 @@ impl ScenePanel {
         cx.notify();
     }
 
-    /// The form for adding `name` to the codex, its name field ready.
     fn start_adding(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let field = cx.new(|cx| {
             let mut field = TextField::new("Name", cx);
@@ -227,7 +206,6 @@ impl ScenePanel {
                 _ => {}
             });
         field.focus_handle(cx).focus(window, cx);
-        // The kind the writing points to, to change if it's wrong.
         let kind = self
             .unknown
             .iter()
@@ -243,8 +221,6 @@ impl ScenePanel {
         cx.notify();
     }
 
-    /// Files the name being added in the binder's codex, and has the writing
-    /// find it from now on.
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(adding), Some(dir)) = (&self.adding, &self.content_dir) else {
             return;
@@ -278,10 +254,7 @@ impl ScenePanel {
                 self.editor.focus_handle(cx).focus(window, cx);
                 toast::show(Toast::success(format!("Added “{name}” to the codex")), cx);
             }
-            Err(error) => toast::show(
-                Toast::error(format!("Couldn't add “{name}”")).description(error),
-                cx,
-            ),
+            Err(error) => toast::error(format!("Couldn't add “{name}”"), error, cx),
         }
         cx.notify();
     }
@@ -292,8 +265,6 @@ impl ScenePanel {
         cx.notify();
     }
 
-    /// How often `text` uses each of `candidates`, by index; counted again
-    /// only when the text or the names change.
     fn unknown_here(&self, candidates: &[&NameCandidate], text: Rc<str>) -> HashMap<usize, usize> {
         let names: Vec<String> = candidates.iter().map(|n| n.name.clone()).collect();
         if let Some((seen, of, here)) = &*self.unknown_here.borrow()
@@ -323,9 +294,6 @@ impl ScenePanel {
         here
     }
 
-    /// Who and what the scene names, as chips that open their sheets; the
-    /// names the binder uses often that have no entry, as dashed chips that
-    /// add one; and a way to check the scene against the codex.
     fn render_codex(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = theme.colors();
         let l = theme.layout();
@@ -378,7 +346,6 @@ impl ScenePanel {
             })
             .collect();
 
-        // Names with no entry that this scene uses, as the writing stands.
         let ignored = crate::codex::ignored(cx);
         let candidates: Vec<&NameCandidate> = self
             .unknown
@@ -410,11 +377,9 @@ impl ScenePanel {
                     .child(div().truncate().child(n.name.clone()))
                     .child(div().text_color(c.primary).child("+"))
                     .tooltip(move |_, cx| cx.new(|_| crate::ui::Tooltip(tip.clone())).into())
-                    .on_click(
-                        cx.listener(move |panel, _, window, cx| {
-                            panel.start_adding(&add, window, cx)
-                        }),
-                    )
+                    .on_click(cx.listener(move |panel, _, window, cx| {
+                        panel.start_adding(&add, window, cx);
+                    }))
                     .into_any_element(),
             );
         }
@@ -440,7 +405,7 @@ impl ScenePanel {
                 .children(
                     self.adding
                         .as_ref()
-                        .map(|adding| self.render_adding(adding, theme, cx)),
+                        .map(|adding| Self::render_adding(adding, theme, cx)),
                 )
                 .children(
                     (!named.is_empty())
@@ -451,7 +416,7 @@ impl ScenePanel {
         )
     }
 
-    fn render_adding(&self, adding: &Adding, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_adding(adding: &Adding, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let c = theme.colors();
         let mut kinds = crate::ui::segmented(theme);
         for (i, kind) in KINDS.into_iter().enumerate() {
@@ -544,8 +509,6 @@ impl ScenePanel {
             .into_any_element()
     }
 
-    /// Asks the assistant whether the scene, as it stands, contradicts the
-    /// sheets of the entries it names.
     fn check_continuity(&mut self, cx: &mut Context<Self>) {
         let editor = self.editor.read(cx);
         let entities: Vec<codex::Entity> =
@@ -570,10 +533,7 @@ impl ScenePanel {
                     Ok(found) => panel.continuity = Some(Checking::Done(found.clashes)),
                     Err(error) => {
                         panel.continuity = None;
-                        toast::show(
-                            Toast::error("Couldn't check the scene").description(error),
-                            cx,
-                        );
+                        toast::error("Couldn't check the scene", error, cx);
                     }
                 }
                 cx.notify();
@@ -583,10 +543,8 @@ impl ScenePanel {
         cx.notify();
     }
 
-    /// The continuity check as a line of text: the way to run it, then what
-    /// it found, each clash opening its sheet.
     fn render_continuity(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !crate::ai::available() {
+        if !crate::ai::available(cx) {
             return None;
         }
         let c = theme.colors();
@@ -597,7 +555,7 @@ impl ScenePanel {
                 .text_size(px(12.))
                 .text_color(c.primary)
                 .cursor_pointer()
-                .hover(|s| s.underline())
+                .hover(gpui::Styled::underline)
                 .child(label)
                 .on_click(cx.listener(|panel, _, _, cx| panel.check_continuity(cx)))
         };
@@ -652,15 +610,11 @@ impl ScenePanel {
         Some(div().px(px(16.)).pb(px(12.)).child(body).into_any_element())
     }
 
-    /// The status as a row of chips: one click sets it, a second clears
-    /// it. A status of the writer's own shows as a chip of its own, and
-    /// "+" asks for one.
     fn render_status(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let c = theme.colors();
         let status = self.editor.read(cx).meta().get("status").to_string();
         let custom = (!status.is_empty() && !STATUS_PRESETS.contains(&status.as_str()))
             .then(|| status.clone());
-        // Sunk when it's the status, its colour's dot beside it; raised when not.
         let chip = |id: SharedString, text: String, on: bool| {
             let tone = scene::status_colour(&text, c);
             let toned = tone.a >= 1.;
@@ -694,7 +648,7 @@ impl ScenePanel {
                         let on = status == *preset;
                         chip(SharedString::from(*preset), preset.to_string(), on).on_click(
                             cx.listener(move |panel, _, _, cx| {
-                                panel.set_status(if on { "" } else { preset }, cx)
+                                panel.set_status(if on { "" } else { preset }, cx);
                             }),
                         )
                     }))
@@ -727,8 +681,6 @@ impl ScenePanel {
             .into_any_element()
     }
 
-    /// The synopsis as text on the panel, not a box: read wrapped, edited
-    /// on one line.
     fn render_synopsis(
         &self,
         theme: &Theme,
@@ -820,7 +772,6 @@ fn empty(text: &'static str, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// The panel's width for a window this wide.
 pub fn width(window_width: f32) -> f32 {
     (window_width * SHARE).clamp(MIN_WIDTH, MAX_WIDTH).round()
 }

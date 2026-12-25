@@ -18,29 +18,19 @@ use crate::theme::{self, Theme};
 use crate::ui::Chrome;
 use crate::ui::field::{FieldEvent, TextField};
 
-/// Writings listed with an empty box: what the writer touched last.
 const RECENT_LIMIT: usize = 8;
-/// Title matches shown at once, so a common word can't flood the list.
 const TITLE_LIMIT: usize = 40;
-/// Writings shown under "In your writing".
 const CONTENT_LIMIT: usize = 8;
-/// Shorter than this and a content search is all noise.
 const MIN_CONTENT_QUERY: usize = 3;
-/// Typing pause before the content search runs.
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(180);
 
-/// What the writer chose, for the shell to carry out.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Choice {
     Open(String),
-    /// A new writing with this title, in the palette's target folder.
     Create(String),
-    /// A new untitled writing there.
     NewWriting,
-    /// A new untitled screenplay there.
     NewScreenplay,
     GoHome,
-    /// Back to the binder or folder the open writing is in.
     GoBack,
     Save,
     ToggleLibrary,
@@ -48,47 +38,32 @@ pub enum Choice {
     ToggleScene,
     ToggleFocusMode,
     ToggleSpellcheck,
-    /// Pictures into the open writing, from the file picker.
     InsertImage,
-    /// Find in the open writing; `true` with replace.
     Find(bool),
-    /// Move the open writing to the trash.
     Trash,
-    /// Recently deleted.
     OpenTrash,
-    /// The codex: characters, places, factions and items.
     OpenCodex,
     Settings,
-    /// The keyboard shortcuts.
     Shortcuts,
-    /// The export dialog.
     Export,
-    /// The import dialog.
     Import,
-    /// Publish to the preferred cloud storage.
     Publish,
-    /// Look for an update now, or restart onto one that's downloaded.
+    #[cfg(feature = "desktop")]
     Update,
-    /// Move the writing (or folder) `name` into `to`; "" is the top level.
     Move {
         name: String,
         folder: bool,
         to: String,
     },
-    /// Give the writing `name` this status; "" clears it.
     SetStatus {
         name: String,
         status: String,
     },
 }
 
-/// What the menu is for.
 pub enum Mode {
-    /// Writings and commands.
     Commands,
-    /// A place to move the writing (or folder) `name` to.
     Move { name: String, folder: bool },
-    /// A status for the writing `name`, which has `current`.
     Status { name: String, current: String },
 }
 
@@ -97,18 +72,15 @@ pub enum PaletteEvent {
     Close,
 }
 
-/// One row of the list.
 struct Row {
     group: &'static str,
     icon: IconName,
     label: String,
-    /// Muted text at the row's end: a folder, a date, a quote, a shortcut.
     detail: Option<String>,
     dot: Option<Hsla>,
     choice: Choice,
 }
 
-/// A writing whose text has the query in it, with the line it's on.
 #[derive(Clone)]
 struct Hit {
     name: String,
@@ -119,15 +91,11 @@ pub struct Palette {
     mode: Mode,
     field: Entity<TextField>,
     library: Rc<Library>,
-    /// The open writing's name; `None` on home.
     open: Option<String>,
-    /// Where a writing made from here goes: beside the open writing, else in
-    /// the binder home is showing, else at the top level.
     target: String,
     selected: usize,
     scroll: ScrollHandle,
     hits: Vec<Hit>,
-    /// The query `hits` are for, and whether a search for the current one runs.
     hits_for: String,
     searching: bool,
     search: Option<Task<()>>,
@@ -146,15 +114,17 @@ impl Palette {
         cx: &mut Context<Self>,
     ) -> Self {
         let placeholder = match &mode {
-            Mode::Move { name, .. } => format!("Move “{}” to…", title_of(name)),
-            Mode::Status { name, .. } => format!("Status of “{}”…", title_of(name)),
+            Mode::Move { name, .. } => format!("Move “{}” to…", memoire_core::name::title(name)),
+            Mode::Status { name, .. } => {
+                format!("Status of “{}”…", memoire_core::name::title(name))
+            }
             Mode::Commands if open.is_some() => "What would you like to do?".into(),
             Mode::Commands => "Go to a writing, or type a new title…".into(),
         };
         let field = cx.new(|cx| TextField::new(placeholder, cx));
         let subscription = cx.subscribe_in(&field, window, Self::field_event);
         let target = match &open {
-            Some(name) => name.rsplit_once('/').map_or("", |(dir, _)| dir).to_string(),
+            Some(name) => memoire_core::name::dir(name).to_string(),
             None => binder.unwrap_or_default(),
         };
         Self {
@@ -217,8 +187,6 @@ impl Palette {
         }
     }
 
-    /// Searches the writings' text for the query once typing pauses. One
-    /// line per writing: the menu is for getting somewhere.
     fn search_contents(&mut self, cx: &mut Context<Self>) {
         let query = self.query(cx);
         if !matches!(self.mode, Mode::Commands) {
@@ -253,7 +221,6 @@ impl Palette {
         }));
     }
 
-    /// The rows, in the order they show and ↑ ↓ walk them.
     fn rows(&self, cx: &App) -> Vec<Row> {
         match &self.mode {
             Mode::Commands => self.command_rows(cx),
@@ -262,14 +229,11 @@ impl Palette {
         }
     }
 
-    /// Where to move: the top level and every folder, but not the
-    /// folder being moved or anything inside it. Where it is now shows, but
-    /// as where it already is.
     fn move_rows(&self, name: &str, folder: bool, cx: &App) -> Vec<Row> {
         let lower = self.query(cx).to_lowercase();
         let store = cx.global::<Store>();
         let colors = theme::theme(cx).colors();
-        let here = name.rsplit_once('/').map_or("", |(dir, _)| dir);
+        let here = memoire_core::name::dir(name);
         let inside = |dir: &str| folder && (dir == name || dir.starts_with(&format!("{name}/")));
         let mut dirs: Vec<&str> = self
             .library
@@ -308,16 +272,14 @@ impl Palette {
         };
         place("", "Top level".into(), IconName::House, None);
         for dir in dirs {
-            let label = dir.rsplit('/').next().unwrap_or(dir).to_string();
-            let binder = dir.split('/').next().unwrap_or(dir);
+            let label = memoire_core::name::base(dir).to_string();
+            let binder = memoire_core::name::top(dir);
             let dot = library::binder_colour(binder, store, colors).into();
             place(dir, label, IconName::Folder, Some(dot));
         }
         rows
     }
 
-    /// The presets, then what's typed as a status of the writer's own, then
-    /// clearing it.
     fn status_rows(&self, name: &str, current: &str, cx: &App) -> Vec<Row> {
         let query = self.query(cx);
         let lower = query.to_lowercase();
@@ -361,11 +323,10 @@ impl Palette {
         let store = cx.global::<Store>();
         let colors = theme::theme(cx).colors();
         let mut rows = Vec::new();
-        // A command matches when every word typed is in its label or keywords.
         let matches = |words: &str| lower.split_whitespace().all(|q| words.contains(q));
         let screenplays = cx
             .try_global::<Store>()
-            .is_some_and(|store| store.screenplays());
+            .is_some_and(super::store::Store::screenplays);
 
         if self.open.is_some() {
             let commands = [
@@ -470,7 +431,6 @@ impl Palette {
                     });
                 }
             }
-            // Only once asked for by name, never the row an empty ↵ lands on.
             if !query.is_empty() && matches("move to trash delete remove bin") {
                 rows.push(Row {
                     group: "This writing",
@@ -506,7 +466,6 @@ impl Palette {
             });
         }
 
-        // From home, the binder showing; the open writing's own row is above.
         if self.open.is_none()
             && !query.is_empty()
             && matches("export compile binder word docx pdf epub html markdown")
@@ -536,7 +495,6 @@ impl Palette {
                 choice: Choice::Import,
             });
         }
-        // Cloud sync is the desktop's.
         if cfg!(feature = "desktop")
             && !query.is_empty()
             && matches("publish sync push upload backup cloud github dropbox")
@@ -550,7 +508,6 @@ impl Palette {
                 choice: Choice::Publish,
             });
         }
-        // Updates are the desktop's: a browser runs the site's latest build.
         #[cfg(feature = "desktop")]
         if !query.is_empty() && matches("update upgrade version new release restart") {
             let ready = crate::updater::updater(cx)
@@ -612,7 +569,7 @@ impl Palette {
             "Writings"
         };
         for w in &writings {
-            let folder = w.name.rsplit_once('/').map(|(dir, _)| dir.to_string());
+            let folder = memoire_core::name::parent(&w.name).map(str::to_string);
             let (detail, dot) = match (&folder, &w.binder) {
                 (Some(folder), Some(binder)) => (
                     Some(folder.clone()),
@@ -635,11 +592,10 @@ impl Palette {
                 if writings.iter().any(|w| w.name == hit.name) {
                     continue;
                 }
-                let title = hit.name.rsplit('/').next().unwrap_or(&hit.name);
                 rows.push(Row {
                     group: "In your writing",
                     icon: IconName::FileText,
-                    label: title.strip_suffix(".md").unwrap_or(title).to_string(),
+                    label: memoire_core::name::title(&hit.name).to_string(),
                     detail: Some(format!("“{}”", hit.preview)),
                     dot: None,
                     choice: Choice::Open(hit.name.clone()),
@@ -647,7 +603,6 @@ impl Palette {
             }
         }
 
-        // After the matches, so Enter on a title that is there opens it.
         let title = sanitize_title(&query);
         let taken = self
             .library
@@ -763,7 +718,6 @@ impl Render for Palette {
         let query = self.query(cx);
         self.selected = self.selected.min(rows.len().saturating_sub(1));
 
-        // Rows and their group headings, one list so ↑ ↓ scroll the row in.
         let mut list: Vec<AnyElement> = Vec::new();
         let mut group = "";
         let mut row_items = Vec::new();
@@ -806,7 +760,6 @@ impl Render for Palette {
                     .into_any_element(),
             );
         }
-        // `scroll_to_item` counts children, headings included.
         if let Some(child) = row_items.iter().position(|r| *r == Some(self.selected)) {
             self.scroll.scroll_to_item(child);
         }
@@ -870,7 +823,6 @@ impl Render for Palette {
     }
 }
 
-/// The first line in each writing holding `query`, case ignored.
 fn search(query: &str, files: Vec<(String, PathBuf)>) -> Vec<Hit> {
     use memoire_core::search::{SearchOptions, build_regex, search_contents};
     let options = SearchOptions {
@@ -904,8 +856,6 @@ fn search(query: &str, files: Vec<(String, PathBuf)>) -> Vec<Hit> {
         .collect()
 }
 
-/// `sanitizeTitle`: typed text as a file's title — no characters a file name
-/// can't hold, one space between words, no trailing dots, at most 80 chars.
 pub fn sanitize_title(text: &str) -> String {
     let kept: String = text
         .chars()
@@ -923,13 +873,6 @@ pub fn sanitize_title(text: &str) -> String {
         .to_string()
 }
 
-/// A writing's title from its library name.
-fn title_of(name: &str) -> &str {
-    let file = name.rsplit('/').next().unwrap_or(name);
-    file.strip_suffix(".md").unwrap_or(file)
-}
-
-/// A typed status: one line, one space between words, at most 40 chars.
 fn sanitize_status(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()

@@ -12,42 +12,31 @@ use std::rc::Rc;
 use crate::theme;
 use crate::ui::Chrome;
 
-/// Rows are a version label and an excerpt; the rail is laid against the label.
 const ROW_HEIGHT: f32 = 44.;
 const LANE_WIDTH: f32 = 14.;
 const DOT_RADIUS: f32 = 4.;
 const DOT_OFFSET: f32 = 9.;
 
-/// One version as the graph draws it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub id: usize,
     pub lane: usize,
     pub parent_lane: Option<usize>,
-    /// The oldest version of a side lane: it curves back into its parent's.
     pub branch_start: bool,
-    /// A newer version sits above in the same lane.
     pub has_incoming: bool,
     pub root: bool,
     pub current: bool,
     pub preview: String,
     pub created_at: Option<i64>,
-    /// Other lanes running through this row.
     pub passthrough: Vec<usize>,
 }
 
-/// `buildGitGraph`: a version tree (one parent each) as lanes. Each branch
-/// point opens a lane beside its parent's; rows run newest first, by id.
 pub fn layout(history: &HistorySummary) -> (Vec<Row>, usize) {
     let nodes = &history.nodes;
     let Some(root) = nodes.iter().position(|n| n.parent.is_none()) else {
         return (Vec::new(), 0);
     };
     let mut lane_of: Vec<Option<usize>> = vec![None; nodes.len()];
-    // Lane 0 is the trunk. Depth-first with a stack, not recursion: a long
-    // history is a chain thousands of versions deep. A child whose lane is
-    // `None` opens a new one when reached, which is the order the recursive
-    // version hands lanes out in.
     let mut next_lane = 1;
     let mut stack = vec![(root, Some(0))];
     while let Some((id, lane)) = stack.pop() {
@@ -65,7 +54,6 @@ pub fn layout(history: &HistorySummary) -> (Vec<Row>, usize) {
         }
     }
     let lanes = next_lane;
-    // Each lane's oldest and newest version.
     let mut range: Vec<Option<(usize, usize)>> = vec![None; lanes];
     for (id, lane) in lane_of.iter().enumerate() {
         if let Some(lane) = lane {
@@ -74,9 +62,6 @@ pub fn layout(history: &HistorySummary) -> (Vec<Row>, usize) {
             r.1 = r.1.max(id);
         }
     }
-    // A side lane joins its parent's just below where it starts, so the parent
-    // lane runs on up to there; otherwise a branch newer than the last
-    // version of its parent lane curves into nothing. A lane's start doesn't move, so one pass reaches every lane.
     for lane in 1..lanes {
         let Some((start, _)) = range[lane] else {
             continue;
@@ -114,7 +99,6 @@ pub fn layout(history: &HistorySummary) -> (Vec<Row>, usize) {
     (rows, lanes)
 }
 
-/// The time for a version saved today, a short date for an older one.
 fn stamp(ms: Option<i64>) -> Option<String> {
     use chrono::{Local, TimeZone};
     let at = Local.timestamp_millis_opt(ms?).single()?;
@@ -222,7 +206,7 @@ impl Render for HistoryPanel {
                                 .when(!row.current, |r| {
                                     r.cursor_pointer().hover(|r| r.bg(c.fill)).on_click(
                                         cx.listener(move |_, _, _, cx| {
-                                            cx.emit(HistoryEvent::Goto(id))
+                                            cx.emit(HistoryEvent::Goto(id));
                                         }),
                                     )
                                 })
@@ -230,7 +214,7 @@ impl Render for HistoryPanel {
                                     canvas(
                                         |_, _, _| {},
                                         move |bounds, _, window, _| {
-                                            paint_rail(&graph, bounds, colors, background, window)
+                                            paint_rail(&graph, bounds, colors, background, window);
                                         },
                                     )
                                     .absolute()
@@ -277,7 +261,7 @@ impl Render for HistoryPanel {
                                         .child(if row.preview.is_empty() {
                                             "Empty".to_string()
                                         } else {
-                                            row.preview.clone()
+                                            row.preview
                                         }),
                                 )
                                 .into_any_element()
@@ -304,8 +288,6 @@ impl Render for HistoryPanel {
     }
 }
 
-/// One row's piece of the graph: lanes passing through, the line in from
-/// above, the line (or curve) out below, and the version's dot.
 fn paint_rail(
     row: &Row,
     bounds: Bounds<Pixels>,
@@ -413,13 +395,11 @@ mod tests {
 
     #[test]
     fn going_back_and_writing_opens_a_lane() {
-        // 0 ← 1 ← 2, then back to 1 and on to 3.
         let (rows, lanes) = layout(&history(&[None, Some(0), Some(1), Some(1)], 3));
         assert_eq!(lanes, 2);
         let v3 = &rows[0];
         assert_eq!((v3.id, v3.lane, v3.parent_lane), (3, 1, Some(0)));
         assert!(v3.branch_start && v3.current);
-        // The trunk runs past the branch's row on its way to v2.
         let v2 = &rows[1];
         assert_eq!((v2.id, v2.lane), (2, 0));
         assert_eq!(v2.passthrough, Vec::<usize>::new());
@@ -427,8 +407,6 @@ mod tests {
 
     #[test]
     fn a_branch_newer_than_its_parent_lane_still_joins_it() {
-        // v6 branches off v2, above the trunk's last version (v3), with v4
-        // and v5 on another branch between them.
         let parents = [None, Some(0), Some(1), Some(2), Some(1), Some(4), Some(2)];
         let (rows, _) = layout(&history(&parents, 5));
         let row = |id: usize| rows.iter().find(|r| r.id == id).unwrap();

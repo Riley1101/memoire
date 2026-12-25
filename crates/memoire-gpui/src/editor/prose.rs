@@ -1,15 +1,13 @@
-//! The writing's typography: `.markdown` in app.css, which is Tailwind's
-//! typography plugin (`prose prose-stone`) with the app's overrides and each
-//! style flavour's. The numbers are the cascade's computed values, read in a
-//! browser from the built CSS, as ems of the writing's text size.
+//! The writing's typography: sizes, weights, margins and colours for each
+//! kind of block, per style flavour. The numbers are those 0.3's stylesheet
+//! computed (Tailwind's typography plugin with the app's overrides), kept as
+//! ems of the writing's text size so a writing looks as it did.
 
 use gpui::{FontWeight, Hsla, Rgba, rgb};
 
 use crate::theme::{self, Appearance, Flavour, Theme};
 use crate::ui::mix;
 
-/// Stone, the typography plugin's grey (`prose-stone`), for the colours the
-/// app leaves to it.
 fn stone(light: u32, dark: u32, appearance: Appearance) -> Hsla {
     rgb(match appearance {
         Appearance::Light => light,
@@ -22,13 +20,9 @@ fn hsla(color: Rgba) -> Hsla {
     color.into()
 }
 
-/// One heading level's metrics.
 pub struct Heading {
-    /// Size, in ems of the text around it.
     pub scale: f32,
-    /// Line height, in ems of the heading's own size.
     pub line_height: f32,
-    /// Margins, in ems of the heading's own size.
     pub top: f32,
     pub bottom: f32,
     pub weight: FontWeight,
@@ -36,16 +30,12 @@ pub struct Heading {
     pub color: Hsla,
 }
 
-/// How a blockquote is set.
 pub struct Quote {
-    /// Size, in ems of the text around it.
     pub scale: f32,
     pub color: Hsla,
     pub italic: bool,
-    /// The rule down its left side: width and colour.
     pub rule: Option<(f32, Hsla)>,
     pub background: Option<Hsla>,
-    /// Padding: above and below, and on the left, in ems of its size.
     pub pad_y: f32,
     pub pad_left: f32,
 }
@@ -56,12 +46,10 @@ pub struct Prose {
     pub flavour: Flavour,
     pub indented: bool,
     pub body: Hsla,
-    /// Bold text and inline code (`--tw-prose-bold`, `--tw-prose-code`).
     pub strong: Hsla,
     pub link: Hsla,
     pub link_line: Hsla,
     pub code_bg: Hsla,
-    /// Inline code's size, in ems of the text around it.
     pub code_scale: f32,
     pub pre_text: Hsla,
     pub pre_bg: Hsla,
@@ -70,10 +58,8 @@ pub struct Prose {
     pub counter: Hsla,
     pub rule: Hsla,
     pub selection: Hsla,
-    /// Find's matches, and the one being looked at.
     pub found: Hsla,
     pub found_current: Hsla,
-    /// Spellcheck's squiggle.
     pub misspelled: Hsla,
     pub selection_text: Hsla,
     pub ornament: Hsla,
@@ -90,22 +76,18 @@ impl Prose {
         let a = theme.appearance;
         let paper = theme.flavour == Flavour::Paper;
         let technical = theme.flavour == Flavour::Technical;
-        // `--tw-prose-headings` / `-bold` / `-code`: stone-900, white inverted.
         let ink = if paper {
             hsla(c.paper_ink)
         } else {
             stone(0x1c1917, 0xffffff, a)
         };
         let minor = hsla(c.muted_foreground);
-        // `prose-headings:font-normal`, h3 and below semibold; Minimal sets
-        // every level medium, Technical semibold.
         let weight = |level: usize| match theme.flavour {
             Flavour::Minimal => FontWeight::MEDIUM,
             Flavour::Technical => FontWeight::SEMIBOLD,
             Flavour::Paper | Flavour::Classic if level <= 2 => FontWeight::NORMAL,
             _ => FontWeight::SEMIBOLD,
         };
-        // Paper sets h1–h4 in its display face.
         let family = |level: usize| {
             if paper && level <= 4 {
                 theme::DISPLAY
@@ -178,8 +160,6 @@ impl Prose {
                 mix(c.muted.into(), 30.)
             },
             code_scale: if technical { 0.875 } else { 0.9 },
-            // `--tw-prose-pre-code`, meant for a dark block; the app's
-            // `prose-pre:bg-muted/10` lightens the block but not the text.
             pre_text: stone(0xe7e5e4, 0xd6d3d1, a),
             pre_bg: mix(c.muted.into(), 10.),
             pre_border: mix(c.border.into(), 40.),
@@ -224,21 +204,16 @@ impl Prose {
     }
 }
 
-/// Block spacing, in ems of the text around the block.
 pub const PARAGRAPH_GAP: f32 = 1.25;
 pub const LIST_GAP: f32 = 1.25;
 pub const QUOTE_GAP: f32 = 1.25;
 pub const ITEM_GAP: f32 = 0.375;
-/// A list's indent, and its items' own padding inside that.
 pub const LIST_INDENT: f32 = 2.;
 pub const ITEM_PAD: f32 = 0.375;
 pub const RULE_GAP: f32 = 2.5;
-/// Code blocks: size, line height and padding, in ems; corner radius in px.
 pub const PRE_SCALE: f32 = 0.875;
 pub const PRE_LEADING: f32 = 1.7143;
 pub const PRE_PAD: f32 = 1.25;
 pub const PRE_GAP: f32 = 1.25;
 pub const PRE_RADIUS: f32 = 12.;
-/// Manuscript paragraphs' first-line indent, 1.6em, as Source Serif's en
-/// and thin spaces (½ + ½ + ½ + ⅛ em): GPUI has no `text-indent`.
 pub const INDENT: &str = "\u{2002}\u{2002}\u{2002}\u{2009}";

@@ -17,15 +17,10 @@ use crate::ui::{ButtonKind, Chrome, Tooltip, tb_btn, tb_text};
 actions!(
     find,
     [
-        /// ⌘F: find in this writing, starting from the selected text.
         OpenFind,
-        /// ⌘⌥F (Ctrl+H elsewhere): find and replace.
         OpenReplace,
-        /// ⌘G and ↵: the next match.
         FindNext,
-        /// ⌘⇧G and ⇧↵: the previous match.
         FindPrevious,
-        /// ⌘↵ in the bar: replace every match.
         ReplaceAll,
         ToggleCase,
         ToggleWholeWord,
@@ -43,9 +38,7 @@ pub struct FindBar {
     replacement: Entity<TextField>,
     show_replace: bool,
     options: SearchOptions,
-    /// Why the query isn't a pattern, in regex mode.
-    error: Option<String>,
-    /// What the last Replace All did, until the query changes.
+    invalid: bool,
     replaced: Option<usize>,
     _subscriptions: [Subscription; 3],
 }
@@ -66,7 +59,7 @@ impl FindBar {
                 FieldEvent::Up => bar.step(false, cx),
                 FieldEvent::Cancel => cx.emit(FindBarEvent::Close),
                 FieldEvent::Next if bar.show_replace => {
-                    bar.replacement.focus_handle(cx).focus(window, cx)
+                    bar.replacement.focus_handle(cx).focus(window, cx);
                 }
                 FieldEvent::Next => {}
             }),
@@ -80,7 +73,6 @@ impl FindBar {
                     _ => {}
                 },
             ),
-            // The counter follows edits made in the writing meanwhile.
             cx.observe(&editor, |_, _, cx| cx.notify()),
         ];
         Self {
@@ -89,14 +81,12 @@ impl FindBar {
             replacement,
             show_replace: false,
             options: SearchOptions::default(),
-            error: None,
+            invalid: false,
             replaced: None,
             _subscriptions: subscriptions,
         }
     }
 
-    /// Opened again, or opened: takes the selected text as the query when
-    /// there is some, searches, and puts the caret in the query.
     pub fn open(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.show_replace |= replace;
         let selected = self.editor.read(cx).selected_query();
@@ -105,7 +95,6 @@ impl FindBar {
             Some(text) => text,
             None => self.query.read(cx).text().to_string(),
         };
-        // `set_text` selects it all, so typing starts a new query.
         self.query
             .update(cx, |field, cx| field.set_text(&query, cx));
         self.replaced = None;
@@ -114,21 +103,19 @@ impl FindBar {
         cx.notify();
     }
 
-    /// Runs the query against the writing, or clears the highlights when it
-    /// is empty or not a pattern.
     fn search(&mut self, cx: &mut Context<Self>) {
         let query = self.query.read(cx).text();
         let regex = if query.is_empty() {
-            self.error = None;
+            self.invalid = false;
             None
         } else {
             match build_regex(query, &self.options) {
                 Ok(regex) => {
-                    self.error = None;
+                    self.invalid = false;
                     Some(regex)
                 }
-                Err(error) => {
-                    self.error = Some(error);
+                Err(_) => {
+                    self.invalid = true;
                     None
                 }
             }
@@ -162,7 +149,6 @@ impl FindBar {
     fn step_history(&mut self, redo: bool, cx: &mut Context<Self>) {
         self.editor
             .update(cx, |editor, cx| editor.step_history(redo, cx));
-        // "Replaced 4 · ⌘Z undoes" no longer holds.
         self.replaced = None;
         cx.notify();
     }
@@ -173,7 +159,6 @@ impl FindBar {
         self.search(cx);
     }
 
-    /// "3 of 12", or why there is no count.
     fn counter(&self, cx: &App) -> (String, bool) {
         if let Some(count) = self.replaced {
             let undo = crate::keymap::hint(&editor::Undo, cx).unwrap_or_default();
@@ -182,7 +167,7 @@ impl FindBar {
         if self.query.read(cx).text().is_empty() {
             return (String::new(), false);
         }
-        if self.error.is_some() {
+        if self.invalid {
             return ("Not a pattern".into(), true);
         }
         match self.editor.read(cx).find_count() {
@@ -204,24 +189,15 @@ impl Focusable for FindBar {
     }
 }
 
-/// A field in the bar: the text field in a filled box, with room on the
-/// right for what goes there.
 fn field_box(theme: &Theme, field: &Entity<TextField>, error: bool) -> gpui::Div {
-    let c = theme.colors();
-    div()
-        .flex()
-        .items_center()
+    crate::ui::field_well(field, theme)
         .gap(px(6.))
         .w(px(240.))
-        .h(px(28.))
-        .px(px(8.))
-        .rounded(px(6.))
-        .bg(c.fill)
-        .when(error, |b| b.border_1().border_color(c.destructive))
-        .child(div().flex_1().min_w_0().child(field.clone()))
+        .when(error, |b| {
+            b.border_1().border_color(theme.colors().destructive)
+        })
 }
 
-/// A labelled push button, for Replace and All.
 fn push(
     theme: &Theme,
     id: &'static str,
@@ -245,7 +221,7 @@ impl Render for FindBar {
             .read(cx)
             .find_count()
             .map_or(0, |count| count.total);
-        let has_matches = total > 0 && self.error.is_none();
+        let has_matches = total > 0 && !self.invalid;
         let alt = if crate::keymap::is_mac() {
             "⌥"
         } else {
@@ -284,7 +260,7 @@ impl Render for FindBar {
                 })),
             )
             .child(
-                field_box(&theme, &self.query, self.error.is_some()).child(
+                field_box(&theme, &self.query, self.invalid).child(
                     div()
                         .flex_none()
                         .text_size(px(11.))
@@ -385,11 +361,9 @@ impl Render for FindBar {
             .on_action(
                 cx.listener(|bar, _: &ToggleCase, _, cx| bar.toggle(|o| &mut o.case_sensitive, cx)),
             )
-            .on_action(
-                cx.listener(|bar, _: &ToggleWholeWord, _, cx| {
-                    bar.toggle(|o| &mut o.whole_word, cx)
-                }),
-            )
+            .on_action(cx.listener(|bar, _: &ToggleWholeWord, _, cx| {
+                bar.toggle(|o| &mut o.whole_word, cx);
+            }))
             .on_action(cx.listener(|bar, _: &ToggleRegex, _, cx| bar.toggle(|o| &mut o.regex, cx)))
             .glass(&theme)
             .flex()

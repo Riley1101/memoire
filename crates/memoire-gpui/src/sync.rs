@@ -12,6 +12,7 @@
 use gpui::{App, AppContext, Context, Entity, Global, Task};
 use memoire_core::config::{AppConfig, SyncProvider};
 use memoire_core::dropbox::{self, AuthPollResult, DropboxAccount, DropboxFileStatus, SyncResult};
+use memoire_core::error::GitError;
 use memoire_core::git::{self, DeviceCode, DevicePollResult, GitFileStatus, GitHubUser};
 use std::future::Future;
 use std::path::PathBuf;
@@ -20,10 +21,8 @@ use std::time::Duration;
 
 use crate::toast::{self, Toast};
 
-/// How often to ask whether the browser has finished a Dropbox sign-in.
 const DROPBOX_POLL: Duration = Duration::from_millis(1500);
 
-/// The runtime the network calls run on.
 fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
@@ -36,97 +35,80 @@ fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
-/// Runs `work` on the sync runtime; the result comes back as a string error
-/// either way.
-pub(crate) async fn on_runtime<T: Send + 'static>(
-    work: impl Future<Output = Result<T, String>> + Send + 'static,
-) -> Result<T, String> {
-    runtime()
-        .spawn(work)
-        .await
-        .unwrap_or_else(|error| Err(error.to_string()))
+pub(crate) async fn on_runtime<T, E>(
+    work: impl Future<Output = Result<T, E>> + Send + 'static,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    E: std::fmt::Display + Send + 'static,
+{
+    match runtime().spawn(work).await {
+        Ok(result) => result.map_err(|error| error.to_string()),
+        Err(panic) => Err(panic.to_string()),
+    }
 }
 
-/// Runs blocking `work` (git) off the UI thread.
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    runtime()
-        .spawn_blocking(work)
-        .await
-        .unwrap_or_else(|error| Err(error.to_string()))
-}
-
-fn config_path() -> Option<PathBuf> {
-    memoire_core::utils::get_app_dir()
-        .ok()
-        .map(|dir| dir.join("config.yaml"))
+async fn blocking<T, E>(work: impl FnOnce() -> Result<T, E> + Send + 'static) -> Result<T, String>
+where
+    T: Send + 'static,
+    E: std::fmt::Display + Send + 'static,
+{
+    match runtime().spawn_blocking(work).await {
+        Ok(result) => result.map_err(|error| error.to_string()),
+        Err(panic) => Err(panic.to_string()),
+    }
 }
 
 pub(crate) fn load_config() -> Option<AppConfig> {
-    AppConfig::load(config_path()?.to_str()?).ok()
+    AppConfig::load(&memoire_core::paths::config_path().ok()?).ok()
 }
 
-#[derive(Default)]
-pub struct Github {
-    pub user: Option<GitHubUser>,
-    /// The session's been read this run.
+pub struct Session<Account, Changed> {
+    pub account: Option<Account>,
     checked: bool,
     pub checking: bool,
-    /// Why the session couldn't be read, said in Settings rather than as a
-    /// toast at every launch while offline.
     pub session_error: Option<String>,
-    /// Signing in: the code to type at GitHub, while it waits.
-    pub device: Option<DeviceCode>,
     pub connecting: bool,
-    pub status: Vec<GitFileStatus>,
+    pub status: Vec<Changed>,
     pub loading_status: bool,
-    /// Asked for again while loading: read again once it's done.
-    status_again: bool,
-    pub importing: bool,
-    pub pushing: bool,
-    poll: Option<Task<()>>,
-}
-
-#[derive(Default)]
-pub struct Dropbox {
-    pub account: Option<DropboxAccount>,
-    checked: bool,
-    pub checking: bool,
-    /// Why the session couldn't be read, said in Settings rather than as a
-    /// toast at every launch while offline.
-    pub session_error: Option<String>,
-    /// Waiting for the browser to come back from Dropbox's consent page.
-    pub connecting: bool,
-    pub status: Vec<DropboxFileStatus>,
-    pub loading_status: bool,
-    /// Asked for again while loading: read again once it's done.
     status_again: bool,
     pub pulling: bool,
     pub pushing: bool,
     poll: Option<Task<()>>,
 }
 
+impl<Account, Changed> Default for Session<Account, Changed> {
+    fn default() -> Self {
+        Self {
+            account: None,
+            checked: false,
+            checking: false,
+            session_error: None,
+            connecting: false,
+            status: Vec::new(),
+            loading_status: false,
+            status_again: false,
+            pulling: false,
+            pushing: false,
+            poll: None,
+        }
+    }
+}
+
+pub type Github = Session<GitHubUser, GitFileStatus>;
+pub type Dropbox = Session<DropboxAccount, DropboxFileStatus>;
+
 impl Dropbox {
-    /// What a push would send: conflicts and Dropbox-only files it skips.
     pub fn pending_push(&self) -> usize {
-        self.status
-            .iter()
-            .filter(|f| {
-                matches!(
-                    f.status.as_str(),
-                    "local_new" | "local_modified" | "local_deleted"
-                )
-            })
-            .count()
+        self.status.iter().filter(|f| f.change.is_pushed()).count()
     }
 }
 
 pub struct Sync {
     pub config: Option<AppConfig>,
     pub github: Github,
+    pub github_device: Option<DeviceCode>,
     pub dropbox: Dropbox,
-    /// Pushing before the window closes.
     pub closing: bool,
 }
 
@@ -135,12 +117,12 @@ pub use crate::library::SyncTarget as Target;
 struct Host(Entity<Sync>);
 impl Global for Host {}
 
-/// Makes the sync state and reads the preferred storage's session.
 pub fn init(cx: &mut App) -> Entity<Sync> {
     let sync = cx.new(|cx| {
         let mut sync = Sync {
             config: load_config(),
             github: Github::default(),
+            github_device: None,
             dropbox: Dropbox::default(),
             closing: false,
         };
@@ -159,7 +141,7 @@ impl Sync {
     pub fn provider(&self) -> SyncProvider {
         self.config
             .as_ref()
-            .map(|c| c.sync_provider.clone())
+            .map(|c| c.sync_provider)
             .unwrap_or_default()
     }
 
@@ -169,7 +151,7 @@ impl Sync {
             SyncProvider::Github => Target {
                 provider: SyncProvider::Github,
                 label: "GitHub",
-                ready: self.github.user.is_some()
+                ready: self.github.account.is_some()
                     && config.is_some_and(|c| c.github_repo.is_some()),
                 pending: self.github.status.len(),
                 busy: self.github.pushing,
@@ -196,26 +178,21 @@ impl Sync {
         self.config.as_ref().map(|c| c.content_directory.clone())
     }
 
-    /// Reads `config.yaml` afresh, changes it and writes it back.
     fn edit_config(&mut self, change: impl FnOnce(&mut AppConfig), cx: &mut Context<Self>) {
         let saved = (|| {
-            let path = config_path().ok_or("Can't find Memoire's settings folder.")?;
-            let path = path
-                .to_str()
-                .ok_or("The settings folder's path isn't UTF-8.")?;
-            let mut config = AppConfig::load(path).map_err(|e| e.to_string())?;
+            let path = memoire_core::paths::config_path()?;
+            let mut config = AppConfig::load(&path)?;
             change(&mut config);
-            config.save(path).map_err(|e| e.to_string())?;
-            Ok::<_, String>(config)
+            config.save(&path)?;
+            Ok::<_, memoire_core::error::ConfigError>(config)
         })();
         match saved {
             Ok(config) => self.config = Some(config),
-            Err(error) => error_toast("Couldn't save the setting", error, cx),
+            Err(error) => toast::error("Couldn't save the setting", error, cx),
         }
         cx.notify();
     }
 
-    /// The preferred storage's session, then what's changed.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         match self.provider() {
             SyncProvider::Github => self.github_session(false, cx),
@@ -240,9 +217,6 @@ impl Sync {
         self.edit_config(|c| c.dropbox_auto_push_on_exit = on, cx);
     }
 
-    // ----- GitHub ---------------------------------------------------------
-
-    /// Reads who's signed in, once a run unless `force`d; then the changes.
     pub fn github_session(&mut self, force: bool, cx: &mut Context<Self>) {
         if self.github.checking || (self.github.checked && !force) {
             if self.target().ready {
@@ -254,11 +228,8 @@ impl Sync {
         cx.notify();
         cx.spawn(async move |sync, cx| {
             let user = on_runtime(async {
-                match git::load_token().map_err(|e| e.to_string())? {
-                    Some(token) => git::fetch_github_user(&token)
-                        .await
-                        .map(Some)
-                        .map_err(|e| e.to_string()),
+                match git::load_token()? {
+                    Some(token) => git::fetch_github_user(&token).await.map(Some),
                     None => Ok(None),
                 }
             })
@@ -268,7 +239,7 @@ impl Sync {
                 sync.github.checked = true;
                 sync.github.session_error = None;
                 match user {
-                    Ok(user) => sync.github.user = user,
+                    Ok(user) => sync.github.account = user,
                     Err(error) => sync.github.session_error = Some(error.trim().to_string()),
                 }
                 if sync.target().ready {
@@ -281,7 +252,6 @@ impl Sync {
         .detach();
     }
 
-    /// Starts GitHub's device sign-in: a code to type at the page it opens.
     pub fn github_login(&mut self, cx: &mut Context<Self>) {
         if self.github.connecting {
             return;
@@ -289,20 +259,18 @@ impl Sync {
         self.github.connecting = true;
         cx.notify();
         cx.spawn(async move |sync, cx| {
-            let code =
-                on_runtime(async { git::start_device_flow().await.map_err(|e| e.to_string()) })
-                    .await;
+            let code = on_runtime(async { git::start_device_flow().await }).await;
             sync.update(cx, |sync, cx| match code {
                 Ok(code) => {
                     cx.open_url(&code.verification_uri);
                     let (device_code, interval) = (code.device_code.clone(), code.interval);
-                    sync.github.device = Some(code);
+                    sync.github_device = Some(code);
                     sync.github_poll(device_code, interval, cx);
                     cx.notify();
                 }
                 Err(error) => {
                     sync.github.connecting = false;
-                    error_toast("Couldn't start signing in to GitHub", error, cx);
+                    toast::error("Couldn't start signing in to GitHub", error, cx);
                     cx.notify();
                 }
             })
@@ -317,26 +285,20 @@ impl Sync {
                 .timer(Duration::from_secs(interval))
                 .await;
             let code = device_code.clone();
-            let result = on_runtime(async move {
-                git::poll_device_flow(&code)
-                    .await
-                    .map_err(|e| e.to_string())
-            })
-            .await;
+            let result = on_runtime(async move { git::poll_device_flow(&code).await }).await;
             sync.update(cx, |sync, cx| {
                 let done = |sync: &mut Sync| {
                     sync.github.connecting = false;
-                    sync.github.device = None;
+                    sync.github_device = None;
                 };
                 match result {
                     Ok(DevicePollResult::Pending) => sync.github_poll(device_code, interval, cx),
-                    // GitHub asks for five seconds more between tries.
                     Ok(DevicePollResult::SlowDown) => {
-                        sync.github_poll(device_code, interval + 5, cx)
+                        sync.github_poll(device_code, interval + 5, cx);
                     }
                     Ok(DevicePollResult::Success { user }) => {
                         done(sync);
-                        sync.github.user = Some(user);
+                        sync.github.account = Some(user);
                         sync.github.checked = true;
                         if sync.target().ready {
                             sync.github_status(cx);
@@ -344,7 +306,7 @@ impl Sync {
                     }
                     Ok(DevicePollResult::Expired) => {
                         done(sync);
-                        error_toast(
+                        toast::error(
                             "GitHub sign-in timed out",
                             "The code expired. Try again.".to_string(),
                             cx,
@@ -352,7 +314,7 @@ impl Sync {
                     }
                     Ok(DevicePollResult::Error { message }) | Err(message) => {
                         done(sync);
-                        error_toast("Couldn't sign in to GitHub", message, cx);
+                        toast::error("Couldn't sign in to GitHub", message, cx);
                     }
                 }
                 cx.notify();
@@ -363,29 +325,28 @@ impl Sync {
 
     pub fn github_cancel_login(&mut self, cx: &mut Context<Self>) {
         self.github.poll = None;
-        self.github.device = None;
+        self.github_device = None;
         self.github.connecting = false;
         cx.notify();
     }
 
     pub fn github_logout(&mut self, cx: &mut Context<Self>) {
         if let Err(error) = git::clear_token() {
-            error_toast("Couldn't disconnect GitHub", error.to_string(), cx);
+            toast::error("Couldn't disconnect GitHub", error.to_string(), cx);
             return;
         }
-        self.github.user = None;
+        self.github.account = None;
         self.github.status.clear();
         cx.notify();
     }
 
-    /// Points the content directory's repository at `owner/repo`.
     pub fn github_set_repo(&mut self, repo: String, cx: &mut Context<Self>) {
         let repo = repo.trim().to_string();
         let Some(dir) = self.content_dir() else {
             return;
         };
         if let Err(error) = git::set_remote(&dir, &repo) {
-            error_toast("Couldn't use that repository", error.to_string(), cx);
+            toast::error("Couldn't use that repository", error.to_string(), cx);
             return;
         }
         self.edit_config(|c| c.github_repo = Some(repo), cx);
@@ -393,7 +354,6 @@ impl Sync {
         self.github_status(cx);
     }
 
-    /// Import: pulls the repository's writing into the content directory.
     pub fn github_import(
         &mut self,
         repo: String,
@@ -408,32 +368,29 @@ impl Sync {
             |sync: &Self| sync.config.as_ref().and_then(|c| c.github_repo.as_ref()) == Some(&repo);
         if !saved(self) {
             self.github_set_repo(repo.clone(), cx);
-            // Not saved (it said why): pulling would use the old remote.
             if !saved(self) {
                 return;
             }
         }
-        if self.github.importing {
+        if self.github.pulling {
             return;
         }
-        self.github.importing = true;
+        self.github.pulling = true;
         cx.notify();
         cx.spawn(async move |sync, cx| {
             let pulled = blocking(move || {
-                let token = git::load_token()
-                    .map_err(|e| e.to_string())?
-                    .ok_or("Not signed in to GitHub.")?;
-                git::pull(&dir, &token).map_err(|e| e.to_string())
+                let token = git::load_token()?.ok_or(GitError::NotSignedIn)?;
+                git::pull(&dir, &token)
             })
             .await;
             sync.update(cx, |sync, cx| {
-                sync.github.importing = false;
+                sync.github.pulling = false;
                 match pulled {
                     Ok(()) => {
                         toast::show(Toast::success("Imported from GitHub"), cx);
                         on_done(cx);
                     }
-                    Err(error) => error_toast("Import failed", error, cx),
+                    Err(error) => toast::error("Import failed", error, cx),
                 }
                 sync.github_status(cx);
             })
@@ -453,14 +410,13 @@ impl Sync {
         self.github.loading_status = true;
         cx.notify();
         cx.spawn(async move |sync, cx| {
-            let status = blocking(move || git::status(&dir).map_err(|e| e.to_string())).await;
+            let status = blocking(move || git::status(&dir)).await;
             sync.update(cx, |sync, cx| {
                 sync.github.loading_status = false;
                 match status {
                     Ok(status) => sync.github.status = status,
-                    Err(error) => error_toast("Couldn't read the changes", error, cx),
+                    Err(error) => toast::error("Couldn't read the changes", error, cx),
                 }
-                // A push or import finished meanwhile: this read is stale.
                 if std::mem::take(&mut sync.github.status_again) {
                     sync.github_status(cx);
                 }
@@ -471,7 +427,6 @@ impl Sync {
         .detach();
     }
 
-    /// Commits everything changed and pushes it; `then` hears whether it went.
     pub fn github_push(
         &mut self,
         message: String,
@@ -492,7 +447,7 @@ impl Sync {
                 sync.github.pushing = false;
                 let ok = pushed.is_ok();
                 if let Err(error) = pushed {
-                    error_toast("Couldn't push to GitHub", error, cx);
+                    toast::error("Couldn't push to GitHub", error, cx);
                 }
                 sync.github_status(cx);
                 then(ok, cx);
@@ -501,8 +456,6 @@ impl Sync {
         })
         .detach();
     }
-
-    // ----- Dropbox --------------------------------------------------------
 
     pub fn dropbox_session(&mut self, force: bool, cx: &mut Context<Self>) {
         if self.dropbox.checking || (self.dropbox.checked && !force) {
@@ -514,9 +467,7 @@ impl Sync {
         self.dropbox.checking = true;
         cx.notify();
         cx.spawn(async move |sync, cx| {
-            let account =
-                on_runtime(async { dropbox::current_account().await.map_err(|e| e.to_string()) })
-                    .await;
+            let account = on_runtime(async { dropbox::current_account().await }).await;
             sync.update(cx, |sync, cx| {
                 sync.dropbox.checking = false;
                 sync.dropbox.checked = true;
@@ -535,7 +486,6 @@ impl Sync {
         .detach();
     }
 
-    /// Opens Dropbox's consent page; a listener here hears it come back.
     pub fn dropbox_login(&mut self, cx: &mut Context<Self>) {
         if self.dropbox.connecting {
             return;
@@ -546,7 +496,7 @@ impl Sync {
                 self.dropbox.connecting = true;
                 self.dropbox_poll(cx);
             }
-            Err(error) => error_toast("Couldn't start connecting Dropbox", error.to_string(), cx),
+            Err(error) => toast::error("Couldn't start connecting Dropbox", error.to_string(), cx),
         }
         cx.notify();
     }
@@ -554,8 +504,7 @@ impl Sync {
     fn dropbox_poll(&mut self, cx: &mut Context<Self>) {
         self.dropbox.poll = Some(cx.spawn(async move |sync, cx| {
             cx.background_executor().timer(DROPBOX_POLL).await;
-            let result =
-                on_runtime(async { dropbox::poll_login().await.map_err(|e| e.to_string()) }).await;
+            let result = on_runtime(async { dropbox::poll_login().await }).await;
             sync.update(cx, |sync, cx| {
                 match result {
                     Ok(AuthPollResult::Pending) => {
@@ -570,10 +519,10 @@ impl Sync {
                         }
                     }
                     Ok(AuthPollResult::Expired) => {
-                        error_toast("Dropbox sign-in timed out", "Try again.".to_string(), cx)
+                        toast::error("Dropbox sign-in timed out", "Try again.".to_string(), cx);
                     }
                     Ok(AuthPollResult::Error { message }) | Err(message) => {
-                        error_toast("Couldn't connect Dropbox", message, cx)
+                        toast::error("Couldn't connect Dropbox", message, cx);
                     }
                 }
                 sync.dropbox.connecting = false;
@@ -592,7 +541,7 @@ impl Sync {
 
     pub fn dropbox_logout(&mut self, cx: &mut Context<Self>) {
         if let Err(error) = dropbox::clear_refresh_token() {
-            error_toast("Couldn't disconnect Dropbox", error.to_string(), cx);
+            toast::error("Couldn't disconnect Dropbox", error.to_string(), cx);
             return;
         }
         self.dropbox.account = None;
@@ -626,17 +575,12 @@ impl Sync {
         self.dropbox.loading_status = true;
         cx.notify();
         cx.spawn(async move |sync, cx| {
-            let status = on_runtime(async move {
-                dropbox::status(&dir, &folder)
-                    .await
-                    .map_err(|e| e.to_string())
-            })
-            .await;
+            let status = on_runtime(async move { dropbox::status(&dir, &folder).await }).await;
             sync.update(cx, |sync, cx| {
                 sync.dropbox.loading_status = false;
                 match status {
                     Ok(status) => sync.dropbox.status = status,
-                    Err(error) => error_toast("Couldn't read the changes", error, cx),
+                    Err(error) => toast::error("Couldn't read the changes", error, cx),
                 }
                 if std::mem::take(&mut sync.dropbox.status_again) {
                     sync.dropbox_status(cx);
@@ -648,7 +592,6 @@ impl Sync {
         .detach();
     }
 
-    /// Brings writing down from Dropbox into the content directory.
     pub fn dropbox_pull(
         &mut self,
         folder: String,
@@ -671,7 +614,6 @@ impl Sync {
             let pulled = on_runtime(async move {
                 dropbox::pull(&dir, &folder)
                     .await
-                    .map_err(|e| e.to_string())
             })
             .await;
             sync.update(cx, |sync, cx| {
@@ -691,7 +633,7 @@ impl Sync {
                         toast::show(toast, cx);
                         on_done(cx);
                     }
-                    Err(error) => error_toast("Pull failed", error, cx),
+                    Err(error) => toast::error("Pull failed", error, cx),
                 }
                 sync.dropbox_status(cx);
             })
@@ -700,7 +642,6 @@ impl Sync {
         .detach();
     }
 
-    /// Uploads what changed; `then` hears what happened.
     pub fn dropbox_push(
         &mut self,
         then: impl FnOnce(Result<SyncResult, String>, &mut App) + 'static,
@@ -715,12 +656,7 @@ impl Sync {
         self.dropbox.pushing = true;
         cx.notify();
         cx.spawn(async move |sync, cx| {
-            let pushed = on_runtime(async move {
-                dropbox::push(&dir, &folder)
-                    .await
-                    .map_err(|e| e.to_string())
-            })
-            .await;
+            let pushed = on_runtime(async move { dropbox::push(&dir, &folder).await }).await;
             sync.update(cx, |sync, cx| {
                 sync.dropbox.pushing = false;
                 sync.dropbox_status(cx);
@@ -731,29 +667,19 @@ impl Sync {
         .detach();
     }
 
-    // ----- publish --------------------------------------------------------
-
-    /// Publishes to the preferred storage, saying how it went.
     pub fn publish(&mut self, cx: &mut Context<Self>) {
         let target = self.target();
         match target.provider {
-            SyncProvider::None => toast::show(
-                Toast::error("Cloud sync is off")
-                    .description("Pick GitHub or Dropbox under Settings → Cloud sync."),
-                cx,
-            ),
+            SyncProvider::None => toast::error("Cloud sync is off", "Pick GitHub or Dropbox under Settings → Cloud sync.", cx),
             _ if !target.ready => {
                 let what = match target.provider {
                     SyncProvider::Github => "a repository",
                     _ => "a folder",
                 };
-                toast::show(
-                    Toast::error(format!("{} isn't set up", target.label)).description(format!(
+                toast::error(format!("{} isn't set up", target.label), format!(
                         "Connect {} and choose {what} under Settings → Cloud sync.",
                         target.label
-                    )),
-                    cx,
-                );
+                    ), cx);
             }
             SyncProvider::Dropbox => self.dropbox_push(
                 |pushed, cx| match pushed {
@@ -765,7 +691,7 @@ impl Sync {
                         cx,
                     ),
                     Ok(_) => toast::show(Toast::success("Published to Dropbox"), cx),
-                    Err(error) => error_toast("Publish failed", error, cx),
+                    Err(error) => toast::error("Publish failed", error, cx),
                 },
                 cx,
             ),
@@ -784,10 +710,8 @@ impl Sync {
         }
     }
 
-    /// Auto-push on exit (`AppState::sync_on_exit`): the work to wait for
-    /// before the window closes, if it's turned on for the preferred storage.
     pub fn push_on_exit(&mut self, cx: &mut Context<Self>) -> Option<Task<()>> {
-        let config = load_config()?;
+        let config = self.config.as_ref()?;
         let dir = config.content_directory.clone();
         let work: Task<()> = match config.sync_provider {
             SyncProvider::Github if config.auto_push_on_exit && config.github_repo.is_some() => {
@@ -800,14 +724,10 @@ impl Sync {
                 })
             }
             SyncProvider::Dropbox if config.dropbox_auto_push_on_exit => {
-                let folder = config.dropbox_folder?;
+                let folder = config.dropbox_folder.clone()?;
                 cx.background_spawn(async move {
-                    let pushed = on_runtime(async move {
-                        dropbox::push(&dir, &folder)
-                            .await
-                            .map_err(|e| e.to_string())
-                    })
-                    .await;
+                    let pushed =
+                        on_runtime(async move { dropbox::push(&dir, &folder).await }).await;
                     if let Err(error) = pushed {
                         eprintln!("memoire-gpui: Dropbox auto-push on exit failed: {error}");
                     }
@@ -821,34 +741,20 @@ impl Sync {
     }
 }
 
-/// Commits and pushes as the signed-in GitHub user (`git_commit_and_push`).
-async fn github_commit_and_push(dir: PathBuf, message: String) -> Result<(), String> {
-    let token = git::load_token()
-        .map_err(|e| e.to_string())?
-        .ok_or("Not signed in to GitHub.")?;
-    let user = git::fetch_github_user(&token)
-        .await
-        .map_err(|e| e.to_string())?;
+async fn github_commit_and_push(dir: PathBuf, message: String) -> Result<(), GitError> {
+    let token = git::load_token()?.ok_or(GitError::NotSignedIn)?;
+    let user = git::fetch_github_user(&token).await?;
     let name = user.name.unwrap_or_else(|| user.login.clone());
     let email = format!("{}@users.noreply.github.com", user.login);
-    tokio::task::spawn_blocking(move || {
-        git::commit_and_push(&dir, &message, &token, &name, &email).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || git::commit_and_push(&dir, &message, &token, &name, &email))
+        .await
+        .map_err(std::io::Error::other)?
 }
 
 fn files(n: u32) -> String {
     format!("{n} file{}", if n == 1 { "" } else { "s" })
 }
 
-fn error_toast(title: &str, error: String, cx: &mut App) {
-    toast::show(Toast::error(title.to_string()).description(error), cx);
-}
-
-/// Called as the window is about to close: with auto-push on exit turned on,
-/// starts the push, keeps the window until it's done and then quits. A second
-/// close while it runs closes at once.
 pub fn hold_close_for_push(cx: &mut App) -> bool {
     let Some(sync) = sync(cx) else {
         return false;
@@ -857,7 +763,7 @@ pub fn hold_close_for_push(cx: &mut App) -> bool {
         return false;
     }
     let label = sync.read(cx).target().label;
-    let Some(work) = sync.update(cx, |sync, cx| sync.push_on_exit(cx)) else {
+    let Some(work) = sync.update(cx, Sync::push_on_exit) else {
         return false;
     };
     toast::show(

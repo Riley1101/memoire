@@ -10,7 +10,7 @@
 //!    unedited save out of a Git diff.
 
 use editor_core::{
-    markdown, BlockKind, Document, DocumentSource, Editor, EditorCommand, MarkSet, SelectionRange,
+    BlockKind, Document, DocumentSource, Editor, EditorCommand, MarkSet, SelectionRange, markdown,
 };
 
 fn parse(text: &str) -> Document {
@@ -21,7 +21,6 @@ fn print(document: &Document) -> String {
     markdown::to_markdown(document)
 }
 
-/// Printing twice changes nothing after the first pass.
 fn assert_idempotent(source: &str) -> String {
     let once = print(&parse(source));
     let twice = print(&parse(&once));
@@ -29,7 +28,6 @@ fn assert_idempotent(source: &str) -> String {
     once
 }
 
-/// The document is already in the engine's spelling, so nothing moves.
 fn assert_canonical(source: &str) {
     assert_eq!(
         print(&parse(source)),
@@ -37,8 +35,6 @@ fn assert_canonical(source: &str) {
         "canonical text was rewritten"
     );
 }
-
-// --- blocks -----------------------------------------------------------------
 
 #[test]
 fn parses_headings_and_paragraphs() {
@@ -74,7 +70,6 @@ fn parses_marks_and_keeps_them_apart() {
 
 #[test]
 fn nested_markup_flattens_onto_runs() {
-    // Nesting is a spelling; what comes back is a run carrying both marks.
     let document = parse("**bold _and italic_**\n");
     let content = document.blocks()[0].content().unwrap();
     assert_eq!(content.plain_text(), "bold and italic");
@@ -83,7 +78,6 @@ fn nested_markup_flattens_onto_runs() {
     assert!(content.has_mark_throughout(5, 15, MarkSet::ITALIC));
     assert!(!content.has_mark_throughout(0, 15, MarkSet::ITALIC));
 
-    // And the marks, not the spelling, are what survives the round trip.
     let again = parse(&assert_idempotent("**bold _and italic_**\n"));
     let content = again.blocks()[0].content().unwrap();
     assert_eq!(content.plain_text(), "bold and italic");
@@ -93,7 +87,6 @@ fn nested_markup_flattens_onto_runs() {
 
 #[test]
 fn emphasis_never_closes_against_a_space() {
-    // `**bold **` is not strong in CommonMark, so the space moves outside.
     let document = parse("**bold ** trailing\n");
     let printed = print(&document);
     let reparsed = parse(&printed);
@@ -131,7 +124,6 @@ fn an_image_keeps_its_width_after_its_description() {
     assert_eq!(image.width, Some(50));
     assert_canonical("![The quay|50%](quay.png)\n");
     assert_canonical("![|33%](quay.png)\n");
-    // Not a width: part of the description.
     for alt in ["a|b", "half|0%", "huge|120%", "plain|50"] {
         let document = parse(&format!("![{alt}](quay.png)\n"));
         let image = document.blocks()[0].figure().expect("a figure");
@@ -287,14 +279,11 @@ fn parses_thematic_breaks_without_being_mistaken_for_front_matter() {
     let document = parse("---\n\nafter\n");
     assert_eq!(document.blocks()[0].kind.name(), "thematicBreak");
     assert!(document.metadata.frontmatter.is_none());
-    // A rule that opens a document is printed as `***`, which can't be read
-    // back as front matter.
     let printed = print(&document);
     assert!(printed.starts_with("***"), "got {printed:?}");
     assert_eq!(parse(&printed).blocks()[0].kind.name(), "thematicBreak");
     assert_idempotent("---\n\nafter\n");
 
-    // Not at the start, `---` is unambiguous and is kept.
     assert_canonical("before\n\n---\n\nafter\n");
 }
 
@@ -315,12 +304,10 @@ fn keeps_raw_html() {
 
 #[test]
 fn keeps_hard_and_soft_breaks() {
-    // A hard break stays a hard break…
     let hard = parse("one\\\ntwo\n");
     assert_eq!(hard.blocks()[0].content().unwrap().plain_text(), "one\ntwo");
     assert_canonical("one\\\ntwo\n");
 
-    // …and the author's own wrapping is not reflowed into one long line.
     assert_canonical("a line\nand its continuation\n");
 }
 
@@ -346,7 +333,6 @@ fn escapes_text_that_would_otherwise_be_markup() {
         assert_idempotent(source);
     }
 
-    // The escape is gone from the model: it is text, not markup.
     assert_eq!(parse("a \\*star\\*\n").plain_text(), "a *star*");
 }
 
@@ -358,8 +344,6 @@ fn inline_code_holding_backticks_gets_a_longer_fence() {
     assert!(content.has_mark_throughout(4, 9, MarkSet::CODE));
     assert_idempotent("use ``a ` b`` here\n");
 }
-
-// --- front matter -----------------------------------------------------------
 
 #[test]
 fn front_matter_is_kept_out_of_the_blocks_and_written_back_verbatim() {
@@ -376,13 +360,14 @@ fn front_matter_is_kept_out_of_the_blocks_and_written_back_verbatim() {
     assert_eq!(document.blocks().len(), 1, "metadata is not a block");
     assert_eq!(document.blocks()[0].kind.name(), "heading");
 
-    // Byte for byte, including the YAML this app doesn't understand.
     assert_eq!(print(&document), source);
 }
 
 #[test]
 fn front_matter_block_scalars_are_read() {
-    let document = parse("---\nsynopsis: |\n  first line\n  second line\nstatus: >\n  folded\n  onto one line\n---\n\nbody\n");
+    let document = parse(
+        "---\nsynopsis: |\n  first line\n  second line\nstatus: >\n  folded\n  onto one line\n---\n\nbody\n",
+    );
     let fields = &document.metadata.frontmatter.as_ref().unwrap().fields;
     assert_eq!(fields["synopsis"], "first line\nsecond line");
     assert_eq!(fields["status"], "folded onto one line");
@@ -393,7 +378,6 @@ fn a_leading_rule_is_not_front_matter() {
     let document = parse("---\nnot: yaml because this line has no key\n---\n");
     assert!(document.metadata.frontmatter.is_none() || document.blocks().len() == 1);
 
-    // A `---` fence with prose inside is a heading-ish rule, not metadata.
     let rules = parse("---\njust prose\n---\n");
     assert!(rules.metadata.frontmatter.is_none());
 }
@@ -423,8 +407,6 @@ fn generated_front_matter_quotes_its_values() {
     );
 }
 
-// --- fixtures ---------------------------------------------------------------
-
 #[test]
 fn fixture_documents_round_trip() {
     for (name, source) in [
@@ -435,7 +417,6 @@ fn fixture_documents_round_trip() {
         let printed = print(&document);
         assert_eq!(printed, source, "{name} was rewritten by a save");
 
-        // And editing it doesn't disturb anything but the block edited.
         let mut editor = Editor::new(parse(source));
         let first = editor
             .document()
@@ -480,8 +461,6 @@ fn document_source_gives_text_and_markdown() {
 
 #[test]
 fn other_spellings_reach_a_fixed_point_without_losing_text() {
-    // Markdown says the same thing many ways. The engine keeps the meaning and
-    // settles on one spelling after a single pass — it never keeps churning.
     for source in [
         "*emphasis* and __strong__\n",
         "Setext title\n============\n\nbody\n",
@@ -528,10 +507,6 @@ fn other_spellings_reach_a_fixed_point_without_losing_text() {
 
 #[test]
 fn a_list_nested_under_a_task_survives_being_written() {
-    // A task's `[x] ` is content, not part of the list marker. Indenting a
-    // nested list past it put the list four columns beyond where the item's
-    // content starts, which reads back as indented code: the nesting was lost
-    // on the first save and the text itself on the second.
     assert_canonical("- [ ] one\n  - [x] two\n");
     assert_canonical("- [x] done\n  - plain child\n");
     assert_canonical("1. [ ] numbered task\n   - child\n");
@@ -545,8 +520,6 @@ fn a_list_nested_under_a_task_survives_being_written() {
 
 #[test]
 fn a_tight_items_marks_stay_in_one_paragraph() {
-    // A tight item's text comes with no paragraph around it; its marks and
-    // code must still be one paragraph's, not a paragraph each.
     let source = "- Type **/** to start, `#` a _heading_.\n  - inner\n- two\n";
     let document = parse(source);
     let BlockKind::List { items, .. } = &document.blocks()[0].kind else {

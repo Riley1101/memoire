@@ -6,9 +6,10 @@
 //! order (Scrivener's binder, a document's headings) and the names wouldn't
 //! sort that way, they get a "01 ", "02 " prefix.
 
+use crate::error::ImportError;
 use crate::rtf::rtf_to_markdown;
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::Reader;
+use quick_xml::{Reader, XmlVersion};
 use serde::Serialize;
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -18,15 +19,11 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportReport {
-    /// Content-relative names of the writings created.
     pub created: Vec<String>,
-    /// Top-level folders created (one per imported project or folder).
     pub folders: Vec<String>,
-    /// Things that were skipped or could not be converted, for the writer to see.
     pub warnings: Vec<String>,
 }
 
-/// Scene metadata stored as front matter at the top of a writing.
 #[derive(Debug, Default, Clone)]
 pub struct Meta {
     pub synopsis: Option<String>,
@@ -40,7 +37,6 @@ impl Meta {
     }
 }
 
-/// Values are JSON strings, which are also valid YAML, so any text round-trips.
 pub fn with_front_matter(meta: &Meta, body: &str) -> String {
     if meta.is_empty() {
         return body.to_string();
@@ -63,11 +59,6 @@ pub fn with_front_matter(meta: &Meta, body: &str) -> String {
     out
 }
 
-// ---------------------------------------------------------------------------
-// Names and ordering
-// ---------------------------------------------------------------------------
-
-/// A file or folder name that is safe on every platform.
 fn clean_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
@@ -91,32 +82,24 @@ fn clean_name(name: &str) -> String {
     }
 }
 
-/// `base` + `ext` under `dir`, adding " 2", " 3"… if taken (case-insensitively,
-/// since macOS and Windows file systems usually are).
 fn unique_child(dir: &Path, base: &str, ext: &str) -> PathBuf {
-    let taken = |candidate: &str| -> bool {
-        crate::disk::read_dir(dir)
-            .map(|entries| {
-                entries.flatten().any(|e| {
-                    e.file_name()
-                        .to_string_lossy()
-                        .eq_ignore_ascii_case(candidate)
-                })
-            })
-            .unwrap_or(false)
-    };
-    let first = format!("{base}{ext}");
-    if !taken(&first) {
-        return dir.join(first);
-    }
-    (2..)
-        .map(|n| format!("{base} {n}{ext}"))
-        .find(|candidate| !taken(candidate))
-        .map(|candidate| dir.join(candidate))
-        .expect("unbounded range always finds a free name")
+    let existing: Vec<String> = crate::disk::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let free = crate::library::first_free(base, |stem| {
+        let candidate = format!("{stem}{ext}");
+        existing
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(&candidate))
+    });
+    dir.join(format!("{free}{ext}"))
 }
 
-/// "Chapter 2" before "Chapter 10", ignoring case: the order the app's tree uses.
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
     loop {
@@ -125,8 +108,8 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
             (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
-                let na: String = std::iter::from_fn(|| a.next_if(|c| c.is_ascii_digit())).collect();
-                let nb: String = std::iter::from_fn(|| b.next_if(|c| c.is_ascii_digit())).collect();
+                let na: String = std::iter::from_fn(|| a.next_if(char::is_ascii_digit)).collect();
+                let nb: String = std::iter::from_fn(|| b.next_if(char::is_ascii_digit)).collect();
                 let (ta, tb) = (na.trim_start_matches('0'), nb.trim_start_matches('0'));
                 let ord = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
                 if ord != Ordering::Equal {
@@ -145,7 +128,6 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// Prefixes names with "01 ", "02 "… only when sorting them would change their order.
 fn ordered_names(names: &[String]) -> Vec<String> {
     let mut sorted = names.to_vec();
     sorted.sort_by(|a, b| natural_cmp(a, b));
@@ -169,23 +151,15 @@ fn relative(content_dir: &Path, path: &Path) -> String {
         .join("/")
 }
 
-fn write_new(path: &Path, content: &str) -> Result<(), String> {
+fn write_new(path: &Path, content: &str) -> Result<(), ImportError> {
     if let Some(parent) = path.parent() {
-        crate::disk::create_dir_all(parent)
-            .map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+        crate::disk::create_dir_all(parent).map_err(ImportError::io("create", &parent))?;
     }
-    crate::disk::write(path, content)
-        .map_err(|e| format!("Could not write {}: {e}", path.display()))
+    crate::disk::write(path, content).map_err(ImportError::io("write", &path))
 }
 
-// ---------------------------------------------------------------------------
-// DOCX
-// ---------------------------------------------------------------------------
-
-/// A block of a Word document: a heading (with level) or body Markdown.
 #[derive(Debug, PartialEq)]
 enum DocBlock {
-    /// The document's "Title" style: shown as a heading, never a split point.
     Title(String),
     Heading(u8, String),
     Body(String),
@@ -195,22 +169,20 @@ fn attr(e: &BytesStart, name: &[u8]) -> Option<String> {
     e.attributes()
         .flatten()
         .find(|a| a.key.local_name().as_ref().as_bytes() == name)
-        .and_then(|a| a.unescape_value().ok().map(|v| v.into_owned()))
+        .and_then(|a| a.normalized_value(XmlVersion::Implicit1_0).ok())
+        .map(std::borrow::Cow::into_owned)
 }
 
-/// `<w:b/>` is on; `<w:b w:val="0"/>` or "false" is off.
 fn toggle_on(e: &BytesStart) -> bool {
     !matches!(attr(e, b"val").as_deref(), Some("0" | "false" | "none"))
 }
 
-/// Heading level from a paragraph style id like "Heading1", "heading 2", "Titre1".
-/// Level 0 is the document title.
 fn heading_from_style(style: &str) -> Option<u8> {
     let lower = style.to_lowercase();
     if lower == "title" {
         return Some(0);
     }
-    let digits: String = lower.chars().filter(|c| c.is_ascii_digit()).collect();
+    let digits: String = lower.chars().filter(char::is_ascii_digit).collect();
     let looks_like_heading = ["heading", "berschrift", "titre", "titolo", "título", "kop"]
         .iter()
         .any(|word| lower.contains(word));
@@ -221,7 +193,7 @@ fn heading_from_style(style: &str) -> Option<u8> {
     }
 }
 
-fn parse_docx_blocks(document_xml: &str) -> Result<Vec<DocBlock>, String> {
+fn parse_docx_blocks(document_xml: &str) -> Result<Vec<DocBlock>, ImportError> {
     let mut reader = Reader::from_str(document_xml);
     let mut blocks = Vec::new();
 
@@ -232,26 +204,23 @@ fn parse_docx_blocks(document_xml: &str) -> Result<Vec<DocBlock>, String> {
     let mut bold = false;
     let mut italic = false;
     let mut in_run_props = false;
-    // Tab stops in paragraph properties are layout, not text.
     let mut in_para_props = false;
     let mut in_text = false;
     let mut in_deleted = 0usize;
-    // Text boxes put whole paragraphs inside a run of the outer paragraph.
     let mut paragraph_depth = 0usize;
-    // Shapes come twice: a modern version and an `mc:Fallback` copy. Read one.
     let mut in_fallback = 0usize;
 
     loop {
         let event = reader
             .read_event()
-            .map_err(|e| format!("Unreadable Word document: {e}"))?;
+            .map_err(|e| ImportError::Docx(e.to_string()))?;
         if in_fallback > 0 {
             match &event {
                 Event::Start(e) if e.local_name().as_ref().as_bytes() == b"Fallback" => {
-                    in_fallback += 1
+                    in_fallback += 1;
                 }
                 Event::End(e) if e.local_name().as_ref().as_bytes() == b"Fallback" => {
-                    in_fallback -= 1
+                    in_fallback -= 1;
                 }
                 Event::Eof => break,
                 _ => {}
@@ -278,13 +247,13 @@ fn parse_docx_blocks(document_xml: &str) -> Result<Vec<DocBlock>, String> {
                     b"pStyle" if outer => {
                         heading = attr(e, b"val")
                             .and_then(|s| heading_from_style(&s))
-                            .or(heading)
+                            .or(heading);
                     }
                     b"outlineLvl" if outer => {
-                        if let Some(level) = attr(e, b"val").and_then(|v| v.parse::<u8>().ok()) {
-                            if level < 6 {
-                                heading = Some(level + 1);
-                            }
+                        if let Some(level) = attr(e, b"val").and_then(|v| v.parse::<u8>().ok())
+                            && level < 6
+                        {
+                            heading = Some(level + 1);
                         }
                     }
                     b"numPr" if outer => list_item = true,
@@ -298,7 +267,7 @@ fn parse_docx_blocks(document_xml: &str) -> Result<Vec<DocBlock>, String> {
                     b"i" if in_run_props => italic = toggle_on(e),
                     b"t" if !empty => in_text = true,
                     b"tab" if in_paragraph && !in_para_props => {
-                        runs.push(("\t".into(), false, false))
+                        runs.push(("\t".into(), false, false));
                     }
                     b"br" | b"cr" if in_paragraph => runs.push(("\n".into(), false, false)),
                     b"del" if !empty => in_deleted += 1,
@@ -337,7 +306,6 @@ fn parse_docx_blocks(document_xml: &str) -> Result<Vec<DocBlock>, String> {
                             for (text, bold, italic) in merge_runs(std::mem::take(&mut runs)) {
                                 line.push_str(&render_docx_run(&text, bold, italic));
                             }
-                            // Repeated spaces mean nothing in Markdown; text boxes leave some behind.
                             let line = line
                                 .split('\n')
                                 .map(|part| {
@@ -416,22 +384,20 @@ fn render_docx_run(text: &str, bold: bool, italic: bool) -> String {
     format!("{lead}{marker}{core}{marker}{trail}")
 }
 
-fn read_docx_blocks(path: &Path) -> Result<Vec<DocBlock>, String> {
-    let bytes =
-        crate::disk::read(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?;
+fn read_docx_blocks(path: &Path) -> Result<Vec<DocBlock>, ImportError> {
+    let bytes = crate::disk::read(path).map_err(ImportError::io("open", &path))?;
     docx_blocks(std::io::Cursor::new(bytes), &path.display().to_string())
 }
 
-/// A Word document's paragraphs, from the document `name` (said in errors).
-fn docx_blocks(file: impl Read + std::io::Seek, name: &str) -> Result<Vec<DocBlock>, String> {
+fn docx_blocks(file: impl Read + std::io::Seek, name: &str) -> Result<Vec<DocBlock>, ImportError> {
     let mut archive =
-        zip::ZipArchive::new(file).map_err(|_| format!("{name} is not a Word document"))?;
+        zip::ZipArchive::new(file).map_err(|_| ImportError::NotWord(name.to_owned()))?;
     let mut xml = String::new();
     archive
         .by_name("word/document.xml")
-        .map_err(|_| format!("{name} is not a Word document"))?
+        .map_err(|_| ImportError::NotWord(name.to_owned()))?
         .read_to_string(&mut xml)
-        .map_err(|e| format!("Could not read {name}: {e}"))?;
+        .map_err(ImportError::io("read", name))?;
     parse_docx_blocks(&xml)
 }
 
@@ -441,12 +407,11 @@ fn blocks_to_markdown(blocks: &[DocBlock]) -> String {
         match block {
             DocBlock::Title(text) => out.push(format!("# {text}")),
             DocBlock::Heading(level, text) => {
-                out.push(format!("{} {text}", "#".repeat(*level as usize)))
+                out.push(format!("{} {text}", "#".repeat(*level as usize)));
             }
             DocBlock::Body(text) => out.push(text.clone()),
         }
     }
-    // Consecutive list items belong to one list.
     let mut joined = String::new();
     for (i, block) in out.iter().enumerate() {
         if i > 0 {
@@ -459,15 +424,13 @@ fn blocks_to_markdown(blocks: &[DocBlock]) -> String {
     joined
 }
 
-/// A Word document becomes one writing, or with `split` a folder holding one
-/// writing per top-level heading.
 fn import_docx(
     path: &Path,
     target: &Path,
     content_dir: &Path,
     split: bool,
     report: &mut ImportReport,
-) -> Result<(), String> {
+) -> Result<(), ImportError> {
     let blocks = read_docx_blocks(path)?;
     let stem = clean_name(&path.file_stem().unwrap_or_default().to_string_lossy());
 
@@ -490,7 +453,7 @@ fn import_docx(
     for block in &blocks {
         match block {
             DocBlock::Heading(level, text) if *level == top => {
-                sections.push((clean_name(text), Vec::new()))
+                sections.push((clean_name(text), Vec::new()));
             }
             _ => {
                 if sections.is_empty() {
@@ -502,11 +465,10 @@ fn import_docx(
     }
 
     let folder = unique_child(target, &stem, "");
-    crate::disk::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    crate::disk::create_dir_all(&folder).map_err(ImportError::io("create", &folder))?;
     report.folders.push(relative(content_dir, &folder));
     let names = ordered_names(&sections.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>());
     for ((_, members), name) in sections.iter().zip(names) {
-        // The heading became the file name; deeper headings stay in the text.
         let owned: Vec<DocBlock> = members
             .iter()
             .map(|b| match b {
@@ -523,10 +485,6 @@ fn import_docx(
     }
     Ok(())
 }
-
-// ---------------------------------------------------------------------------
-// Scrivener
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Default)]
 struct BinderItem {
@@ -546,18 +504,17 @@ struct ScrivenerProject {
     labels: HashMap<String, String>,
 }
 
-fn parse_scrivx(xml: &str) -> Result<ScrivenerProject, String> {
+fn parse_scrivx(xml: &str) -> Result<ScrivenerProject, ImportError> {
     let mut reader = Reader::from_str(xml);
     let mut project = ScrivenerProject::default();
     let mut stack: Vec<BinderItem> = Vec::new();
-    // Name of the element whose text we're collecting, with the id for status/label entries.
     let mut capture: Option<(Vec<u8>, Option<String>)> = None;
     let mut text = String::new();
 
     loop {
         match reader
             .read_event()
-            .map_err(|e| format!("Unreadable Scrivener project: {e}"))?
+            .map_err(|e| ImportError::Scrivener(e.to_string()))?
         {
             Event::Start(e) => {
                 let name = e.local_name().as_ref().as_bytes().to_vec();
@@ -603,7 +560,7 @@ fn parse_scrivx(xml: &str) -> Result<ScrivenerProject, String> {
                         (b"StatusID", Some(item)) => item.status_id = Some(value),
                         (b"LabelID", Some(item)) => item.label_id = Some(value),
                         (b"IncludeInCompile", Some(item)) => {
-                            item.include_in_compile = value.eq_ignore_ascii_case("yes")
+                            item.include_in_compile = value.eq_ignore_ascii_case("yes");
                         }
                         (b"Status", _) => {
                             if let Some(id) = id {
@@ -618,12 +575,12 @@ fn parse_scrivx(xml: &str) -> Result<ScrivenerProject, String> {
                         _ => {}
                     }
                 }
-                if name == b"BinderItem" {
-                    if let Some(item) = stack.pop() {
-                        match stack.last_mut() {
-                            Some(parent) => parent.children.push(item),
-                            None => project.items.push(item),
-                        }
+                if name == b"BinderItem"
+                    && let Some(item) = stack.pop()
+                {
+                    match stack.last_mut() {
+                        Some(parent) => parent.children.push(item),
+                        None => project.items.push(item),
                     }
                 }
             }
@@ -634,7 +591,6 @@ fn parse_scrivx(xml: &str) -> Result<ScrivenerProject, String> {
     Ok(project)
 }
 
-/// Where Scrivener keeps an item's text and synopsis (3.x, then 2.x layout).
 fn scrivener_files(scriv: &Path, id: &str) -> (Option<PathBuf>, Option<PathBuf>) {
     let v3 = scriv.join("Files").join("Data").join(id);
     let v2 = scriv.join("Files").join("Docs");
@@ -658,13 +614,10 @@ struct ScrivenerImport<'a> {
 }
 
 impl ScrivenerImport<'_> {
-    fn meta_for(&self, item: &BinderItem) -> Result<Meta, String> {
+    fn meta_for(&self, item: &BinderItem) -> Result<Meta, ImportError> {
         let (_, synopsis_path) = scrivener_files(self.scriv, &item.id);
         let synopsis = match synopsis_path {
-            Some(p) => Some(
-                crate::disk::read_to_string(&p)
-                    .map_err(|e| format!("Could not read {}: {e}", p.display()))?,
-            ),
+            Some(p) => Some(crate::disk::read_to_string(&p).map_err(ImportError::io("read", &p))?),
             None => None,
         };
         let lookup = |id: &Option<String>, table: &HashMap<String, String>| {
@@ -688,8 +641,8 @@ impl ScrivenerImport<'_> {
         items: &[&BinderItem],
         dir: &Path,
         report: &mut ImportReport,
-    ) -> Result<(), String> {
-        crate::disk::create_dir_all(dir).map_err(|e| e.to_string())?;
+    ) -> Result<(), ImportError> {
+        crate::disk::create_dir_all(dir).map_err(ImportError::io("create", dir))?;
         let titles: Vec<String> = items.iter().map(|i| clean_name(&i.title)).collect();
         for (item, name) in items.iter().zip(ordered_names(&titles)) {
             let is_folder = item.kind.ends_with("Folder");
@@ -702,16 +655,13 @@ impl ScrivenerImport<'_> {
             let (content_path, _) = scrivener_files(self.scriv, &item.id);
             let body = match content_path {
                 Some(p) => {
-                    let raw = crate::disk::read(&p)
-                        .map_err(|e| format!("Could not read {}: {e}", p.display()))?;
+                    let raw = crate::disk::read(&p).map_err(ImportError::io("read", &p))?;
                     rtf_to_markdown(&String::from_utf8_lossy(&raw))
                 }
                 None => String::new(),
             };
             let meta = self.meta_for(item)?;
 
-            // Folders with their own text (or text items with children) keep the
-            // text as a writing next to the sub-folder of the same name.
             if is_text || !body.trim().is_empty() || !meta.is_empty() {
                 let file = unique_child(dir, &name, ".md");
                 let mut content = with_front_matter(&meta, &body);
@@ -740,23 +690,17 @@ fn import_scrivener(
     target: &Path,
     content_dir: &Path,
     report: &mut ImportReport,
-) -> Result<(), String> {
+) -> Result<(), ImportError> {
     let scrivx = crate::disk::read_dir(scriv)
-        .map_err(|e| format!("Could not open {}: {e}", scriv.display()))?
+        .map_err(ImportError::io("open", &scriv))?
         .flatten()
         .map(|e| e.path())
         .find(|p| {
             p.extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("scrivx"))
         })
-        .ok_or_else(|| {
-            format!(
-                "{} has no .scrivx file; is it a Scrivener project?",
-                scriv.display()
-            )
-        })?;
-    let xml = crate::disk::read_to_string(&scrivx)
-        .map_err(|e| format!("Could not read {}: {e}", scrivx.display()))?;
+        .ok_or_else(|| ImportError::NoScrivx(scriv.to_owned()))?;
+    let xml = crate::disk::read_to_string(&scrivx).map_err(ImportError::io("read", &scrivx))?;
     let project = parse_scrivx(&xml)?;
 
     let stem = clean_name(&scriv.file_stem().unwrap_or_default().to_string_lossy());
@@ -801,10 +745,6 @@ fn count_excluded(items: &[BinderItem]) -> usize {
         .sum()
 }
 
-// ---------------------------------------------------------------------------
-// Markdown folders and single files
-// ---------------------------------------------------------------------------
-
 const TEXT_EXTENSIONS: &[&str] = &["md", "markdown", "txt"];
 
 fn has_extension(path: &Path, list: &[&str]) -> bool {
@@ -813,22 +753,12 @@ fn has_extension(path: &Path, list: &[&str]) -> bool {
         .is_some_and(|e| list.iter().any(|x| x.eq_ignore_ascii_case(e)))
 }
 
-/// Same encoding as the editor's `encodeURIComponent`, plus parentheses so the
-/// link destination never ends early.
-fn encode_component(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.!~*'".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
+fn encode_component(name: &str) -> String {
+    crate::url::encode_component(name)
+        .replace('(', "%28")
+        .replace(')', "%29")
 }
 
-/// Turns Obsidian `[[Note]]`, `[[Note|Alias]]` and `[[Note#Heading]]` into links
-/// between writings; embeds (`![[...]]`) and unknown targets become plain text.
 fn convert_wikilinks(markdown: &str, lookup: &HashMap<String, String>) -> String {
     let mut out = String::with_capacity(markdown.len());
     let mut rest = markdown;
@@ -851,7 +781,7 @@ fn convert_wikilinks(markdown: &str, lookup: &HashMap<String, String>) -> String
         };
         let note = target.split('#').next().unwrap_or(target).trim();
         let text = alias.unwrap_or(target).trim();
-        let key = note.rsplit('/').next().unwrap_or(note).to_lowercase();
+        let key = crate::name::base(note).to_lowercase();
         match lookup.get(&key).filter(|_| !embed) {
             Some(name) => out.push_str(&format!(
                 "[{}](#writing/{})",
@@ -870,9 +800,9 @@ fn collect_text_files(
     dir: &Path,
     found: &mut Vec<PathBuf>,
     skipped: &mut usize,
-) -> Result<(), String> {
+) -> Result<(), ImportError> {
     let mut entries: Vec<PathBuf> = crate::disk::read_dir(dir)
-        .map_err(|e| format!("Could not open {}: {e}", dir.display()))?
+        .map_err(ImportError::io("open", &dir))?
         .flatten()
         .map(|e| e.path())
         .collect();
@@ -900,7 +830,7 @@ fn import_markdown_folder(
     target: &Path,
     content_dir: &Path,
     report: &mut ImportReport,
-) -> Result<(), String> {
+) -> Result<(), ImportError> {
     let mut files = Vec::new();
     let mut skipped = 0;
     collect_text_files(source, &mut files, &mut skipped)?;
@@ -915,7 +845,6 @@ fn import_markdown_folder(
     let root = unique_child(target, &stem, "");
     report.folders.push(relative(content_dir, &root));
 
-    // Plan every destination first so links can point at the final names.
     let mut plan: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut lookup: HashMap<String, String> = HashMap::new();
     for file in &files {
@@ -926,10 +855,9 @@ fn import_markdown_folder(
                 dest_dir.push(clean_name(&part.as_os_str().to_string_lossy()));
             }
         }
-        crate::disk::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
+        crate::disk::create_dir_all(&dest_dir).map_err(ImportError::io("create", &dest_dir))?;
         let base = clean_name(&file.file_stem().unwrap_or_default().to_string_lossy());
         let mut dest = unique_child(&dest_dir, &base, ".md");
-        // unique_child only sees the disk; also avoid names planned in this run.
         let mut n = 2;
         while plan.iter().any(|(_, d)| {
             d.to_string_lossy()
@@ -950,8 +878,7 @@ fn import_markdown_folder(
     }
 
     for (source_file, dest) in plan {
-        let raw = crate::disk::read(&source_file)
-            .map_err(|e| format!("Could not read {}: {e}", source_file.display()))?;
+        let raw = crate::disk::read(&source_file).map_err(ImportError::io("read", &source_file))?;
         let text = String::from_utf8_lossy(&raw);
         write_new(&dest, &convert_wikilinks(&text, &lookup))?;
         report.created.push(relative(content_dir, &dest));
@@ -969,9 +896,8 @@ fn import_single_text(
     target: &Path,
     content_dir: &Path,
     report: &mut ImportReport,
-) -> Result<(), String> {
-    let raw =
-        crate::disk::read(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+) -> Result<(), ImportError> {
+    let raw = crate::disk::read(path).map_err(ImportError::io("read", &path))?;
     let body = text_to_markdown(path, &raw);
     let stem = clean_name(&path.file_stem().unwrap_or_default().to_string_lossy());
     let file = unique_child(target, &stem, ".md");
@@ -980,7 +906,6 @@ fn import_single_text(
     Ok(())
 }
 
-/// A text file's writing: RTF converted, Markdown and plain text as they are.
 fn text_to_markdown(path: &Path, raw: &[u8]) -> String {
     let text = String::from_utf8_lossy(raw);
     if has_extension(path, &["rtf"]) {
@@ -990,30 +915,6 @@ fn text_to_markdown(path: &Path, raw: &[u8]) -> String {
     }
 }
 
-/// One file's writing, from its name and bytes: a Word document (whole, not
-/// split), RTF, Markdown or plain text. For a page with no library to put it
-/// in, as the web build is.
-pub fn file_to_markdown(name: &str, bytes: &[u8]) -> Result<String, String> {
-    let path = Path::new(name);
-    if has_extension(path, &["docx"]) {
-        Ok(blocks_to_markdown(&docx_blocks(
-            std::io::Cursor::new(bytes),
-            name,
-        )?))
-    } else if has_extension(path, &["md", "markdown", "txt", "rtf"]) {
-        Ok(text_to_markdown(path, bytes))
-    } else {
-        Err(format!("{name} isn't a format Memorie can import."))
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Entry point
-// ---------------------------------------------------------------------------
-
-/// A Scrivener project's `.scrivx` stands for the project around it: on
-/// Windows and Linux a `.scriv` is a plain folder, so "Open with" hands over
-/// the file inside it.
 fn project_of(source: &Path) -> &Path {
     match source.parent() {
         Some(project)
@@ -1025,28 +926,24 @@ fn project_of(source: &Path) -> &Path {
     }
 }
 
-/// Imports each source into `target_dir` (content-relative, "" for the top
-/// level). A source that fails is reported as a warning; the rest still import.
 pub fn import_sources(
     sources: &[PathBuf],
     target_dir: &str,
     split_docx: bool,
     content_dir: &Path,
-) -> Result<ImportReport, String> {
+) -> Result<ImportReport, ImportError> {
     if Path::new(target_dir)
         .components()
         .any(|c| !matches!(c, std::path::Component::Normal(_)))
     {
-        return Err(format!("Invalid destination: {target_dir}"));
+        return Err(ImportError::InvalidDestination(target_dir.to_owned()));
     }
     let target = content_dir.join(target_dir);
-    crate::disk::create_dir_all(&target)
-        .map_err(|e| format!("Could not create {}: {e}", target.display()))?;
+    crate::disk::create_dir_all(&target).map_err(ImportError::io("create", &target))?;
 
     let mut report = ImportReport::default();
     for source in sources {
         let source = project_of(source);
-        // Refuse to import the library into itself.
         if content_dir.starts_with(source) || source.starts_with(content_dir) {
             report.warnings.push(format!(
                 "{} is inside your library already.",
@@ -1063,13 +960,10 @@ pub fn import_sources(
         } else if has_extension(source, &["md", "markdown", "txt", "rtf"]) {
             import_single_text(source, &target, content_dir, &mut report)
         } else {
-            Err(format!(
-                "{} isn't a format Memorie can import.",
-                source.display()
-            ))
+            Err(ImportError::Unsupported(source.display().to_string()))
         };
         if let Err(e) = result {
-            report.warnings.push(e);
+            report.warnings.push(e.to_string());
         }
     }
     Ok(report)
@@ -1098,7 +992,10 @@ mod tests {
             label: None,
         };
         let out = with_front_matter(&meta, "Body");
-        assert_eq!(out, "---\nsynopsis: \"She says: \\\"no\\\"\\nThen leaves.\"\nstatus: \"First Draft\"\n---\n\nBody");
+        assert_eq!(
+            out,
+            "---\nsynopsis: \"She says: \\\"no\\\"\\nThen leaves.\"\nstatus: \"First Draft\"\n---\n\nBody"
+        );
         assert_eq!(with_front_matter(&Meta::default(), "Body"), "Body");
     }
 
@@ -1149,27 +1046,6 @@ mod tests {
     }
 
     #[test]
-    fn a_file_without_a_library_becomes_its_writing() {
-        let dir = tempdir().unwrap();
-        let docx = dir.path().join("Draft.docx");
-        write_docx(
-            &docx,
-            r#"<w:document xmlns:w="x"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>It began.</w:t></w:r></w:p></w:body></w:document>"#,
-        );
-        let bytes = std::fs::read(&docx).unwrap();
-        assert_eq!(
-            file_to_markdown("Draft.DOCX", &bytes).unwrap(),
-            "# One\n\nIt began.\n"
-        );
-        assert_eq!(file_to_markdown("a.md", b"# Hi\n").unwrap(), "# Hi\n");
-        assert!(file_to_markdown("a.rtf", br"{\rtf1 Plain.}")
-            .unwrap()
-            .contains("Plain."));
-        assert!(file_to_markdown("a.md.docx", b"not a zip").is_err());
-        assert!(file_to_markdown("a.pdf", b"%PDF").is_err());
-    }
-
-    #[test]
     fn docx_split_into_ordered_writings() {
         let content = tempdir().unwrap();
         let sources = tempdir().unwrap();
@@ -1179,7 +1055,7 @@ mod tests {
                 r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>{t}</w:t></w:r></w:p>"#
             )
         };
-        let para = |t: &str| format!(r#"<w:p><w:r><w:t>{t}</w:t></w:r></w:p>"#);
+        let para = |t: &str| format!(r"<w:p><w:r><w:t>{t}</w:t></w:r></w:p>");
         let xml = format!(
             r#"<w:document xmlns:w="x"><w:body>{}{}{}{}{}</w:body></w:document>"#,
             para("Dedication."),
@@ -1243,7 +1119,8 @@ mod tests {
         )
         .unwrap();
 
-        let report = import_sources(&[scriv.clone()], "", false, content.path()).unwrap();
+        let report =
+            import_sources(std::slice::from_ref(&scriv), "", false, content.path()).unwrap();
         assert_eq!(
             report.created,
             vec![
@@ -1258,11 +1135,13 @@ mod tests {
                 .join("Novel/Draft/Chapter 1/01 Zebra & End.md"),
         )
         .unwrap();
-        assert_eq!(zebra, "---\nsynopsis: \"Everything ends.\"\nstatus: \"First Draft\"\n---\n\nThe *end* of it.\n");
+        assert_eq!(
+            zebra,
+            "---\nsynopsis: \"Everything ends.\"\nstatus: \"First Draft\"\n---\n\nThe *end* of it.\n"
+        );
         assert!(content.path().join("Novel/Research").is_dir());
         assert!(!content.path().join("Novel/Trash").exists());
 
-        // Its .scrivx brings in the whole project again, beside the first.
         let report =
             import_sources(&[scriv.join("Novel.scrivx")], "", false, content.path()).unwrap();
         assert_eq!(report.folders, vec!["Novel 2"]);
@@ -1288,7 +1167,10 @@ mod tests {
         let report = import_sources(&[vault], "Imports", false, content.path()).unwrap();
         assert_eq!(report.created.len(), 2);
         let plot = std::fs::read_to_string(content.path().join("Imports/Vault/Plot.md")).unwrap();
-        assert_eq!(plot, "See [Ann](#writing/Imports%2FVault%2FPeople%2FAnn%20%28Lead%29.md), Missing and map.png.");
+        assert_eq!(
+            plot,
+            "See [Ann](#writing/Imports%2FVault%2FPeople%2FAnn%20%28Lead%29.md), Missing and map.png."
+        );
         assert_eq!(report.warnings.len(), 1);
         assert!(!content.path().join("Imports/Vault/.obsidian").exists());
     }
@@ -1300,7 +1182,8 @@ mod tests {
         let note = sources.path().join("Note.md");
         std::fs::write(&note, "new").unwrap();
         std::fs::write(content.path().join("Note.md"), "old").unwrap();
-        let report = import_sources(&[note.clone()], "", false, content.path()).unwrap();
+        let report =
+            import_sources(std::slice::from_ref(&note), "", false, content.path()).unwrap();
         assert_eq!(report.created, vec!["Note 2.md"]);
         assert_eq!(
             std::fs::read_to_string(content.path().join("Note.md")).unwrap(),

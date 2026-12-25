@@ -1,12 +1,11 @@
 //! Return in a list: a new item, and on an empty item, out of the list.
 
-use editor_core::{markdown, Editor, EditorCommand, Position, SelectionRange};
+use editor_core::{Editor, EditorCommand, Position, SelectionRange, markdown};
 
 fn open(source: &str) -> Editor {
     Editor::new(markdown::parse("test.md", source))
 }
 
-/// The caret in the nth text block, `offset` chars in.
 fn caret_at(editor: &mut Editor, nth: usize, offset: usize) {
     let id = editor.document().text_block_ids()[nth];
     editor

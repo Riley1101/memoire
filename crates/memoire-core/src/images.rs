@@ -15,21 +15,15 @@ use sha2::{Digest, Sha256};
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Name of the folder that holds a binder's pictures.
 pub const IMAGES_DIR: &str = "Images";
 
-/// The kinds of picture the editor shows.
 pub const EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
-/// True for a content-relative folder path that is, or is inside, an images
-/// folder: the shared one (`Images`) or a binder's (`Novel/Images`).
 pub fn is_images_folder(path: &str) -> bool {
     let dirs: Vec<&str> = path.split('/').collect();
     dirs.first() == Some(&IMAGES_DIR) || dirs.get(1) == Some(&IMAGES_DIR)
 }
 
-/// True for a content-relative file name that is a picture in an images
-/// folder: what Dropbox sync carries besides writings.
 pub fn is_image_name(name: &str) -> bool {
     let Some((dir, file)) = name.rsplit_once('/') else {
         return false;
@@ -38,8 +32,6 @@ pub fn is_image_name(name: &str) -> bool {
     is_images_folder(dir) && extension.is_some_and(|e| EXTENSIONS.contains(&e.as_str()))
 }
 
-/// Every picture in an images folder under `root`: content-relative name
-/// and path. What Dropbox sync carries besides writings.
 pub fn list(root: &Path) -> io::Result<Vec<(String, PathBuf)>> {
     let mut folders = vec![IMAGES_DIR.to_string()];
     for entry in crate::disk::read_dir(root)? {
@@ -65,18 +57,13 @@ pub fn list(root: &Path) -> io::Result<Vec<(String, PathBuf)>> {
     Ok(found)
 }
 
-/// The images folder a writing's pictures go in, content-relative.
 pub fn images_dir_for(writing: &str) -> String {
-    match binder_of(writing) {
-        "" => IMAGES_DIR.to_string(),
-        binder => format!("{binder}/{IMAGES_DIR}"),
+    match crate::name::binder(writing) {
+        Some(binder) => format!("{binder}/{IMAGES_DIR}"),
+        None => IMAGES_DIR.to_string(),
     }
 }
 
-/// Copies `bytes` into the images folder of `writing` (content-relative)
-/// under `root`, and returns the link the writing uses for it. `hint` is the
-/// name it came with, if any. Fails for bytes that aren't a picture the
-/// editor can show.
 pub fn save(root: &Path, writing: &str, bytes: &[u8], hint: &str) -> io::Result<String> {
     let extension = sniff(bytes).ok_or_else(|| {
         io::Error::new(
@@ -91,23 +78,13 @@ pub fn save(root: &Path, writing: &str, bytes: &[u8], hint: &str) -> io::Result<
     crate::disk::create_dir_all(&folder)?;
     let path = folder.join(&name);
     if !crate::disk::exists(&path) {
-        // Written aside and renamed, so a picture is never half there.
         let partial = folder.join(format!(".{name}.partial"));
         crate::disk::write(&partial, bytes)?;
         crate::disk::rename(&partial, &path)?;
     }
-    Ok(link(dir_of(writing), &format!("{dir}/{name}")))
+    Ok(link(crate::name::dir(writing), &format!("{dir}/{name}")))
 }
 
-/// Removes the pictures nothing uses any more, and returns them
-/// (content-relative name, path).
-///
-/// Only pictures the app saved (`save` names them `slug-123abc.ext`) are
-/// considered, so a file put in an images folder by hand is never touched,
-/// nor one saved in the last day (its writing may not be saved yet). One is
-/// in use while any writing links to it: in the library, in the trash
-/// (which can be restored), or in any version in the history at `history`.
-/// Matched by file name, which the hash makes unique.
 pub fn remove_unused(root: &Path, history: Option<&Path>) -> io::Result<Vec<(String, PathBuf)>> {
     let day_ago = web_time::SystemTime::now() - web_time::Duration::from_secs(24 * 60 * 60);
     let mut unused: Vec<(String, PathBuf)> = list(root)?
@@ -123,9 +100,8 @@ pub fn remove_unused(root: &Path, history: Option<&Path>) -> io::Result<Vec<(Str
                 .is_ok_and(|modified| modified < day_ago)
         })
         .collect();
-    // Drops from `unused` each picture `text` links to.
     fn keep_used(unused: &mut Vec<(String, PathBuf)>, text: &str) {
-        let decoded = text.contains('%').then(|| percent_decode(text));
+        let decoded = text.contains('%').then(|| crate::url::percent_decode(text));
         unused.retain(|(_, path)| {
             let name = path
                 .file_name()
@@ -160,7 +136,6 @@ pub fn remove_unused(root: &Path, history: Option<&Path>) -> io::Result<Vec<(Str
     Ok(unused)
 }
 
-/// A name `save` gives: a slug, a dash, six hex digits, a picture extension.
 fn is_saved_name(name: &str) -> bool {
     let Some((stem, extension)) = name.rsplit_once('.') else {
         return false;
@@ -171,8 +146,6 @@ fn is_saved_name(name: &str) -> bool {
         && hash.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
 }
 
-/// Every Markdown file under `dir`, the trash's included; other hidden
-/// folders (`.git`) are skipped.
 fn markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = crate::disk::read_dir(dir) else {
         return;
@@ -191,11 +164,9 @@ fn markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The largest picture fetched from the web, in bytes.
 #[cfg(feature = "desktop")]
 const MAX_DOWNLOAD: usize = 25 * 1024 * 1024;
 
-/// The address of a picture on the web (`http` or `https`), if `source` is one.
 pub fn web_address(source: &str) -> Option<&str> {
     let source = source.trim();
     let (scheme, rest) = source.split_once("://")?;
@@ -203,13 +174,8 @@ pub fn web_address(source: &str) -> Option<&str> {
     (web && !rest.is_empty()).then_some(source)
 }
 
-/// Fetches a picture from the web: its bytes and their extension. Fails for
-/// anything that isn't a PNG, JPEG, GIF or WebP, or is over 25 MB. Needs a
-/// tokio runtime.
 #[cfg(feature = "desktop")]
 pub async fn download(address: &str) -> Result<(Vec<u8>, &'static str), String> {
-    // Some hosts (Wikimedia among them) turn away a request that names no
-    // client.
     let client = reqwest::Client::builder()
         .user_agent(concat!("Memoire/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(30))
@@ -244,22 +210,18 @@ pub async fn download(address: &str) -> Result<(Vec<u8>, &'static str), String> 
     Ok((bytes, extension))
 }
 
-/// The file a writing's image source points at, for a writing in
-/// `writing_dir`. `None` for a picture on the web or embedded in the text.
 pub fn resolve(writing_dir: &Path, source: &str) -> Option<PathBuf> {
     let source = source.trim();
     if source.is_empty() || source.starts_with('#') || has_scheme(source) {
         let path = source.strip_prefix("file://")?;
-        return Some(PathBuf::from(percent_decode(path)));
+        return Some(PathBuf::from(crate::url::percent_decode(path)));
     }
-    let path = PathBuf::from(percent_decode(source));
+    let path = PathBuf::from(crate::url::percent_decode(source));
     let path = if path.is_absolute() {
         path
     } else {
         writing_dir.join(path)
     };
-    // `Chapter/../Images/x.png` as `Images/x.png`, worked out on the path
-    // alone (the folders needn't exist).
     let mut clean = PathBuf::new();
     for part in path.components() {
         match part {
@@ -273,13 +235,6 @@ pub fn resolve(writing_dir: &Path, source: &str) -> Option<PathBuf> {
     Some(clean)
 }
 
-/// Rewrites a moved writing's image links so they still find their files.
-///
-/// `old_name` and `new_name` are the writing's content-relative names before
-/// and after; `moved` is what was moved (the writing itself, or a folder it
-/// is in) and where to. A picture from another binder's images folder is
-/// copied into the new binder's, so the binder carries it. `None` when no
-/// link needed changing.
 pub fn relink(
     root: &Path,
     old_name: &str,
@@ -299,10 +254,16 @@ pub fn relink(
         if dest.is_empty() || dest.starts_with('#') || has_scheme(dest) || dest.starts_with('/') {
             return None;
         }
-        let mut target = follow(normalize(dir_of(old_name), &percent_decode(dest))?);
+        let mut target = follow(normalize(
+            crate::name::dir(old_name),
+            &crate::url::percent_decode(dest),
+        )?);
         let elsewhere = target
             .rsplit_once('/')
-            .filter(|(dir, _)| is_images_folder(dir) && binder_of(&target) != binder_of(new_name))
+            .filter(|(dir, _)| {
+                is_images_folder(dir)
+                    && crate::name::binder(&target) != crate::name::binder(new_name)
+            })
             .map(|(_, file)| file.to_string());
         if let Some(file) = elsewhere {
             let home = format!("{}/{file}", images_dir_for(new_name));
@@ -314,17 +275,13 @@ pub fn relink(
                 target = home;
             }
         }
-        Some(link(dir_of(new_name), &target))
+        Some(link(crate::name::dir(new_name), &target))
     })
 }
 
-/// A writing's image links made absolute, for a writing in `writing_dir`:
-/// what an export works from once writings from different folders are
-/// joined into one. Links to files that aren't there are left alone.
 pub fn absolutize(writing_dir: &Path, markdown: &str) -> String {
     let fresh = rewrite_images(markdown, |dest| {
         let file = resolve(writing_dir, dest).filter(|file| crate::disk::is_file(file))?;
-        // Forward slashes: a backslash would escape the next character.
         let file = file.to_string_lossy().replace('\\', "/");
         Some(if file.contains([' ', '(', ')']) {
             format!("<{file}>")
@@ -335,9 +292,6 @@ pub fn absolutize(writing_dir: &Path, markdown: &str) -> String {
     fresh.unwrap_or_else(|| markdown.to_string())
 }
 
-/// Replaces each image's destination with what `fresh` gives for it (as it
-/// would be written in Markdown, `<…>` around one with spaces), keeping the
-/// rest of the text as it is. `None` when nothing changed.
 fn rewrite_images(markdown: &str, mut fresh: impl FnMut(&str) -> Option<String>) -> Option<String> {
     let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     for (event, range) in Parser::new(markdown).into_offset_iter() {
@@ -348,7 +302,6 @@ fn rewrite_images(markdown: &str, mut fresh: impl FnMut(&str) -> Option<String>)
         let Some(fresh) = fresh(&dest).filter(|fresh| *fresh != dest) else {
             continue;
         };
-        // The destination as written, inside the image's `(…)`.
         let source = &markdown[range.clone()];
         let Some(open) = source.rfind("](") else {
             continue;
@@ -385,7 +338,6 @@ fn rewrite_images(markdown: &str, mut fresh: impl FnMut(&str) -> Option<String>)
     Some(out)
 }
 
-/// The link from a writing in `from_dir` to `target`, both content-relative.
 fn link(from_dir: &str, target: &str) -> String {
     let from: Vec<&str> = from_dir.split('/').filter(|s| !s.is_empty()).collect();
     let to: Vec<&str> = target.split('/').filter(|s| !s.is_empty()).collect();
@@ -393,7 +345,6 @@ fn link(from_dir: &str, target: &str) -> String {
     let mut parts = vec![".."; from.len() - shared];
     parts.extend(&to[shared..]);
     let path = parts.join("/");
-    // A space or a bracket would end a bare destination early.
     if path.contains([' ', '(', ')']) {
         format!("<{path}>")
     } else {
@@ -401,8 +352,6 @@ fn link(from_dir: &str, target: &str) -> String {
     }
 }
 
-/// `dir` joined with the relative `path`, `.` and `..` worked out; `None`
-/// when it climbs out of the content folder.
 fn normalize(dir: &str, path: &str) -> Option<String> {
     let mut parts: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
     for part in path.split('/') {
@@ -417,16 +366,6 @@ fn normalize(dir: &str, path: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// The folder a content-relative name is in, `""` at the top.
-fn dir_of(name: &str) -> &str {
-    name.rsplit_once('/').map_or("", |(dir, _)| dir)
-}
-
-/// The binder a content-relative name is in, `""` at the top.
-fn binder_of(name: &str) -> &str {
-    name.split_once('/').map_or("", |(binder, _)| binder)
-}
-
 fn has_scheme(source: &str) -> bool {
     source.split_once(':').is_some_and(|(scheme, _)| {
         scheme.len() > 1
@@ -436,27 +375,6 @@ fn has_scheme(source: &str) -> bool {
     })
 }
 
-fn percent_decode(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let escaped = (bytes[i] == b'%')
-            .then(|| value.get(i + 1..i + 3))
-            .flatten()
-            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
-        if let Some(byte) = escaped {
-            out.push(byte);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// The extension for a picture's bytes, by their signature.
 fn sniff(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("png")
@@ -471,7 +389,6 @@ fn sniff(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// A file name made safe and short: lower case letters, digits and dashes.
 fn slug(hint: &str) -> String {
     let stem = Path::new(hint)
         .file_stem()
@@ -587,7 +504,6 @@ mod tests {
         let file = root.join("Novel").join(link.trim_start_matches("../"));
         assert_eq!(std::fs::read(&file).unwrap(), PNG);
 
-        // The same bytes again: the same file, nothing new.
         let again = save(root, "Novel/Other.md", PNG, "My Harbour (dawn).png").unwrap();
         assert_eq!(again, link.trim_start_matches("../"));
         assert_eq!(
@@ -629,7 +545,6 @@ mod tests {
         std::fs::write(root.join("Novel/Images/a.png"), PNG).unwrap();
         let text = "Hi ![a](../Images/a.png \"t\") and ![w](https://x.org/w.png)\n";
 
-        // Deeper in the same binder: only the path changes.
         let moved = relink(
             root,
             "Novel/Part 1/Scene.md",
@@ -643,7 +558,6 @@ mod tests {
             "Hi ![a](../../Images/a.png \"t\") and ![w](https://x.org/w.png)\n"
         );
 
-        // Into another binder: the picture is copied there.
         let moved = relink(
             root,
             "Novel/Part 1/Scene.md",
@@ -655,7 +569,6 @@ mod tests {
         assert!(moved.starts_with("Hi ![a](Images/a.png \"t\")"), "{moved}");
         assert!(root.join("Other Book/Images/a.png").exists());
 
-        // A folder renamed around it: nothing to change.
         assert_eq!(
             relink(
                 root,

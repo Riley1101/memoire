@@ -34,13 +34,9 @@ use memoire_gpui::{icons, theme};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
-/// Where the page keeps the app's settings (theme, writing preferences).
 const SETTINGS_KEY: &str = "memoire:settings";
 const LIBRARY: &str = "/library";
 const HISTORY: &str = "/history";
-/// The writings an empty library starts with: a hello, a long essay, a
-/// story's first chapter and a binder of two short screenplays, so there is
-/// something to read, and to try the editor on.
 const SAMPLES: [(&str, &str); 5] = [
     ("Welcome.md", include_str!("library/Welcome.md")),
     (
@@ -69,13 +65,10 @@ extern "C" {
 }
 
 thread_local! {
-    /// The running app and its one window, once `start` has opened it.
     static APP: RefCell<Option<(AsyncApp, WindowHandle<Shell>)>> = const { RefCell::new(None) };
-    /// A save to IndexedDB is on its way.
     static SAVING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The disk as IndexedDB kept it.
 async fn read_disk() -> Result<(), String> {
     let records: js_sys::Array = load_disk()
         .await
@@ -95,8 +88,6 @@ async fn read_disk() -> Result<(), String> {
     Ok(())
 }
 
-/// After the app changes its disk: keeps the changes, once the app is done
-/// with them. Saves run in turn, IndexedDB keeping their order.
 fn keep_changes() {
     if SAVING.replace(true) {
         return;
@@ -128,7 +119,6 @@ fn keep_changes() {
             return;
         }
         if let Err(error) = save_disk(changes).await {
-            // Kept in memory still: tried again with the next save.
             disk::not_kept(paths);
             let error = error
                 .dyn_ref::<js_sys::Error>()
@@ -141,15 +131,13 @@ fn keep_changes() {
                     toast::show(
                         Toast::error("Couldn't save in this browser").description(error),
                         cx,
-                    )
+                    );
                 });
             }
         }
     });
 }
 
-/// A library to start in: the first time, the sample writings. And
-/// what the last visit's picker and exports left is cleared.
 fn prepare_disk() -> std::io::Result<()> {
     for scratch in [memoire_gpui::files::UPLOADS, "/downloads"] {
         if disk::is_dir(scratch) {
@@ -160,7 +148,6 @@ fn prepare_disk() -> std::io::Result<()> {
         disk::create_dir_all(LIBRARY)?;
         for (name, text) in SAMPLES {
             let path = Path::new(LIBRARY).join(name);
-            // A sample in a binder needs the binder first.
             if let Some(folder) = path.parent() {
                 disk::create_dir_all(folder)?;
             }
@@ -170,7 +157,6 @@ fn prepare_disk() -> std::io::Result<()> {
     disk::create_dir_all(HISTORY)
 }
 
-/// The settings the page kept last time, saved back after every change.
 fn settings() -> Store {
     let storage = web_sys::window().and_then(|window| window.local_storage().ok().flatten());
     let values: BTreeMap<String, String> = storage
@@ -188,7 +174,6 @@ fn settings() -> Store {
     )
 }
 
-/// Runs `update` on the shell, inside the app.
 fn with_shell<R>(
     update: impl FnOnce(&mut Shell, &mut Window, &mut gpui::Context<Shell>) -> R,
 ) -> Result<R, JsError> {
@@ -199,15 +184,9 @@ fn with_shell<R>(
         .map_err(|error| JsError::new(&format!("{error:#}")))
 }
 
-/// Starts the app, its canvas filling `mount` (or the page's body), which
-/// the page lays out. Resolves once the app is showing. A browser that
-/// can't draw with WebGPU or WebGL 2 is told so in the page, and this never
-/// resolves.
 #[wasm_bindgen]
 pub fn start(mount: Option<web_sys::Element>) -> js_sys::Promise {
     wasm_bindgen_futures::future_to_promise(async move {
-        // Two tabs, each with its own copy of the library, would write over
-        // each other's: the first has it.
         if !claim_disk().await.is_truthy() {
             return Err(JsError::new(
                 "Memoire is already open in another tab. Close that tab to write here.",
@@ -226,8 +205,6 @@ pub fn start(mount: Option<web_sys::Element>) -> js_sys::Promise {
 async fn launch(mount: Option<web_sys::Element>) -> Result<(), String> {
     gpui_platform::web_init();
     let (ready, launched) = futures_channel::oneshot::channel::<Result<(), String>>();
-    // One thread, and the browser's fonts for what the bundled ones lack:
-    // emoji, and Chinese, Japanese and Korean writing.
     let platform = gpui_platform_web::WebPlatform::new_with_backend_and_font_fallback(
         false,
         gpui_platform_web::WebBackendPreference::Auto,
@@ -242,10 +219,6 @@ async fn launch(mount: Option<web_sys::Element>) -> Result<(), String> {
                 Some(Path::new(HISTORY)),
                 cx,
             );
-            // What the desktop finds among the system's fonts: the paper's ❧,
-            // ✓, and the keys in shortcut hints (⌘ ⌥ ⇧ ⌫ ⌦ from Noto Sans
-            // Symbols 2; ↵ ↩ ⇥ ⋯ and the arrows from Noto Sans Math), each
-            // cut to those characters (OFL.txt beside them).
             cx.text_system()
                 .add_fonts(vec![
                     Cow::Borrowed(include_bytes!(
@@ -255,7 +228,6 @@ async fn launch(mount: Option<web_sys::Element>) -> Result<(), String> {
                 ])
                 .ok();
             let opened = cx.open_window(WindowOptions::default(), move |window, cx| {
-                // "System" follows the browser going light or dark.
                 window
                     .observe_window_appearance(|_, cx| theme::refresh(cx))
                     .detach();
@@ -281,8 +253,6 @@ async fn launch(mount: Option<web_sys::Element>) -> Result<(), String> {
         .unwrap_or_else(|_| Err("Memoire stopped before it opened.".into()))
 }
 
-/// The page going out of sight (another tab, the window closing) saves
-/// the open writing at once, not when its autosave would have.
 fn save_when_hidden() {
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
         return;
@@ -306,8 +276,6 @@ fn save_when_hidden() {
     save.forget();
 }
 
-/// Moves GPUI's canvas, which it puts at the end of the body, into `mount`.
-/// Pointer positions are read relative to the canvas, so it works anywhere.
 fn mount_canvas(mount: Option<&web_sys::Element>) -> Result<(), String> {
     let Some(mount) = mount else { return Ok(()) };
     let canvas = web_sys::window()
@@ -320,8 +288,6 @@ fn mount_canvas(mount: Option<&web_sys::Element>) -> Result<(), String> {
         .map_err(|_| "Memoire couldn't move its canvas into the page.".to_string())
 }
 
-/// Opens files dropped on the page, as the desktop opens what it's handed:
-/// a writing from the library as itself, anything else in import.
 #[wasm_bindgen(js_name = openFiles)]
 pub fn open_files(files: Vec<web_sys::File>) -> js_sys::Promise {
     wasm_bindgen_futures::future_to_promise(async move {
@@ -333,9 +299,6 @@ pub fn open_files(files: Vec<web_sys::File>) -> js_sys::Promise {
     })
 }
 
-/// Opens a writing in the library by its path inside it, such as
-/// `"Salt.md"`. A writing that isn't there (renamed, deleted) leaves the
-/// app where it is.
 #[wasm_bindgen(js_name = openWriting)]
 pub fn open_writing(path: String) -> Result<(), JsError> {
     let path = Path::new(LIBRARY).join(path);

@@ -11,11 +11,8 @@ use gpui::{AssetSource, SharedString, Styled, Svg, px, svg};
 
 pub use lucide::IconName;
 
-/// Lucide's default size and stroke.
 const SIZE: f32 = 24.;
 
-/// An icon `size` px square with Lucide's `strokeWidth`; colour it with
-/// `text_color`, as `currentColor` follows the text colour in the web app.
 pub fn icon(name: IconName, size: f32, stroke_width: f32) -> Svg {
     svg()
         .path(format!("icons/{}@{stroke_width}.svg", name.name()))
@@ -23,7 +20,6 @@ pub fn icon(name: IconName, size: f32, stroke_width: f32) -> Svg {
         .flex_none()
 }
 
-/// The app's assets: the icons, built on request.
 pub struct Assets;
 
 impl AssetSource for Assets {
@@ -36,7 +32,6 @@ impl AssetSource for Assets {
     }
 }
 
-/// `icons/<name>@<stroke>.svg` as an SVG document.
 fn icon_svg(path: &str) -> Option<String> {
     let (name, stroke) = path
         .strip_prefix("icons/")?

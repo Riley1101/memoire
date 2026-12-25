@@ -15,7 +15,6 @@ use crate::shell;
 use crate::theme::{self, Theme};
 use crate::ui::Chrome;
 
-/// The writer is done with the sheet.
 pub struct Close;
 
 pub struct Shortcuts {
@@ -38,18 +37,19 @@ impl Shortcuts {
     }
 }
 
-/// A row's keys: an action's binding, or keys that aren't one action.
 enum Keys {
     Action(Box<dyn Action>),
     Text(&'static str),
 }
 
-fn act(label: &'static str, action: impl Action) -> (&'static str, Keys) {
+type Row = (&'static str, Keys);
+type Section = (&'static str, Vec<Row>);
+
+fn act(label: &'static str, action: impl Action) -> Row {
     (label, Keys::Action(Box::new(action)))
 }
 
-/// The sheet's columns, each a list of headed sections.
-fn columns(screenplays: bool) -> [Vec<(&'static str, Vec<(&'static str, Keys)>)>; 3] {
+fn columns(screenplays: bool) -> [Vec<Section>; 3] {
     let mut columns = [
         vec![
             (
@@ -202,7 +202,7 @@ impl Render for Shortcuts {
         let c = theme.colors();
         let screenplays = cx
             .try_global::<crate::store::Store>()
-            .is_some_and(|store| store.screenplays());
+            .is_some_and(super::store::Store::screenplays);
         let columns = columns(screenplays).map(|sections| {
             div()
                 .flex_1()
@@ -234,7 +234,6 @@ impl Render for Shortcuts {
             .occlude()
             .on_action(cx.listener(|_, _: &shell::Escape, _, cx| cx.emit(Close)))
             .on_action(cx.listener(|_, _: &shell::ShowShortcuts, _, cx| cx.emit(Close)))
-            // A press inside keeps the sheet; one on the scrim around closes it.
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .w(px(980.))
             .max_w_full()

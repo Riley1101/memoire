@@ -15,14 +15,12 @@ use gpui::{
 use std::ops::Range;
 
 impl EditorView {
-    /// The caret block's text as the input method sees it.
     fn input_text(&self) -> String {
         self.display_of(self.editor.selection().head.block)
             .map(|d| d.text)
             .unwrap_or_default()
     }
 
-    /// A UTF-16 range of `input_text` as display chars.
     fn chars_of(&self, range: &Range<usize>) -> Range<usize> {
         let text = self.input_text();
         text::utf16_to_char(&text, range.start)..text::utf16_to_char(&text, range.end)
@@ -33,8 +31,6 @@ impl EditorView {
         text::char_to_utf16(&text, range.start)..text::char_to_utf16(&text, range.end)
     }
 
-    /// Selects a display-char range of the caret block in the engine, ignoring
-    /// any composition, which isn't in the engine.
     fn select_display(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         let head = self.editor.selection().head;
         let Some(display) = self.display_of(head.block) else {
@@ -47,7 +43,6 @@ impl EditorView {
         }
     }
 
-    /// Clears the selection ahead of new text replacing it.
     fn delete_selection(&mut self, cx: &mut Context<Self>) {
         if !self.editor.selection().is_collapsed() {
             self.apply(EditorCommand::Delete(Direction::Backward), cx);
@@ -92,7 +87,6 @@ impl EntityInputHandler for EditorView {
                 let (a, h) = (selection.anchor.offset, selection.head.offset);
                 display.display_offset(a.min(h))..display.display_offset(a.max(h))
             }
-            // A selection across blocks: the input method only sees this block.
             _ => {
                 let head = display.display_offset(selection.head.offset);
                 head..head
@@ -110,14 +104,10 @@ impl EntityInputHandler for EditorView {
         display.composition.map(|range| self.utf16_of(range))
     }
 
-    /// A paste the platform hands over itself, as the browser's paste event:
-    /// the same as ⌘V. (The web build leaves ⌘V to the browser, as only the
-    /// event can read the clipboard there.)
     fn paste(&mut self, item: gpui::ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
         self.paste_item(Some(item), cx);
     }
 
-    /// The input method is done composing: what it has becomes text.
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.commit_composition(cx);
     }
@@ -130,8 +120,6 @@ impl EntityInputHandler for EditorView {
         cx: &mut Context<Self>,
     ) {
         let marked = self.marked_text_range_chars();
-        // Replacing the composition is committing it; anything else first
-        // selects what it replaces.
         let target = range.map(|r| self.chars_of(&r));
         self.composition = None;
         if let Some(target) = target.filter(|t| Some(t) != marked.as_ref()) {
@@ -139,7 +127,6 @@ impl EntityInputHandler for EditorView {
         }
         let mut typed = text.chars();
         let rule = match (typed.next(), typed.next(), &marked) {
-            // One keystroke, not an input method's commit: it may be a rule.
             (Some(character), None, None) => self.typing_rule(character, cx),
             _ => None,
         };
@@ -162,8 +149,6 @@ impl EntityInputHandler for EditorView {
         cx: &mut Context<Self>,
     ) {
         if self.composition.is_none() {
-            // A composition starting over existing text (a selection, or text
-            // the input method is reconverting) replaces it.
             if let Some(range) = range {
                 let target = self.chars_of(&range);
                 self.select_display(target, cx);
@@ -181,8 +166,6 @@ impl EntityInputHandler for EditorView {
         cx.notify();
     }
 
-    /// Where a range is on screen, for the candidate window. Approximate once
-    /// the range wraps: the platform only needs somewhere to put the window.
     fn bounds_for_range(
         &mut self,
         range_utf16: Range<usize>,
@@ -259,7 +242,6 @@ mod tests {
         cx.add_window_view(|_, cx| EditorView::new(document, None, cx))
     }
 
-    /// The first block's text as the engine has it.
     fn text(view: &EditorView) -> String {
         let first = view.editor.document().blocks()[0].id;
         view.engine_text(first)
@@ -313,7 +295,6 @@ mod tests {
     fn platform_ranges_are_utf16(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, "a😀b\n");
         view.update_in(cx, |view, window, cx| {
-            // 😀 is two UTF-16 units: "b" is 3..4, and engine offset 2..3.
             view.set_selected_text_range(3..4, window, cx);
             let selection = view.editor.selection();
             assert_eq!((selection.anchor.offset, selection.head.offset), (2, 3));

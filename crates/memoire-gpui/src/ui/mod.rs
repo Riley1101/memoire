@@ -1,5 +1,6 @@
-//! The app's chrome, one helper per piece, so screens are assembled from the same parts: the `.well` a
-//! side panel sits in, the `.lifted` paper, `.tb-btn`s.
+//! The app's chrome, one helper per piece, so screens are assembled from the
+//! same parts: the well a side panel sits in, the lifted paper, toolbar
+//! buttons.
 
 pub mod field;
 pub mod text_layout;
@@ -13,7 +14,6 @@ use gpui::{
 use crate::icons::{IconName, icon};
 use crate::theme::{self, Appearance, RADIUS_XL, Theme};
 
-/// `color-mix(in oklch, <color> N%, transparent)`: the colour at N% alpha.
 pub fn mix(color: Hsla, percent: f32) -> Hsla {
     color.opacity(percent / 100.)
 }
@@ -36,7 +36,6 @@ pub fn shadow(
 }
 
 pub trait Chrome: Styled + Sized {
-    /// `.well`: the sunken tray side panels sit in.
     fn well(self, theme: &Theme) -> Self {
         let c = theme.colors();
         self.bg(c.well).shadow(vec![
@@ -46,7 +45,6 @@ pub trait Chrome: Styled + Sized {
         ])
     }
 
-    /// `.lifted`: the paper, raised off the desk.
     fn lifted(self, theme: &Theme) -> Self {
         let c = theme.colors();
         self.bg(c.page).shadow(vec![
@@ -55,11 +53,6 @@ pub trait Chrome: Styled + Sized {
         ])
     }
 
-    /// `.glass`: liquid glass. What's behind shows through, blurred and
-    /// made more colourful, under a thin tint that's lighter at the top, with
-    /// a bright rim and a soft shadow. Where the renderer can't blur yet
-    /// ([`BACKDROP_BLUR`]) the tint is solid, or the words behind would show
-    /// through.
     fn glass(self, theme: &Theme) -> Self {
         let c = theme.colors();
         let base: Hsla = c.glass_solid.into();
@@ -90,7 +83,6 @@ pub trait Chrome: Styled + Sized {
                 vec![shadow(0., 24., 60., -16., mix(black(), 60.), false)],
             ),
         };
-        // The light catching the top edge, and a faint glow inside.
         shadows.push(shadow(0., 1., 0., 0., highlight, true));
         shadows.push(shadow(0., 0., 24., 0., glow, true));
         let styled = self.border_1().border_color(rim).shadow(shadows);
@@ -105,7 +97,6 @@ pub trait Chrome: Styled + Sized {
         }
     }
 
-    /// `.raised`: a control standing up off its panel (`--riser`).
     fn raised(self, theme: &Theme) -> Self {
         let c = theme.colors();
         self.bg(c.riser).shadow(vec![
@@ -114,15 +105,12 @@ pub trait Chrome: Styled + Sized {
         ])
     }
 
-    /// The search field's well: the fill, pressed in by a soft inner shade.
-    /// Fields sit in it, and a button sinks into it when pressed or on.
     fn sunken(self, theme: &Theme) -> Self {
         let c = theme.colors();
         self.bg(c.fill)
             .shadow(vec![shadow(0., 1., 2., 0., c.well_shade, true)])
     }
 
-    /// `.meta`: small muted UI text, figures aligned.
     fn meta(self, theme: &Theme) -> Self {
         self.font_family(theme::system_ui())
             .text_size(px(12.))
@@ -132,13 +120,8 @@ pub trait Chrome: Styled + Sized {
 
 impl<E: Styled> Chrome for E {}
 
-/// Whether the renderer blurs what's behind glass (the wgpu renderer, on
-/// Linux and FreeBSD; Metal and Direct3D don't yet, see vendor/README.md).
 pub const BACKDROP_BLUR: bool = cfg!(any(target_os = "linux", target_os = "freebsd"));
 
-/// A button's surface: raised off its panel at rest, a shade lighter under
-/// the pointer, and sunk into the search field's well while pressed, or for
-/// good when `on`.
 fn pressable(button: gpui::Stateful<Div>, on: bool, theme: &Theme) -> gpui::Stateful<Div> {
     let c = theme.colors();
     let (fill, well_shade) = (c.fill, c.well_shade);
@@ -153,9 +136,6 @@ fn pressable(button: gpui::Stateful<Div>, on: bool, theme: &Theme) -> gpui::Stat
     button.raised(theme).hover(move |s| s.bg(lit)).active(sunk)
 }
 
-/// [`pressable`] for a bar floating over the page: flat at rest, so a row
-/// of them doesn't crowd it, raised under the pointer, sunk while pressed or
-/// when `on`.
 pub fn quiet(button: gpui::Stateful<Div>, on: bool, theme: &Theme) -> gpui::Stateful<Div> {
     let c = theme.colors();
     let (fill, well_shade, riser, lip) = (c.fill, c.well_shade, c.riser, c.well_lip);
@@ -175,8 +155,6 @@ pub fn quiet(button: gpui::Stateful<Div>, on: bool, theme: &Theme) -> gpui::Stat
         })
 }
 
-/// A rounded chip: a name, a status, a filter. Raised, and sunk when `on`.
-/// 24px tall; the caller adds its text and colours.
 pub fn chip(id: impl Into<ElementId>, on: bool, theme: &Theme) -> gpui::Stateful<Div> {
     let b = div()
         .id(id)
@@ -194,15 +172,11 @@ pub fn chip(id: impl Into<ElementId>, on: bool, theme: &Theme) -> gpui::Stateful
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// What a toolbar button shows.
 enum Glyph {
     Icon(IconName),
-    /// A few characters in the mono face: the find bar's "Aa", ".*".
     Text(SharedString),
 }
 
-/// `.tb-btn` holding a 16px icon at the toolbar's 1.7 stroke. An element
-/// itself, or `.render(theme)` where a theme is already at hand.
 #[derive(gpui::IntoElement)]
 pub struct ToolbarButton {
     id: ElementId,
@@ -234,7 +208,6 @@ pub fn tb_btn(
     }
 }
 
-/// A [`tb_btn`] showing a few characters instead of an icon.
 pub fn tb_text(
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
@@ -247,19 +220,16 @@ pub fn tb_text(
 }
 
 impl ToolbarButton {
-    /// 24px square, 14px icon: for a bar of small controls, like find's.
     pub fn small(mut self) -> Self {
         self.small = true;
         self
     }
 
-    /// Flat until the pointer is on it: for a bar floating over the page.
     pub fn quiet(mut self) -> Self {
         self.quiet = true;
         self
     }
 
-    /// Dimmed, and deaf to the pointer, when there's nothing to do.
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
@@ -270,7 +240,6 @@ impl ToolbarButton {
         self
     }
 
-    /// The icon in the accent: the screen's main thing to do.
     pub fn accent(mut self, accent: bool) -> Self {
         self.accent = accent;
         self
@@ -286,7 +255,6 @@ impl ToolbarButton {
         let l = theme.layout();
         let tip = self.tip.clone();
         let color = if self.accent { c.primary } else { c.foreground };
-        // As tall and as round as the search field, so the two line up.
         let (size, radius, glyph) = if self.small {
             (24., 6., 14.)
         } else {
@@ -343,14 +311,12 @@ impl gpui::RenderOnce for ToolbarButton {
     }
 }
 
-/// shadcn's `Tooltip.Content`, as the app styles it.
 pub struct Tooltip(pub SharedString);
 
 impl gpui::Render for Tooltip {
     fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         let theme = crate::theme::theme(cx);
         let c = theme.colors();
-        // inline-flex rounded-xl px-3 py-1.5 text-xs shadow-lg bg-foreground text-background
         div()
             .font_family(theme::system_ui())
             .text_size(px(12.))
@@ -368,7 +334,6 @@ impl gpui::Render for Tooltip {
     }
 }
 
-/// `.group-head`: the small label over an inset group.
 pub fn group_head(theme: &Theme, text: impl Into<SharedString>) -> Div {
     div()
         .pt(px(theme.layout().section_pad_top))
@@ -381,7 +346,6 @@ pub fn group_head(theme: &Theme, text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-/// `.inset-group`: rows on a card, a hairline between each.
 pub fn inset_group(theme: &Theme, rows: impl IntoIterator<Item = AnyElement>) -> Div {
     let c = theme.colors();
     let mut group = div()
@@ -389,8 +353,6 @@ pub fn inset_group(theme: &Theme, rows: impl IntoIterator<Item = AnyElement>) ->
         .flex_col()
         .bg(c.card)
         .rounded(px(theme.layout().radius_group))
-        // A border, not a ring shadow outside the box: a scrolling column
-        // the group touches would clip a ring at its edges.
         .border_1()
         .border_color(c.hair)
         .overflow_hidden();
@@ -403,7 +365,6 @@ pub fn inset_group(theme: &Theme, rows: impl IntoIterator<Item = AnyElement>) ->
     group
 }
 
-/// `.inset-row`: a label on the left, its control on the right.
 pub fn inset_row(theme: &Theme) -> Div {
     let l = theme.layout();
     div()
@@ -418,7 +379,6 @@ pub fn inset_row(theme: &Theme) -> Div {
         .text_color(theme.colors().foreground)
 }
 
-/// A setting's name, with a muted line explaining it when there is one.
 pub fn row_label(theme: &Theme, title: impl Into<SharedString>, hint: Option<&str>) -> Div {
     div()
         .flex_1()
@@ -435,7 +395,18 @@ pub fn row_label(theme: &Theme, title: impl Into<SharedString>, hint: Option<&st
         }))
 }
 
-/// The settings' toggle switch (`role="switch"`): the caller adds the click.
+pub fn field_well(field: &gpui::Entity<field::TextField>, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .h(px(28.))
+        .px(px(8.))
+        .rounded(px(6.))
+        .bg(theme.colors().fill)
+        .overflow_hidden()
+        .child(div().flex_1().min_w_0().child(field.clone()))
+}
+
 pub fn switch(id: impl Into<ElementId>, on: bool, theme: &Theme) -> gpui::Stateful<Div> {
     let c = theme.colors();
     div()
@@ -462,7 +433,6 @@ pub fn switch(id: impl Into<ElementId>, on: bool, theme: &Theme) -> gpui::Statef
         )
 }
 
-/// `.seg`: a capsule of choices, the chosen one a raised chip.
 pub fn segmented(theme: &Theme) -> Div {
     div()
         .flex()
@@ -473,7 +443,6 @@ pub fn segmented(theme: &Theme) -> Div {
         .sunken(theme)
 }
 
-/// One choice in a [`segmented`] capsule: the caller adds the click.
 pub fn seg_button(id: impl Into<ElementId>, pressed: bool, theme: &Theme) -> gpui::Stateful<Div> {
     let c = theme.colors();
     let button = div()
@@ -490,7 +459,6 @@ pub fn seg_button(id: impl Into<ElementId>, pressed: bool, theme: &Theme) -> gpu
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(c.muted_foreground);
     if pressed {
-        // The chosen one stands up out of the well.
         button.raised(theme).text_color(c.foreground)
     } else {
         let foreground = c.foreground;
@@ -498,7 +466,6 @@ pub fn seg_button(id: impl Into<ElementId>, pressed: bool, theme: &Theme) -> gpu
     }
 }
 
-/// A checkbox's box, ticked or not; the row it sits in takes the click.
 pub fn checkbox(on: bool, theme: &Theme) -> Div {
     let c = theme.colors();
     let tick = div()
@@ -525,19 +492,12 @@ pub fn checkbox(on: bool, theme: &Theme) -> Div {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum ButtonKind {
-    /// Filled with the accent: the thing to do here.
     Primary,
-    /// Raised off its panel: everything else.
     Secondary,
-    /// Text only until hovered, when it rises like the others.
     Ghost,
-    /// Filled red: a step that can't be taken back.
     Destructive,
 }
 
-/// shadcn's `Button size="sm"`, as the settings use it: an optional icon and
-/// a label, on the same surfaces as [`tb_btn`]. A disabled one is dimmed and
-/// doesn't answer the pointer; the caller leaves its click off.
 pub fn button(
     id: impl Into<ElementId>,
     glyph: Option<IconName>,
@@ -586,7 +546,6 @@ pub fn button(
     }
     let b = b.cursor_pointer();
     match filled {
-        // A coloured key: lit along its top edge, pressed in when held.
         Some((bg, _, hover)) => b
             .bg(bg)
             .shadow(vec![
@@ -600,8 +559,6 @@ pub fn button(
     }
 }
 
-/// A context menu's panel: the tile menu's and the writing's ⋯ menu. The
-/// caller adds the id, the close on a press outside, and its items.
 pub fn menu(theme: &Theme) -> Div {
     div()
         .w(px(200.))
@@ -612,7 +569,6 @@ pub fn menu(theme: &Theme) -> Div {
         .text_size(px(13.))
 }
 
-/// One item in a [`menu`]: its label and shortcut. The caller adds the click.
 pub fn menu_item(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -640,7 +596,6 @@ pub fn menu_item(
         )
 }
 
-/// The hairline before a [`menu`]'s destructive item.
 pub fn menu_rule(theme: &Theme) -> Div {
     div()
         .h(px(1.))

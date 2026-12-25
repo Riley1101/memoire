@@ -9,17 +9,12 @@ use gpui::{
 
 use crate::theme::{self, Theme};
 
-/// The folder's drawing box, in the units its shape is written in.
 const FOLDER_W: f32 = 220.;
 const FOLDER_H: f32 = 140.;
 
-/// How big a folder draws.
 pub const FOLDER_SIZE: (f32, f32) = (176., 112.);
-/// How big a page draws.
 pub const PAGE_SIZE: (f32, f32) = (104., 134.);
 
-/// What a page is drawn on: the card in light, a sheet a step above the
-/// panel in dark.
 fn paper(theme: &Theme) -> Hsla {
     let c = theme.colors();
     match theme.appearance {
@@ -28,7 +23,6 @@ fn paper(theme: &Theme) -> Hsla {
     }
 }
 
-/// A polygon with each corner rounded by its radius.
 fn rounded(
     points: &[(f32, f32)],
     radii: &[f32],
@@ -62,8 +56,6 @@ fn rounded(
     path
 }
 
-/// A rectangle turned by `degrees` about its top-left corner, as SVG's
-/// `translate(x y) rotate(r)` turns it.
 fn turned(x: f32, y: f32, w: f32, h: f32, degrees: f32) -> impl Fn(f32, f32) -> (f32, f32) {
     let (sin, cos) = degrees.to_radians().sin_cos();
     move |u, v| {
@@ -72,8 +64,6 @@ fn turned(x: f32, y: f32, w: f32, h: f32, degrees: f32) -> impl Fn(f32, f32) -> 
     }
 }
 
-/// An open folder in `colour`, with two pages showing over its back. `pages`
-/// is how many (an empty folder shows none).
 pub fn folder(colour: Hsla, theme: &Theme, pages: usize, badge: Option<String>) -> AnyElement {
     let c = theme.colors();
     let paper = paper(theme);
@@ -92,7 +82,6 @@ pub fn folder(colour: Hsla, theme: &Theme, pages: usize, badge: Option<String>) 
                     window.paint_path(path, color);
                 }
             };
-            // The back, its tab up on the left.
             paint(
                 rounded(
                     &[
@@ -109,7 +98,6 @@ pub fn folder(colour: Hsla, theme: &Theme, pages: usize, badge: Option<String>) 
                 back,
                 window,
             );
-            // The pages, each a little askew.
             for &(x, y, degrees) in [(58., 12., -8.), (100., 8., 6.)].iter().take(pages) {
                 let p = turned(x, y, 78., 96., degrees);
                 let corners = [p(0., 0.), p(78., 0.), p(78., 96.), p(0., 96.)];
@@ -128,7 +116,6 @@ pub fn folder(colour: Hsla, theme: &Theme, pages: usize, badge: Option<String>) 
                     paint(line, ink, window);
                 }
             }
-            // The front, lower on the left than the right.
             let front = [
                 (24., 48.),
                 (84., 48.),
@@ -183,8 +170,6 @@ pub fn folder(colour: Hsla, theme: &Theme, pages: usize, badge: Option<String>) 
         .into_any_element()
 }
 
-/// A sheet with its top-right corner folded down, the writing's title and
-/// opening words printed small on it.
 pub fn page(title: &str, opening: &str, theme: &Theme) -> AnyElement {
     let c = theme.colors();
     let paper = paper(theme);
@@ -203,7 +188,6 @@ pub fn page(title: &str, opening: &str, theme: &Theme) -> AnyElement {
                     window.paint_path(path, color);
                 }
             };
-            // A soft shadow under it: the sheet, offset, faint.
             for (dy, alpha) in [(3., 0.05), (1., 0.10)] {
                 let shade = move |x: f32, y: f32| at(x, y + dy);
                 paint(
@@ -213,7 +197,6 @@ pub fn page(title: &str, opening: &str, theme: &Theme) -> AnyElement {
                 );
             }
             paint(rounded(&sheet, &radii, at), paper, window);
-            // The folded-down corner.
             paint(
                 rounded(
                     &[(w - ear, 0.), (w - ear, ear), (w, ear)],
@@ -253,7 +236,6 @@ pub fn page(title: &str, opening: &str, theme: &Theme) -> AnyElement {
                 .text_color(c.muted_foreground)
                 .child(opening.to_string()),
         );
-    // The words fade out before the foot of the page.
     let fade = div()
         .absolute()
         .left_0()

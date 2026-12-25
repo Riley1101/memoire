@@ -15,7 +15,6 @@ use crate::trash::plural;
 use crate::ui::field::TextField;
 use crate::ui::{ButtonKind, Chrome, tb_btn};
 
-/// A small heading inside the page.
 fn label(theme: &Theme, text: impl Into<SharedString>) -> gpui::Div {
     div()
         .text_size(px(12.))
@@ -25,8 +24,6 @@ fn label(theme: &Theme, text: impl Into<SharedString>) -> gpui::Div {
 }
 
 impl CodexScreen {
-    /// The bar over an entry: back to the overview, Save while it has
-    /// changes, and ⋯.
     pub(super) fn entry_bar(
         &self,
         sheet: &Sheet,
@@ -53,7 +50,7 @@ impl CodexScreen {
                 }))
             })
         });
-        let more = self.opens(
+        let more = Self::opens(
             div().id("entry-more").child(
                 tb_btn("entry-more-button", IconName::Ellipsis, "More")
                     .pressed(self.menu.is_some_and(|(m, _)| m == Menu::More)),
@@ -98,7 +95,6 @@ impl CodexScreen {
             .into_any_element()
     }
 
-    /// "Character · in 9 of 12 chapters".
     fn about(&self, sheet: &Sheet) -> String {
         let mut line = kind_info(sheet.kind).0.to_string();
         if let Some(path) = sheet.path.as_deref()
@@ -115,8 +111,6 @@ impl CodexScreen {
         line
     }
 
-    /// The name, what it is and where, and the summary; and any question
-    /// about it (deleting, a rename to carry into the writing).
     fn entry_head(&self, sheet: &Sheet, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let c = theme.colors();
         let confirm = sheet.confirming.then(|| {
@@ -190,8 +184,6 @@ impl CodexScreen {
             .into_any_element()
     }
 
-    /// After a rename: which writings still use the old name, one sentence
-    /// changed to show it, and whether to change them all.
     fn rename_panel(
         &self,
         sheet: &Sheet,
@@ -222,7 +214,6 @@ impl CodexScreen {
             );
         }
         let example = r.example.as_ref().map(|sentence| {
-            // The sentence with the old name struck through and the new one beside it.
             let mut line = div()
                 .font_family(theme::SERIF)
                 .text_size(px(14.))
@@ -361,10 +352,7 @@ impl CodexScreen {
         tabs.into_any_element()
     }
 
-    /// A row of the sheet: a small label on the left, the words on the
-    /// right, and (on hover) a way to remove it.
     fn sheet_row(
-        &self,
         id: SharedString,
         left: AnyElement,
         right: &Entity<TextField>,
@@ -436,7 +424,7 @@ impl CodexScreen {
     fn sheet_tab(&self, sheet: &Sheet, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let c = theme.colors();
         let foreground = c.foreground;
-        let mut rows: Vec<AnyElement> = vec![self.sheet_row(
+        let mut rows: Vec<AnyElement> = vec![Self::sheet_row(
             "row-aliases".into(),
             "also called".into_any_element(),
             &sheet.aliases,
@@ -445,7 +433,7 @@ impl CodexScreen {
             cx,
         )];
         for (i, (key, value)) in sheet.fields.iter().enumerate() {
-            rows.push(self.sheet_row(
+            rows.push(Self::sheet_row(
                 format!("row-field-{i}").into(),
                 key.clone().into_any_element(),
                 value,
@@ -454,9 +442,8 @@ impl CodexScreen {
                 cx,
             ));
         }
-        // A connection reads the same way: "rival" on the left, who on the right.
         for (i, (to, kind)) in sheet.relationships.iter().enumerate() {
-            rows.push(self.sheet_row(
+            rows.push(Self::sheet_row(
                 format!("row-connection-{i}").into(),
                 kind.clone().into_any_element(),
                 to,
@@ -516,8 +503,6 @@ impl CodexScreen {
             .into_any_element()
     }
 
-    /// Drafting from the writing: the offer, the wait, then each suggestion
-    /// to keep or discard.
     fn draft_panel(
         &self,
         sheet: &Sheet,
@@ -531,7 +516,7 @@ impl CodexScreen {
             let empty = sheet.empty_fields(cx).len()
                 + usize::from(sheet.summary.read(cx).text().trim().is_empty());
             let mentions = self.study.total(path);
-            if empty == 0 || mentions == 0 || !crate::ai::available() {
+            if empty == 0 || mentions == 0 || !crate::ai::available(cx) {
                 return None;
             }
             return Some(
@@ -598,7 +583,7 @@ impl CodexScreen {
                                         )
                                         .on_click(
                                             cx.listener(move |screen, _, window, cx| {
-                                                screen.settle(i, true, window, cx)
+                                                screen.settle(i, true, window, cx);
                                             }),
                                         ),
                                     )
@@ -613,7 +598,7 @@ impl CodexScreen {
                                         )
                                         .on_click(
                                             cx.listener(move |screen, _, window, cx| {
-                                                screen.settle(i, false, window, cx)
+                                                screen.settle(i, false, window, cx);
                                             }),
                                         ),
                                     ),
@@ -711,7 +696,6 @@ impl CodexScreen {
                 .into_any_element();
         }
 
-        // How often each spelling is used.
         let mut spellings: Vec<(String, usize)> = Vec::new();
         for snippet in found.writings.iter().flat_map(|w| &w.snippets) {
             for part in snippet.parts.iter().filter(|p| p.hit) {
@@ -738,14 +722,13 @@ impl CodexScreen {
             .gap(px(18.))
             .child(div().meta(theme).child(line));
 
-        // Likely typos of the name: a line each, to fix or leave.
         let ignored = Self::ignored(cx);
         let link = |id: SharedString, text: String, colour: gpui::Hsla| {
             div()
                 .id(id)
                 .cursor_pointer()
                 .text_color(colour)
-                .hover(|s| s.underline())
+                .hover(gpui::Styled::underline)
                 .child(text)
         };
         let near: Vec<AnyElement> = found
@@ -784,7 +767,7 @@ impl CodexScreen {
                             "Leave it".into(),
                             c.muted_foreground.into(),
                         )
-                        .on_click(cx.listener(move |screen, _, _, cx| screen.ignore(&skip, cx))),
+                        .on_click(cx.listener(move |_, _, _, cx| Self::ignore(&skip, cx))),
                     )
                     .into_any_element()
             })
@@ -821,7 +804,6 @@ impl CodexScreen {
             );
             for (j, snippet) in writing.snippets.iter().enumerate() {
                 let fill = c.fill;
-                // The sentence as one paragraph, the name in it in bold.
                 let mut plain = String::new();
                 let mut highlights = Vec::new();
                 for part in &snippet.parts {

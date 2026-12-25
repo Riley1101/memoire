@@ -9,16 +9,13 @@
 
 use std::path::PathBuf;
 
-/// What the picker hands back: the chosen paths, or `None` if it was closed.
 pub type Picked = futures_channel::oneshot::Receiver<gpui::Result<Option<Vec<PathBuf>>>>;
 
-/// The system's file picker, or the browser's.
 #[cfg(not(target_family = "wasm"))]
 pub fn pick(options: gpui::PathPromptOptions, cx: &gpui::App) -> Picked {
     cx.prompt_for_paths(options)
 }
 
-/// Where exports go: Downloads, or home if there's none.
 #[cfg(not(target_family = "wasm"))]
 pub fn export_dir() -> Result<PathBuf, String> {
     dirs::download_dir()
@@ -26,14 +23,11 @@ pub fn export_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| "Could not find a Downloads folder".to_string())
 }
 
-/// An export, written: the desktop leaves it where it is.
 #[cfg(not(target_family = "wasm"))]
 pub fn deliver(_: &std::path::Path) {}
 
-/// Whether a file can be shown in its folder.
 pub const CAN_REVEAL: bool = cfg!(not(target_family = "wasm"));
 
-/// Whether the picker can pick a folder: a browser's hands over files.
 pub const CAN_PICK_FOLDERS: bool = cfg!(not(target_family = "wasm"));
 
 #[cfg(target_family = "wasm")]
@@ -50,24 +44,18 @@ mod web {
     use wasm_bindgen::JsCast;
     use wasm_bindgen::prelude::Closure;
 
-    /// Under here, the files the browser's picker hands over.
     pub const UPLOADS: &str = "/uploads";
 
     thread_local! {
         static PICKS: Cell<u32> = const { Cell::new(0) };
     }
 
-    /// The browser's file picker. A folder can't be picked: a browser hands
-    /// over only files.
     pub fn pick(options: PathPromptOptions, _: &App) -> Picked {
         let (sender, receiver) = futures_channel::oneshot::channel();
         let sender = Rc::new(RefCell::new(Some(sender)));
-        let answer = {
-            let sender = sender.clone();
-            move |result: gpui::Result<Option<Vec<PathBuf>>>| {
-                if let Some(sender) = sender.borrow_mut().take() {
-                    sender.send(result).ok();
-                }
+        let answer = move |result: gpui::Result<Option<Vec<PathBuf>>>| {
+            if let Some(sender) = sender.borrow_mut().take() {
+                sender.send(result).ok();
             }
         };
         let input = web_sys::window()
@@ -108,8 +96,6 @@ mod web {
         receiver
     }
 
-    /// Files the browser handed over (picked, or dropped on the page), put
-    /// on the disk in a folder of their own: their paths there.
     pub async fn upload(files: Vec<web_sys::File>) -> gpui::Result<Vec<PathBuf>> {
         let n = PICKS.get() + 1;
         PICKS.set(n);
@@ -128,13 +114,10 @@ mod web {
         Ok(paths)
     }
 
-    /// Where exports are written, before the browser downloads them.
     pub fn export_dir() -> Result<PathBuf, String> {
         Ok(PathBuf::from("/downloads"))
     }
 
-    /// An export, written: given to the browser to download, then gone from
-    /// the disk, the download being the copy.
     pub fn deliver(path: &Path) {
         if let Err(error) = download(path) {
             web_sys::console::error_1(&format!("memoire: can't download: {error}").into());
@@ -161,7 +144,6 @@ mod web {
         link.set_href(&url);
         link.set_download(&name);
         link.click();
-        // Once the download has its bytes.
         let revoke = Closure::once_into_js(move || {
             web_sys::Url::revoke_object_url(&url).ok();
         });

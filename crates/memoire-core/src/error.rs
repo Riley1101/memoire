@@ -1,21 +1,22 @@
+//! The errors each part of the backend can fail with. Their messages are
+//! shown to the user as they are.
+
 use thiserror::Error;
 
 #[derive(Error, Debug)]
+#[non_exhaustive]
 pub enum FileError {
-    #[error("File I/O error")]
+    #[error(transparent)]
     Io(#[from] std::io::Error),
 
-    #[error("Home dir Directory not found")]
+    #[error("Could not find your home folder")]
     HomeDirNotFound,
 
-    #[error("Content conversion error: {0}")]
-    ContentConversionError(String),
+    #[error("Could not read the trash entry: {0}")]
+    Metadata(#[from] serde_json::Error),
 
-    #[error("File too large to read ({0} bytes, limit {1} bytes)")]
-    FileTooLarge(u64, u64),
-
-    #[error("Binder \"{0}\" is not empty and cannot be deleted")]
-    BinderNotEmpty(String),
+    #[error("File too large to read ({size} bytes, limit {limit} bytes)")]
+    TooLarge { size: u64, limit: u64 },
 
     #[error("\"{0}\" already exists")]
     AlreadyExists(String),
@@ -25,36 +26,20 @@ pub enum FileError {
 }
 
 #[derive(Error, Debug)]
-pub enum ConfigurationError {
-    #[error("File I/O error")]
+#[non_exhaustive]
+pub enum ConfigError {
+    #[error(transparent)]
     Io(#[from] std::io::Error),
 
-    #[error("YAML parsing error")]
+    #[error("The settings file is not valid YAML: {0}")]
     Yaml(#[from] serde_yaml::Error),
 
-    #[error("Error getting config yaml: {0}")]
-    FilePathError(#[from] FileError),
-}
-
-#[cfg(feature = "desktop")]
-#[derive(Error, Debug)]
-pub enum MemoryError {
-    #[cfg(feature = "desktop")]
-    #[error("SurrealDB error: {0}")]
-    SurrealDB(#[from] surrealdb::Error),
-
-    #[error("Error getting DB path: {0}")]
-    FilePathError(#[from] FileError),
-
-    #[cfg(feature = "desktop")]
-    #[error("Embedding error: {0}")]
-    Embedding(#[from] ProviderError),
-
-    #[error("Update error: Document Update or Insert Error: {0}")]
-    DocumentUpdateInsertError(String),
+    #[error(transparent)]
+    AppDir(#[from] FileError),
 }
 
 #[derive(Error, Debug)]
+#[non_exhaustive]
 pub enum ProviderError {
     #[cfg(feature = "desktop")]
     #[error("Network error: {0}")]
@@ -64,7 +49,10 @@ pub enum ProviderError {
     #[error("Keychain error: {0}")]
     Keyring(#[from] keyring::Error),
 
-    #[error("No OpenRouter API key configured")]
+    #[error("AI is turned off.")]
+    Disabled,
+
+    #[error("No OpenRouter API key is set.")]
     MissingApiKey,
 
     #[error("OpenRouter API error: {0}")]
@@ -73,6 +61,7 @@ pub enum ProviderError {
 
 #[cfg(feature = "desktop")]
 #[derive(Error, Debug)]
+#[non_exhaustive]
 pub enum GitError {
     #[error("Git error: {0}")]
     Git(#[from] git2::Error),
@@ -83,30 +72,28 @@ pub enum GitError {
     #[error("Keychain error: {0}")]
     Keyring(#[from] keyring::Error),
 
-    #[error("Not logged in to GitHub")]
-    NotLoggedIn,
-
-    #[error("No GitHub repository configured")]
-    NoRepoConfigured,
-
     #[error("GitHub device flow error: {0}")]
     DeviceFlow(String),
 
     #[error("Could not determine the remote repository's default branch")]
     NoRemoteBranch,
 
-    #[error("Local and remote history have diverged — push your local changes first")]
+    #[error("Local and remote history have diverged: push your local changes first")]
     DivergedHistory,
 
     #[error("GitHub API error: {0}")]
     GitHubApi(String),
 
-    #[error("File I/O error")]
+    #[error("Not signed in to GitHub.")]
+    NotSignedIn,
+
+    #[error(transparent)]
     Io(#[from] std::io::Error),
 }
 
 #[cfg(feature = "desktop")]
 #[derive(Error, Debug)]
+#[non_exhaustive]
 pub enum DropboxError {
     #[error("Network error: {0}")]
     Http(#[from] reqwest::Error),
@@ -114,19 +101,16 @@ pub enum DropboxError {
     #[error("Keychain error: {0}")]
     Keyring(#[from] keyring::Error),
 
-    #[error("File I/O error")]
+    #[error(transparent)]
     Io(#[from] std::io::Error),
 
-    #[error("Content directory error: {0}")]
+    #[error(transparent)]
     File(#[from] FileError),
 
     #[error("Not connected to Dropbox")]
     NotLoggedIn,
 
-    #[error("No Dropbox folder configured")]
-    NoFolderConfigured,
-
-    #[error("This build has no Dropbox app key — rebuild with DROPBOX_APP_KEY set")]
+    #[error("This build has no Dropbox app key: rebuild with DROPBOX_APP_KEY set")]
     NoAppKey,
 
     #[error("Dropbox login error: {0}")]
@@ -137,4 +121,136 @@ pub enum DropboxError {
 
     #[error("Dropbox API error: {0}")]
     Api(String),
+}
+
+#[derive(Error, Debug)]
+#[non_exhaustive]
+pub enum CodexError {
+    #[error("\"{name}\" is reserved for {used_for}. Choose another name for this folder.")]
+    Reserved {
+        name: &'static str,
+        used_for: &'static str,
+    },
+
+    #[error("\"{0}\" is not a valid path")]
+    InvalidPath(String),
+
+    #[error("\"{0}\" is not a binder")]
+    NotBinder(String),
+
+    #[error("A codex entry needs a name")]
+    Unnamed,
+
+    #[error("\"{0}\" is not a codex entry")]
+    NotEntry(String),
+
+    #[error("\"{0}\" is already in the codex")]
+    AlreadyExists(String),
+
+    #[error(transparent)]
+    File(#[from] FileError),
+
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Error, Debug)]
+#[non_exhaustive]
+pub enum ExportError {
+    #[error("Invalid writing name: {0}")]
+    InvalidName(String),
+
+    #[error("Invalid binder: {0}")]
+    InvalidBinder(String),
+
+    #[error("No binder named \"{0}\"")]
+    NoBinder(String),
+
+    #[error("Every writing was left out by the status filter.")]
+    NothingToExport,
+
+    #[error("Compile settings must be an object")]
+    SettingsNotObject,
+
+    #[error("Could not read {}: {source}", path.display())]
+    Read {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
+
+    #[error("Could not write {}: {source}", path.display())]
+    Write {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
+
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+
+    #[error("EPUB error: {0}")]
+    Epub(String),
+
+    #[error("DOCX error: {0}")]
+    Docx(String),
+
+    #[error("{0}")]
+    Pdf(String),
+}
+
+impl ExportError {
+    pub(crate) fn read(path: &std::path::Path) -> impl FnOnce(std::io::Error) -> Self {
+        |source| Self::Read {
+            path: path.to_owned(),
+            source,
+        }
+    }
+
+    pub(crate) fn write(path: &std::path::Path) -> impl FnOnce(std::io::Error) -> Self {
+        |source| Self::Write {
+            path: path.to_owned(),
+            source,
+        }
+    }
+}
+
+#[derive(Error, Debug)]
+#[non_exhaustive]
+pub enum ImportError {
+    #[error("Could not {action} {}: {source}", path.display())]
+    Io {
+        action: &'static str,
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
+
+    #[error("Unreadable Word document: {0}")]
+    Docx(String),
+
+    #[error("{0} is not a Word document")]
+    NotWord(String),
+
+    #[error("Unreadable Scrivener project: {0}")]
+    Scrivener(String),
+
+    #[error("{} has no .scrivx file; is it a Scrivener project?", .0.display())]
+    NoScrivx(std::path::PathBuf),
+
+    #[error("{0} isn't a format Memoire can import.")]
+    Unsupported(String),
+
+    #[error("Invalid destination: {0}")]
+    InvalidDestination(String),
+}
+
+impl ImportError {
+    pub(crate) fn io(
+        action: &'static str,
+        path: impl AsRef<std::path::Path>,
+    ) -> impl FnOnce(std::io::Error) -> Self {
+        move |source| Self::Io {
+            action,
+            path: path.as_ref().to_owned(),
+            source,
+        }
+    }
 }

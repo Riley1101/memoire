@@ -4,7 +4,7 @@
 //! and who is in which chapter), or one entry, read as a page and edited
 //! where it stands, with its mentions in the writing a tab away.
 //!
-//! An entry is saved when the writer leaves it, as the web app does, or with
+//! An entry is saved when the writer leaves it, or with
 //! Save (⌘S); one that can't be saved keeps them on it.
 //!
 //! Entries live as Markdown under `Codex/` (shared by every binder) and
@@ -31,7 +31,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::library::Library;
-use crate::store::Store;
+use crate::store::{Store, key};
 use crate::theme;
 use crate::toast::{self, Toast};
 use crate::trash::plural;
@@ -41,7 +41,6 @@ use sheet::{Draft, Sheet};
 
 pub(crate) use crate::kinds::{KINDS, kind_info};
 
-/// "once", "twice", "5 times".
 fn times(n: usize) -> String {
     match n {
         1 => "once".into(),
@@ -51,13 +50,10 @@ fn times(n: usize) -> String {
 }
 
 pub enum CodexEvent {
-    /// Back to where the writer came from.
     Close,
-    /// Open a writing that mentions an entry.
     Open(String),
 }
 
-/// An open entry's tabs.
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Sheet,
@@ -73,15 +69,10 @@ enum Menu {
     More,
 }
 
-/// What the binder's writings say about the codex, read off the main thread
-/// each time the entries or the writings change.
 #[derive(Default)]
 struct Study {
-    /// The binder's writings in book order: its chapters.
     chapters: Vec<String>,
-    /// Each entry's mentions in each chapter, by path.
     counts: HashMap<String, Vec<usize>>,
-    /// Names used often that no entry has.
     unknown: Vec<NameCandidate>,
 }
 
@@ -97,30 +88,24 @@ impl Study {
             .unwrap_or_else(|| vec![0; self.chapters.len()])
     }
 
-    /// "Ch 7", the way the presence grid numbers a chapter.
-    fn chapter(&self, i: usize) -> String {
+    fn chapter(i: usize) -> String {
         format!("Ch {}", i + 1)
     }
 
-    /// "Ch 7 · The Lantern Room".
     fn chapter_title(&self, i: usize) -> String {
         match self.chapters.get(i) {
             Some(name) => format!("Ch {} · {}", i + 1, crate::trash::label(name)),
-            None => self.chapter(i),
+            None => Self::chapter(i),
         }
     }
 }
 
-/// The open entry's mentions, sentence by sentence, and spellings of its
-/// name that look like typos.
 struct Mentions {
     path: String,
     writings: Vec<WritingMentions>,
     near: Vec<NearMiss>,
 }
 
-/// An entry renamed from `from` to `to`, and the writings that still say
-/// `from`, with how often and one sentence to show the change in.
 struct Renamed {
     path: String,
     from: String,
@@ -131,12 +116,9 @@ struct Renamed {
     example: Option<String>,
 }
 
-/// A suggestion for an entry: a kind other than the one it's filed as, or
-/// an empty part to fill.
 #[derive(Clone)]
 struct Suggestion {
     target: Target,
-    /// What's shown, and for the summary or a field, what's put in.
     value: String,
 }
 
@@ -148,7 +130,6 @@ enum Target {
 }
 
 impl Suggestion {
-    /// What it's for, above it.
     fn label(&self) -> String {
         match &self.target {
             Target::Kind(_) => "kind".into(),
@@ -158,10 +139,8 @@ impl Suggestion {
     }
 }
 
-/// The assistant drafting an entry's empty fields from its mentions.
 struct Drafting {
     path: String,
-    /// Reading the writing and asking; then what it suggests.
     suggestions: Option<Vec<Suggestion>>,
     _task: Option<Task<()>>,
 }
@@ -169,8 +148,6 @@ struct Drafting {
 pub struct CodexScreen {
     content_dir: PathBuf,
     library: Rc<Library>,
-    /// The binder whose codex shows, with the shared entries; none for the
-    /// shared codex on its own.
     binder: Option<String>,
     entries: Vec<Entry>,
     tab: Tab,
@@ -180,8 +157,6 @@ pub struct CodexScreen {
     studying: Option<Task<()>>,
     mentions: Option<Mentions>,
     finding: Option<Task<()>>,
-    /// The open menu, where it opens, and where the press that closed one
-    /// from outside was, so it doesn't reopen it.
     menu: Option<(Menu, Point<Pixels>)>,
     menu_closed_at: Option<Point<Pixels>>,
     renamed: Option<Renamed>,
@@ -243,16 +218,12 @@ impl CodexScreen {
         screen
     }
 
-    /// Reads the entries again, and what the writing says about them.
     fn reload(&mut self, cx: &mut Context<Self>) {
         match codex::list_entities(&self.content_dir, self.binder.as_deref()) {
             Ok(entries) => self.entries = entries,
             Err(error) => {
                 self.entries.clear();
-                toast::show(
-                    Toast::error("Couldn't read the codex").description(error),
-                    cx,
-                );
+                toast::error("Couldn't read the codex", error, cx);
             }
         }
         self.restudy(cx);
@@ -264,8 +235,6 @@ impl CodexScreen {
         self.restudy(cx);
     }
 
-    /// The binder's writings, in book order, with their files. The shared
-    /// codex on its own has none.
     fn chapters(&self) -> Vec<(String, PathBuf)> {
         let Some(binder) = &self.binder else {
             return Vec::new();
@@ -283,8 +252,6 @@ impl CodexScreen {
         .collect()
     }
 
-    /// Counts every entry's mentions, chapter by chapter, and looks for
-    /// names that have no entry; then the open entry's mentions.
     fn restudy(&mut self, cx: &mut Context<Self>) {
         let chapters = self.chapters();
         let entries = self.entries.clone();
@@ -302,7 +269,6 @@ impl CodexScreen {
         self.find_mentions(cx);
     }
 
-    /// The open entry's mentions, sentence by sentence.
     fn find_mentions(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.sheet.as_ref().and_then(|s| s.path.clone()) else {
             self.mentions = None;
@@ -334,23 +300,16 @@ impl CodexScreen {
         }));
     }
 
-    // ----- names to leave alone -------------------------------------------
-
     fn ignored(cx: &App) -> Vec<String> {
         ignored(cx)
     }
 
-    fn ignore(&mut self, word: &str, cx: &mut Context<Self>) {
+    fn ignore(word: &str, cx: &mut Context<Self>) {
         ignore(word, cx);
         cx.notify();
     }
 
-    // ----- the sheet -----------------------------------------------------
-
-    /// A text field for the sheet, which redraws (for Save) as it changes;
-    /// ↵ in a one-line field saves.
     fn sheet_field(
-        &self,
         placeholder: &str,
         text: &str,
         rows: Option<usize>,
@@ -377,10 +336,10 @@ impl CodexScreen {
         (field, subscription)
     }
 
-    fn sheet_for(&self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) -> Sheet {
+    fn sheet_for(entry: &Entry, window: &mut Window, cx: &mut Context<Self>) -> Sheet {
         let mut subscriptions = Vec::new();
         let mut make = |placeholder: &str, text: &str, rows, subscriptions: &mut Vec<_>| {
-            let (field, subscription) = self.sheet_field(placeholder, text, rows, window, cx);
+            let (field, subscription) = Self::sheet_field(placeholder, text, rows, window, cx);
             subscriptions.push(subscription);
             field
         };
@@ -403,7 +362,6 @@ impl CodexScreen {
             Some(10),
             &mut subscriptions,
         );
-        // The kind's usual fields that it doesn't have yet, empty.
         let mut pairs: Vec<(String, String)> = entry
             .fields
             .iter()
@@ -461,7 +419,7 @@ impl CodexScreen {
         if !self.save(cx) {
             return;
         }
-        self.sheet = Some(self.sheet_for(entry, window, cx));
+        self.sheet = Some(Self::sheet_for(entry, window, cx));
         self.tab = Tab::Sheet;
         self.menu = None;
         self.scroll.set_offset(point(px(0.), px(0.)));
@@ -470,7 +428,6 @@ impl CodexScreen {
         cx.notify();
     }
 
-    /// Opens the entry at `path` (content-relative), as a click on it would.
     pub fn show_entry(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(entry) = self.entries.iter().find(|e| e.path == path).cloned() {
             self.open_entry(&entry, window, cx);
@@ -493,13 +450,12 @@ impl CodexScreen {
         }
     }
 
-    /// A blank sheet of `kind`, its name field ready.
     fn start_new(&mut self, kind: EntityKind, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         if !self.save(cx) {
             return;
         }
-        let sheet = self.sheet_for(&self.blank("", kind), window, cx);
+        let sheet = Self::sheet_for(&self.blank("", kind), window, cx);
         sheet.name.focus_handle(cx).focus(window, cx);
         self.sheet = Some(sheet);
         self.tab = Tab::Sheet;
@@ -507,7 +463,6 @@ impl CodexScreen {
         cx.notify();
     }
 
-    /// Files a new entry for a name the writing uses, and opens it.
     fn add_name(
         &mut self,
         name: &str,
@@ -524,15 +479,10 @@ impl CodexScreen {
                 self.reload(cx);
                 self.open_entry(&saved, window, cx);
             }
-            Err(error) => toast::show(
-                Toast::error(format!("Couldn't add “{name}”")).description(error),
-                cx,
-            ),
+            Err(error) => toast::error(format!("Couldn't add “{name}”"), error, cx),
         }
     }
 
-    /// Saves the open sheet if it changed: whether it's safe to leave it —
-    /// saved, unchanged, or a new one with nothing in it.
     pub fn save(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(sheet) = &self.sheet else {
             return true;
@@ -542,9 +492,9 @@ impl CodexScreen {
             return true;
         }
         if draft.name.is_empty() {
-            toast::show(
-                Toast::error("Give this entry a name")
-                    .description("It needs one before it can be saved."),
+            toast::error(
+                "Give this entry a name",
+                "It needs one before it can be saved.",
                 cx,
             );
             return false;
@@ -560,7 +510,6 @@ impl CodexScreen {
                     sheet.path = Some(saved.path.clone());
                     sheet.saved = Draft::of(&saved);
                 }
-                // Filed under another binder: show that binder's codex.
                 if saved.scope.is_some() && saved.scope != self.binder {
                     self.binder = saved.scope.clone();
                 }
@@ -568,17 +517,12 @@ impl CodexScreen {
                 true
             }
             Err(error) => {
-                toast::show(
-                    Toast::error("Couldn't save the entry").description(error),
-                    cx,
-                );
+                toast::error("Couldn't save the entry", error, cx);
                 false
             }
         }
     }
 
-    /// The writings an entry's mentions are looked for in when it's renamed:
-    /// its binder's, or every writing for a shared entry.
     fn writings_for(&self, scope: Option<&str>) -> Vec<(String, PathBuf)> {
         match scope {
             Some(binder) => self
@@ -595,8 +539,6 @@ impl CodexScreen {
         }
     }
 
-    /// Looks, off the main thread, for writings that still use an entry's
-    /// old name, and a sentence to show the change in.
     fn find_renamed(&mut self, saved: &Entry, from: String, cx: &mut Context<Self>) {
         self.renamed = None;
         let writings = self.writings_for(saved.scope.as_deref());
@@ -644,8 +586,6 @@ impl CodexScreen {
         }));
     }
 
-    /// Changes `from` to `to` in `writings`, each saved as a new version so
-    /// its history can take it back: how many changed, and which couldn't be.
     fn rewrite(
         writings: &[(String, PathBuf)],
         from: &str,
@@ -666,7 +606,7 @@ impl CodexScreen {
             match memoire_core::disk::write(path, &fresh) {
                 Ok(()) => {
                     cx.update_global::<crate::versions::Versions, _>(|versions, _| {
-                        versions.record(name, &fresh)
+                        versions.record(name, &fresh);
                     });
                     changed += 1;
                 }
@@ -688,7 +628,6 @@ impl CodexScreen {
         }
     }
 
-    /// Changes the old name to the new one in every writing that still uses it.
     fn replace_renamed(&mut self, cx: &mut Context<Self>) {
         let Some(renamed) = self.renamed.take() else {
             return;
@@ -706,7 +645,6 @@ impl CodexScreen {
         cx.notify();
     }
 
-    /// Corrects a likely typo of the open entry's name wherever it's used.
     fn fix_near_miss(&mut self, near: &NearMiss, cx: &mut Context<Self>) {
         let writings: Vec<(String, PathBuf)> = near
             .writings
@@ -735,10 +673,7 @@ impl CodexScreen {
             match codex::delete_entity(&self.content_dir, path) {
                 Ok(()) => toast::show(Toast::success(format!("Deleted “{name}”.")), cx),
                 Err(error) => {
-                    toast::show(
-                        Toast::error("Couldn't delete the entry").description(error),
-                        cx,
-                    );
+                    toast::error("Couldn't delete the entry", error, cx);
                     self.sheet = Some(sheet);
                     cx.notify();
                     return;
@@ -750,7 +685,6 @@ impl CodexScreen {
         self.reload(cx);
     }
 
-    /// Esc: closes a menu or a question, then the entry, then the codex.
     fn back(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if self.menu.take().is_some() {
             cx.notify();
@@ -770,7 +704,6 @@ impl CodexScreen {
         }
     }
 
-    /// Back to the overview from an entry, once it's saved.
     fn close_entry(&mut self, cx: &mut Context<Self>) {
         if self.save(cx) {
             self.sheet = None;
@@ -787,7 +720,6 @@ impl CodexScreen {
         if sheet.kind == kind {
             return;
         }
-        // The old kind's empty template fields give way to the new one's.
         let old = kind_info(sheet.kind).2;
         let kept: Vec<(String, String)> = sheet
             .fields
@@ -810,8 +742,8 @@ impl CodexScreen {
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .chain(missing.into_iter().map(|k| (k, "")))
         {
-            let (key, a) = self.sheet_field("Field", k, None, window, cx);
-            let (value, b) = self.sheet_field("Not written yet", v, Some(1), window, cx);
+            let (key, a) = Self::sheet_field("Field", k, None, window, cx);
+            let (value, b) = Self::sheet_field("Not written yet", v, Some(1), window, cx);
             subscriptions.extend([a, b]);
             fields.push((key, value));
         }
@@ -823,15 +755,14 @@ impl CodexScreen {
         cx.notify();
     }
 
-    /// Adds a field named `key` to the open sheet: its value's editor.
     fn push_field(
         &mut self,
         key: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TextField> {
-        let (k, a) = self.sheet_field("Field", key, None, window, cx);
-        let (v, b) = self.sheet_field("Not written yet", "", Some(1), window, cx);
+        let (k, a) = Self::sheet_field("Field", key, None, window, cx);
+        let (v, b) = Self::sheet_field("Not written yet", "", Some(1), window, cx);
         if let Some(sheet) = &mut self.sheet {
             sheet.fields.push((k, v.clone()));
             sheet._subscriptions.extend([a, b]);
@@ -845,8 +776,8 @@ impl CodexScreen {
         } else {
             ("Field", "Not written yet")
         };
-        let (a, sa) = self.sheet_field(first, "", None, window, cx);
-        let (b, sb) = self.sheet_field(second, "", (!relationship).then_some(1), window, cx);
+        let (a, sa) = Self::sheet_field(first, "", None, window, cx);
+        let (b, sb) = Self::sheet_field(second, "", (!relationship).then_some(1), window, cx);
         a.focus_handle(cx).focus(window, cx);
         if let Some(sheet) = &mut self.sheet {
             if relationship {
@@ -859,11 +790,6 @@ impl CodexScreen {
         cx.notify();
     }
 
-    // ----- drafting with the assistant -------------------------------------
-
-    /// Asks the assistant to fill the open entry's empty fields (and its
-    /// summary, if it has none) from what the writing says. Nothing is kept
-    /// until the writer keeps it.
     fn draft_with_ai(&mut self, cx: &mut Context<Self>) {
         let Some(sheet) = &self.sheet else { return };
         let Some(path) = sheet.path.clone() else {
@@ -907,7 +833,6 @@ impl CodexScreen {
                     Ok(draft) => {
                         let draft = draft.keep_only(&keys, want_summary);
                         let mut suggestions = Vec::new();
-                        // First, as it changes which fields the sheet has.
                         if let Some(kind) = draft.other_kind(filed) {
                             suggestions.push(Suggestion {
                                 target: Target::Kind(kind),
@@ -924,7 +849,6 @@ impl CodexScreen {
                                 value: draft.summary,
                             });
                         }
-                        // In the sheet's order, not the model's.
                         for key in &keys {
                             if let Some((_, value)) = draft
                                 .fields
@@ -939,9 +863,9 @@ impl CodexScreen {
                         }
                         if suggestions.is_empty() {
                             screen.drafting = None;
-                            toast::show(
-                                Toast::error("Nothing to suggest")
-                                    .description("The writing doesn't say enough yet."),
+                            toast::error(
+                                "Nothing to suggest",
+                                "The writing doesn't say enough yet.",
                                 cx,
                             );
                         } else if let Some(drafting) = &mut screen.drafting {
@@ -951,10 +875,7 @@ impl CodexScreen {
                     }
                     Err(error) => {
                         screen.drafting = None;
-                        toast::show(
-                            Toast::error("Couldn't draft the entry").description(error),
-                            cx,
-                        );
+                        toast::error("Couldn't draft the entry", error, cx);
                     }
                 }
                 cx.notify();
@@ -969,8 +890,6 @@ impl CodexScreen {
         cx.notify();
     }
 
-    /// Puts a suggestion into the sheet (unsaved, like typing it), or drops
-    /// it; the draft closes with its last suggestion.
     fn settle(&mut self, index: usize, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(suggestion) = self
             .drafting
@@ -996,7 +915,6 @@ impl CodexScreen {
                             .find(|(k, _)| k.read(cx).text().trim().eq_ignore_ascii_case(key))
                             .map(|(_, v)| v.clone())
                     });
-                    // A new kind took its row away: the writer kept it all the same.
                     Some(row.unwrap_or_else(|| self.push_field(key, window, cx)))
                 }
             };
@@ -1028,9 +946,6 @@ impl CodexScreen {
         cx.notify();
     }
 
-    // ----- the list ------------------------------------------------------
-
-    /// The entries the sidebar lists: narrowed by what's typed, by name.
     fn visible(&self, cx: &App) -> Vec<&Entry> {
         let query = self.search.read(cx).text().trim().to_lowercase();
         let mut visible: Vec<&Entry> = self
@@ -1070,7 +985,6 @@ impl CodexScreen {
         cx.notify();
     }
 
-    /// ⌘S: the open entry saved.
     fn save_action(&mut self, _: &crate::editor::Save, _: &mut Window, cx: &mut Context<Self>) {
         self.save(cx);
     }
@@ -1079,9 +993,6 @@ impl CodexScreen {
         self.back(window, cx);
     }
 
-    // ----- menus ---------------------------------------------------------
-
-    /// The open menu, below where it was opened.
     fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (menu, at) = self.menu?;
         let theme = theme::theme(cx);
@@ -1160,7 +1071,6 @@ impl CodexScreen {
                 };
                 let tick = |on: bool| if on { "✓" } else { "" };
                 let found = sheet.match_mode != MatchMode::Off;
-                // Kind and scope open their own menu where this one was.
                 let then = |next: Menu| {
                     cx.listener(
                         move |screen: &mut Self,
@@ -1286,9 +1196,7 @@ impl CodexScreen {
         )
     }
 
-    /// Something that opens `menu` where it's pressed.
     fn opens(
-        &self,
         element: gpui::Stateful<gpui::Div>,
         menu: Menu,
         cx: &mut Context<Self>,
@@ -1296,17 +1204,15 @@ impl CodexScreen {
         element.cursor_pointer().on_mouse_down(
             MouseButton::Left,
             cx.listener(move |screen, event: &MouseDownEvent, _, cx| {
-                screen.toggle_menu(menu, event.position, cx)
+                screen.toggle_menu(menu, event.position, cx);
             }),
         )
     }
 }
 
-/// Names and spellings the writer said to leave alone (`codexIgnored`):
-/// not offered as new entries, nor as typos.
 pub(crate) fn ignored(cx: &App) -> Vec<String> {
     cx.global::<Store>()
-        .get("codexIgnored")
+        .get(key::CODEX_IGNORED)
         .and_then(|raw| serde_json::from_str(raw).ok())
         .unwrap_or_default()
 }
@@ -1317,10 +1223,9 @@ pub(crate) fn ignore(word: &str, cx: &mut App) {
         ignored.push(word.to_string());
     }
     let raw = serde_json::to_string(&ignored).unwrap_or_default();
-    cx.update_global::<Store, _>(|store, _| store.set("codexIgnored", raw));
+    cx.update_global::<Store, _>(|store, _| store.set(key::CODEX_IGNORED, raw));
 }
 
-/// The writings' text, where it can be read.
 fn read_all(writings: Vec<(String, PathBuf)>) -> Vec<(String, String)> {
     writings
         .into_iter()
@@ -1328,7 +1233,6 @@ fn read_all(writings: Vec<(String, PathBuf)>) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Each entry's mentions chapter by chapter, and names with no entry.
 fn study(entries: Vec<Entry>, texts: Vec<(String, String)>) -> Study {
     let chapters: Vec<String> = texts.iter().map(|(name, _)| name.clone()).collect();
     let unknown = codex::unknown_names(&entries, &texts, 3);
@@ -1362,7 +1266,6 @@ fn study(entries: Vec<Entry>, texts: Vec<(String, String)>) -> Study {
     }
 }
 
-/// The first sentence in `text` that names `from`, as plain text.
 fn first_sentence(from: &str, mode: MatchMode, name: &str, text: &str) -> Option<String> {
     let probe = Entry {
         path: "probe".into(),
@@ -1450,7 +1353,6 @@ impl Render for CodexScreen {
     }
 }
 
-/// A short id for something drawn once per entry.
 fn id_for(prefix: &str, key: &str) -> SharedString {
     format!("{prefix}-{key}").into()
 }

@@ -15,11 +15,8 @@ use crate::icons::{IconName, icon};
 use crate::theme;
 use crate::ui::Chrome;
 
-/// How long a toast stays: sonner's default.
 const SHOWN_FOR: Duration = Duration::from_millis(4000);
-/// After the pointer leaves the stack, how long the ones that were due stay.
 const GRACE: Duration = Duration::from_millis(1500);
-/// The most toasts on screen at once; older ones give way.
 const MOST: usize = 3;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -35,7 +32,6 @@ pub struct Toast {
     message: SharedString,
     description: Option<SharedString>,
     action: Option<(SharedString, Action)>,
-    /// Stays until it's closed or acted on, rather than going by itself.
     persistent: bool,
 }
 
@@ -58,16 +54,12 @@ impl Toast {
         Self::new(Kind::Error, message)
     }
 
-    /// Stays until it's closed or its button is pressed: for something the
-    /// writer should get round to, such as an update waiting for a restart.
     pub fn persistent(mut self) -> Self {
         self.persistent = true;
         self
     }
 
     pub fn description(mut self, text: impl Into<SharedString>) -> Self {
-        // System errors can end in a line break, which would draw as an
-        // empty last line.
         let text: SharedString = text.into();
         let trimmed = text.trim_end();
         self.description = Some(if trimmed.len() == text.len() {
@@ -78,7 +70,6 @@ impl Toast {
         self
     }
 
-    /// A button; pressing it closes the toast and then runs `f`.
     pub fn action(
         mut self,
         label: impl Into<SharedString>,
@@ -92,7 +83,6 @@ impl Toast {
 struct Shown {
     id: u64,
     toast: Toast,
-    /// Its time ran out while the pointer was over the stack.
     due: bool,
     _timer: Option<Task<()>>,
 }
@@ -107,7 +97,6 @@ pub struct Toasts {
 struct Host(Entity<Toasts>);
 impl Global for Host {}
 
-/// Makes the stack and lets [`show`] reach it.
 pub fn init(cx: &mut App) -> Entity<Toasts> {
     let toasts = cx.new(|_| Toasts {
         items: Vec::new(),
@@ -119,7 +108,10 @@ pub fn init(cx: &mut App) -> Entity<Toasts> {
     toasts
 }
 
-/// Raises a toast.
+pub fn error(title: impl Into<SharedString>, why: impl std::fmt::Display, cx: &mut App) {
+    show(Toast::error(title).description(why.to_string()), cx);
+}
+
 pub fn show(toast: Toast, cx: &mut App) {
     if let Some(host) = cx.try_global::<Host>() {
         let toasts = host.0.clone();
@@ -143,7 +135,6 @@ impl Toasts {
             due: false,
             _timer: timer,
         });
-        // The oldest give way.
         if self.items.len() > MOST {
             self.items.drain(..self.items.len() - MOST);
         }
@@ -162,8 +153,6 @@ impl Toasts {
 
     fn close(&mut self, id: u64, cx: &mut Context<Self>) {
         self.items.retain(|shown| shown.id != id);
-        // Gone from under the pointer, the stack hears no hover-out: without
-        // this the next toasts would wait for one forever.
         if self.items.is_empty() {
             self.hovered = false;
         }
@@ -195,8 +184,6 @@ impl Render for Toasts {
         let l = theme.layout();
         let mut stack = div()
             .id("toasts")
-            // The stack, not each toast, takes the pointer: a toast's own
-            // block would hide the hover the stack waits with.
             .occlude()
             .absolute()
             .bottom(px(20.))
@@ -215,7 +202,6 @@ impl Render for Toasts {
             };
             let action = toast.action.as_ref().map(|(label, f)| {
                 let f = f.clone();
-                // Text, not a filled button: a toast never outweighs the page.
                 let (hover, fill) = (c.primary_hover, c.fill);
                 div()
                     .id(("toast-action", id))
@@ -233,7 +219,6 @@ impl Render for Toasts {
                     .child(label.clone())
                     .on_click(cx.listener(move |toasts, _, window, cx| {
                         toasts.close(id, cx);
-                        // Run outside this update: the action may raise a toast.
                         let f = f.clone();
                         window.defer(cx, move |window, cx| f(window, cx));
                     }))
@@ -249,7 +234,7 @@ impl Render for Toasts {
                 .size(px(20.))
                 .rounded_full()
                 .invisible()
-                .group_hover(group.clone(), |s| s.visible())
+                .group_hover(group.clone(), gpui::Styled::visible)
                 .hover(move |s| s.bg(c.fill))
                 .cursor_pointer()
                 .child(icon(IconName::X, 12., 2.).text_color(muted))

@@ -15,8 +15,8 @@
 
 #[cfg(not(target_family = "wasm"))]
 pub use std::fs::{
-    canonicalize, copy, create_dir, create_dir_all, metadata, read, read_dir, read_to_string,
-    remove_dir, remove_dir_all, remove_file, rename, write, DirEntry, Metadata,
+    DirEntry, Metadata, canonicalize, copy, create_dir, create_dir_all, metadata, read, read_dir,
+    read_to_string, remove_dir, remove_dir_all, remove_file, rename, write,
 };
 
 #[cfg(not(target_family = "wasm"))]
@@ -36,12 +36,7 @@ mod real {
         path.as_ref().is_file()
     }
 
-    /// A file written whole or not at all: to a sibling temporary file
-    /// (hidden, so watchers and the library pass over it), flushed to disk,
-    /// then renamed over it.
     pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
-        // Through a symlink to the file it names, or the rename would put a
-        // plain file where the link was.
         let resolved = std::fs::canonicalize(path).ok();
         let path = resolved.as_deref().unwrap_or(path);
         let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
@@ -64,7 +59,6 @@ mod real {
         written
     }
 
-    /// A new file: an error, not an overwrite, if one is already there.
     pub fn write_new(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
         std::fs::OpenOptions::new()
             .write(true)
@@ -77,10 +71,47 @@ mod real {
 #[cfg(not(target_family = "wasm"))]
 pub use real::*;
 
-// Built for tests on the desktop too, so they can check it.
 #[cfg(any(target_family = "wasm", test))]
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 mod memory;
 
 #[cfg(target_family = "wasm")]
 pub use memory::*;
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use super::write_atomic;
+    use std::fs;
+
+    #[test]
+    fn write_atomic_replaces_the_file_and_leaves_nothing_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.md");
+        write_atomic(&path, "first").unwrap();
+        write_atomic(&path, "second").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "second");
+        let names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["a.md"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_writes_through_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("real.md");
+        let link = dir.path().join("link.md");
+        fs::write(&target, "old").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        write_atomic(&link, "new").unwrap();
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+    }
+}

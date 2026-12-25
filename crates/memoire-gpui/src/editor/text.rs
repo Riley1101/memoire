@@ -11,50 +11,34 @@ use editor_core::{Block, BlockKind, Inline, MarkSet};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Text the input method is still composing. It lives in the view only: the
-/// engine sees the result once it is committed, so a composition never leaves
-/// half-typed syllables in the document or its history.
 #[derive(Clone, Debug, Default)]
 pub struct Composition {
     pub text: String,
-    /// Where the input method's own caret sits inside `text`, in chars.
     pub selected: Option<Range<usize>>,
 }
 
-/// What a run of a block's text is, for the view to style.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Span {
     pub marks: MarkSet,
     pub link: bool,
-    /// The input method's uncommitted text.
     pub composing: bool,
 }
 
-/// Text drawn around a block's own, as CSS draws `::before`, `::after` and
-/// `text-indent`: shown, never in the document, and the caret can't enter it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Decoration {
     pub before: &'static str,
     pub after: &'static str,
 }
 
-/// One block's text as drawn.
 pub struct BlockDisplay {
     pub text: String,
-    /// Byte ranges into `text`, covering all of it in order.
     pub spans: Vec<(Range<usize>, Span)>,
-    /// Where a composition sits, in chars of `text`: it starts at the engine
-    /// offset it was typed at, and engine offsets after it shift by its length.
     pub composition: Option<Range<usize>>,
-    /// Chars of decoration before the block's own text.
     before: usize,
-    /// The block's own length, in engine offsets.
     len: usize,
 }
 
 impl BlockDisplay {
-    /// The block's text with `composition` spliced in at engine offset `at`,
-    /// inside `decoration`. `None` for a block that holds no text.
     pub fn of(
         block: &Block,
         composition: Option<(usize, &Composition)>,
@@ -115,7 +99,6 @@ impl BlockDisplay {
         self.composition = Some(start..start + comp.text.chars().count());
     }
 
-    /// Display chars for an engine offset.
     pub fn display_offset(&self, engine: usize) -> usize {
         let display = self.before + engine.min(self.len);
         match &self.composition {
@@ -124,8 +107,6 @@ impl BlockDisplay {
         }
     }
 
-    /// The engine offset for display chars; inside a composition, its start;
-    /// in the decoration, the nearest end of the block's own text.
     pub fn engine_offset(&self, display: usize) -> usize {
         let display = match &self.composition {
             Some(comp) if display >= comp.end => display - comp.len(),
@@ -136,7 +117,6 @@ impl BlockDisplay {
     }
 }
 
-/// A text block's text as the engine counts it: one char per offset.
 pub fn engine_text(block: &Block) -> Option<String> {
     Some(
         pieces(block, false)?
@@ -146,15 +126,11 @@ pub fn engine_text(block: &Block) -> Option<String> {
     )
 }
 
-/// What spellcheck passes over in a text block, as char ranges: code,
-/// links, and the whole of a code block.
 pub fn unchecked(block: &Block) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut at = 0;
     for (text, span) in pieces(block, false).unwrap_or_default() {
         let len = text.chars().count();
-        // Names, scene headings and transitions are capitals and proper
-        // nouns, not words a dictionary knows.
         if span.link
             || span.marks.contains(MarkSet::CODE)
             || matches!(block.kind, BlockKind::CodeBlock { .. })
@@ -170,9 +146,6 @@ pub fn unchecked(block: &Block) -> Vec<Range<usize>> {
     out
 }
 
-/// A block's runs. Atoms are one char each, so offsets line up with the
-/// engine: U+FFFC in the engine's text, and drawn, an image as a picture
-/// glyph (an image amid text can't be drawn in GPUI's shaped text).
 fn pieces(block: &Block, drawn: bool) -> Option<Vec<(String, Span)>> {
     let mut pieces = Vec::new();
     match &block.kind {
@@ -201,14 +174,12 @@ fn pieces(block: &Block, drawn: bool) -> Option<Vec<(String, Span)>> {
     Some(pieces)
 }
 
-/// Byte index of a char offset; past the end clamps to the end.
 pub fn char_to_byte(text: &str, chars: usize) -> usize {
     text.char_indices()
         .nth(chars)
         .map_or(text.len(), |(byte, _)| byte)
 }
 
-/// Char offset of a byte index, rounding down to a char boundary.
 pub fn byte_to_char(text: &str, byte: usize) -> usize {
     text.char_indices().take_while(|(b, _)| *b < byte).count()
 }
@@ -217,7 +188,6 @@ pub fn char_to_utf16(text: &str, chars: usize) -> usize {
     text.chars().take(chars).map(char::len_utf16).sum()
 }
 
-/// Char offset of a UTF-16 index; inside a surrogate pair rounds down.
 pub fn utf16_to_char(text: &str, utf16: usize) -> usize {
     let mut units = 0;
     for (index, ch) in text.chars().enumerate() {
@@ -229,8 +199,6 @@ pub fn utf16_to_char(text: &str, utf16: usize) -> usize {
     text.chars().count()
 }
 
-/// The grapheme boundary before `chars`, so an accent or an emoji with a
-/// modifier moves and deletes as the one character a writer sees.
 pub fn previous_grapheme(text: &str, chars: usize) -> usize {
     let byte = char_to_byte(text, chars);
     text[..byte]
@@ -247,7 +215,6 @@ pub fn next_grapheme(text: &str, chars: usize) -> usize {
         .map_or(chars, |g| chars + g.chars().count())
 }
 
-/// The start of the word at or before `chars`, skipping whitespace first.
 pub fn previous_word(text: &str, chars: usize) -> usize {
     let byte = char_to_byte(text, chars);
     text[..byte]
@@ -257,7 +224,6 @@ pub fn previous_word(text: &str, chars: usize) -> usize {
         .map_or(0, |(b, _)| byte_to_char(text, b))
 }
 
-/// The end of the word at or after `chars`, skipping whitespace first.
 pub fn next_word(text: &str, chars: usize) -> usize {
     let byte = char_to_byte(text, chars);
     text[byte..]
@@ -268,13 +234,10 @@ pub fn next_word(text: &str, chars: usize) -> usize {
         })
 }
 
-/// Words as `countWords` counts them (`Intl.Segmenter`'s word-like segments).
 pub fn word_count(text: &str) -> usize {
     text.unicode_words().count()
 }
 
-/// Words in a writing's Markdown, as near as the editor's count comes
-/// without parsing it: pictures and where links go aren't prose.
 pub fn markdown_word_count(markdown: &str) -> usize {
     static IMAGE: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"!\[[^\]]*\]\([^)]*\)").unwrap());
@@ -284,7 +247,6 @@ pub fn markdown_word_count(markdown: &str) -> usize {
     word_count(&TARGET.replace_all(&text, "]"))
 }
 
-/// The word around `chars`, for a double click.
 pub fn word_at(text: &str, chars: usize) -> Range<usize> {
     let byte = char_to_byte(text, chars);
     for (start, word) in text.split_word_bound_indices() {

@@ -1,6 +1,6 @@
 //! Codex names in the writing: each name or alias of an entry in the
 //! binder's codex (and the shared one) gets a light wash and an underline,
-//! as the web app's `deco-mention` does, when "Highlight codex names" is on.
+//! when "Highlight codex names" is on.
 //! ⌘-click (Ctrl elsewhere) on one opens its entry; resting the pointer on
 //! one shows a card about it.
 //!
@@ -23,7 +23,6 @@ use memoire_core::codex::{Entity, Matcher};
 
 use super::{EditorView, figure, range_rects, text};
 
-/// The entries a writing can mention, and what finds them.
 pub(super) struct Codex {
     entities: Vec<Entity>,
     matcher: Matcher,
@@ -36,13 +35,9 @@ impl Codex {
     }
 }
 
-/// A block's mentions: the block as they were found in it, and each one's
-/// char range in its text with the entry's index. Comparing the block costs
-/// less than building its text again to compare that.
 pub(super) type Mentioned = (Block, Vec<(Range<usize>, usize)>);
 
 impl EditorView {
-    /// The codex entries this writing's names are looked up in.
     pub fn set_codex(&mut self, entities: Vec<Entity>, cx: &mut gpui::Context<Self>) {
         self.codex = Some(std::rc::Rc::new(Codex::new(entities)));
         self.mentioned.borrow_mut().clear();
@@ -50,8 +45,6 @@ impl EditorView {
         cx.notify();
     }
 
-    /// The block's mentions, as char ranges in its engine text with the
-    /// entry's index. None in code, which names nothing.
     pub(super) fn mentions_in(&self, block: &Block) -> Vec<(Range<usize>, usize)> {
         let Some(codex) = &self.codex else {
             return Vec::new();
@@ -81,7 +74,6 @@ impl EditorView {
         found
     }
 
-    /// The entry named at `offset` in `block`, if one is.
     pub(super) fn mention_at(&self, block: &Block, offset: usize) -> Option<&Entity> {
         let codex = self.codex.as_ref()?;
         self.mentions_in(block)
@@ -91,8 +83,6 @@ impl EditorView {
     }
 }
 
-/// A mention drawn under its text: a wash over the letters and a thin
-/// line under them, in the text's own colour.
 pub(super) fn paint(
     window: &mut Window,
     layout: &TextLayout,
@@ -103,7 +93,6 @@ pub(super) fn paint(
 ) {
     let line_height = layout.line_height();
     for rect in range_rects(layout, range, bounds, line_height) {
-        // The letters' box, not the whole line: what CSS gives a span.
         let top = rect.center().y - px(font_size * 0.62);
         let letters = Bounds::new(
             point(rect.left(), top),
@@ -118,17 +107,12 @@ pub(super) fn paint(
     }
 }
 
-/// How long the pointer rests on a name before its card shows.
 const HOVER_DELAY: Duration = Duration::from_millis(350);
 
-/// A name under the pointer, and the card about its entry.
 pub(super) struct Hover {
     entity: usize,
-    /// The name's line as drawn, in window coordinates: the card hangs under it.
     rect: Bounds<Pixels>,
-    /// The pointer has rested on the name long enough.
     shown: bool,
-    /// The pointer is on the card, which keeps it open.
     on_card: bool,
     _timer: Task<()>,
 }
@@ -140,8 +124,6 @@ impl Hover {
 }
 
 impl EditorView {
-    /// The entries the writing's names are looked up in.
-    /// Whether there is a codex with anything in it.
     pub fn has_codex_entries(&self) -> bool {
         self.codex
             .as_ref()
@@ -154,8 +136,6 @@ impl EditorView {
             .map_or_else(Vec::new, |codex| codex.entities.clone())
     }
 
-    /// Each entry the writing names, with how often, most named first.
-    /// Counted once per revision: the scene panel asks on every frame.
     pub fn named_entries(&self) -> Vec<(Entity, usize)> {
         let Some(codex) = &self.codex else {
             return Vec::new();
@@ -181,8 +161,6 @@ impl EditorView {
         named
     }
 
-    /// The writing's text as it stands, a paragraph to a block. Kept for the
-    /// revision it was taken at.
     pub fn plain_text(&self) -> std::rc::Rc<str> {
         let revision = self.editor.revision();
         if let Some((at, text)) = &*self.plain.borrow()
@@ -203,7 +181,6 @@ impl EditorView {
         text
     }
 
-    /// The entry named under `at`, and where that line of the name is drawn.
     fn mention_hit(&self, at: Point<Pixels>) -> Option<(usize, Bounds<Pixels>)> {
         self.codex.as_ref()?;
         let position = self.position_at(at, None)?;
@@ -226,8 +203,6 @@ impl EditorView {
             })
     }
 
-    /// Follows the pointer over the writing: resting on a codex name shows
-    /// its card, leaving it (and the card) puts the card away.
     pub(super) fn hover_mentions(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let on = cx
             .global::<crate::store::Store>()
@@ -278,8 +253,6 @@ impl EditorView {
         }
     }
 
-    /// The card about the name the pointer rests on: who or what it is, a
-    /// line or two from its entry, and the way to the whole of it.
     pub(super) fn render_hover_card(
         &self,
         theme: &crate::theme::Theme,
@@ -325,7 +298,6 @@ impl EditorView {
                     }
                 }
             }))
-            // A click opens its sheet, as a ⌘/Ctrl-click on the name does.
             .cursor_pointer()
             .on_click(cx.listener(move |view, _, _, cx| {
                 view.hover = None;
@@ -363,7 +335,6 @@ impl EditorView {
                 anchored()
                     .attach(hover.rect, Anchor::BottomLeft)
                     .snap_to_window_with_margin(px(8.))
-                    // The gap is the card's, so the pointer crosses into it.
                     .child(div().pt(px(4.)).child(card)),
             )
             .with_priority(1)
@@ -402,7 +373,6 @@ mod tests {
         let counts = |cx: &mut gpui::VisualTestContext| {
             view.read_with(cx, |view, _| {
                 let named = view.named_entries();
-                // Asked again unchanged, the same answer.
                 assert_eq!(view.named_entries().len(), named.len());
                 named
                     .into_iter()
@@ -418,7 +388,6 @@ mod tests {
             "Aria and Aria.\n\nThen Aria."
         );
 
-        // A name typed in a block already counted.
         let first = view.read_with(cx, |v, _| v.editor.document().blocks()[0].id);
         let end = editor_core::Position::new(first, 14);
         view.update(cx, |view, cx| {
@@ -436,7 +405,6 @@ mod tests {
             "Aria and Aria. Aria\n\nThen Aria."
         );
 
-        // A new codex, with nothing else changed.
         let mut bren = aria();
         bren.name = "Then".into();
         bren.path = "Codex/Characters/Then.md".into();
@@ -456,7 +424,6 @@ mod tests {
         view.update(cx, |view, cx| view.set_codex(vec![aria()], cx));
         cx.run_until_parked();
 
-        // The middle of "Aria", and of "home", as drawn.
         let (on_name, off_name) = view.update(cx, |view, _| {
             let block = view.editor.document().blocks()[0].id;
             let layouts = view.layouts.borrow();
@@ -479,7 +446,7 @@ mod tests {
         cx.executor().advance_clock(HOVER_DELAY * 2);
         cx.run_until_parked();
         view.update(cx, |view, _| {
-            assert!(view.hover.as_ref().is_some_and(|h| h.shown))
+            assert!(view.hover.as_ref().is_some_and(|h| h.shown));
         });
 
         cx.simulate_mouse_move(off_name, None, Modifiers::none());

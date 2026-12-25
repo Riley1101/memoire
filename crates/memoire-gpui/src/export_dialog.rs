@@ -6,6 +6,9 @@
 //! `.compile.json`, so they travel with it. Both keep the
 //! shape 0.3 wrote, so earlier choices carry over.
 
+use memoire_core::export::{
+    ExportFormat, ExportItem, ExportRequest, MatterItem, MatterKind, PageSize,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -29,12 +32,12 @@ use crate::ui::{
     shadow,
 };
 
-/// The store key for the writer's own settings.
 const SETTINGS_KEY: &str = "export";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Format {
     id: &'static str,
+    format: ExportFormat,
     label: &'static str,
     tag: &'static str,
     tint: u32,
@@ -44,15 +47,16 @@ struct Format {
 const FORMATS: &[Format] = &[
     Format {
         id: "docx",
+        format: ExportFormat::Docx,
         label: "Word",
         tag: "DOC",
         tint: 0x3b6aa8,
         hint: "For agents, editors and Word or Pages.",
     },
-    // Typst, which typesets it, is the desktop's.
     #[cfg(feature = "desktop")]
     Format {
         id: "pdf",
+        format: ExportFormat::Pdf,
         label: "PDF",
         tag: "PDF",
         tint: 0xb4483c,
@@ -60,6 +64,7 @@ const FORMATS: &[Format] = &[
     },
     Format {
         id: "epub",
+        format: ExportFormat::Epub,
         label: "EPUB",
         tag: "EPUB",
         tint: 0x5f7b45,
@@ -67,6 +72,7 @@ const FORMATS: &[Format] = &[
     },
     Format {
         id: "html",
+        format: ExportFormat::Html,
         label: "Web page",
         tag: "HTML",
         tint: 0x5d6b80,
@@ -74,6 +80,7 @@ const FORMATS: &[Format] = &[
     },
     Format {
         id: "markdown",
+        format: ExportFormat::Markdown,
         label: "Markdown",
         tag: "MD",
         tint: 0x6f6457,
@@ -81,7 +88,6 @@ const FORMATS: &[Format] = &[
     },
 ];
 
-/// Chapter heading templates offered; anything else is "Custom…".
 const HEADING_PRESETS: [(&str, &str); 6] = [
     ("", "Folder names as they are"),
     ("Chapter {n}", "Chapter 1"),
@@ -91,8 +97,6 @@ const HEADING_PRESETS: [(&str, &str); 6] = [
     ("{n}", "1"),
 ];
 
-/// Front and back matter pages: kind, before the contents, label, and the
-/// placeholder in its text box (a new copyright page starts from it).
 const MATTER: [(&str, bool, &str, &str); 7] = [
     (
         "copyright",
@@ -126,20 +130,16 @@ const MATTER: [(&str, bool, &str, &str); 7] = [
 #[derive(Clone, Default)]
 struct MatterSlot {
     enabled: bool,
-    /// A writing used for the page instead of its text, content-relative.
     name: String,
 }
 
-/// What can be exported from here.
 struct Scope {
     label: String,
     path: String,
     file: bool,
 }
 
-/// What choosing a menu row does.
 type MenuAction = Box<dyn Fn(&mut ExportDialog, &mut Context<ExportDialog>)>;
-/// A menu row: its text, whether it's the current choice, and its action.
 type MenuOption = (String, bool, MenuAction);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -178,9 +178,7 @@ pub struct ExportDialog {
     author: Entity<TextField>,
     separator: Entity<TextField>,
     custom_heading: Entity<TextField>,
-    /// Each matter page's own text, in `MATTER` order.
     matter_text: Vec<Entity<TextField>>,
-    /// The chosen preset, or `None` for a custom template.
     heading: Option<usize>,
     writing_titles: bool,
     chapter_page_breaks: bool,
@@ -188,17 +186,12 @@ pub struct ExportDialog {
     running_head: bool,
     manuscript_format: bool,
     page_size: &'static str,
-    /// Statuses whose writings are left out, lower-cased.
     exclude_statuses: Vec<String>,
-    /// Content-relative paths of left-out folders and writings.
     excluded: HashSet<String>,
     matter: Vec<MatterSlot>,
     outline: Vec<Entry>,
-    /// Each writing's status in the scope, as written.
     status_of: HashMap<String, String>,
-    /// The binder whose `.compile.json` was read; nothing is saved before that.
     loaded_binder: Option<String>,
-    /// Book settings as last read or written, to skip saving when unchanged.
     book_snapshot: String,
     panel: Panel,
     menu: Option<Menu>,
@@ -208,8 +201,6 @@ pub struct ExportDialog {
 
 impl EventEmitter<ExportEvent> for ExportDialog {}
 
-/// The statuses the writer's export leaves out, for binders with none of
-/// their own.
 pub fn exclude_statuses(cx: &App) -> Vec<String> {
     cx.global::<Store>()
         .object(SETTINGS_KEY)
@@ -220,9 +211,6 @@ pub fn exclude_statuses(cx: &App) -> Vec<String> {
 }
 
 impl ExportDialog {
-    /// The dialog for `writing` (open, by name) or, from home, `dir` (a
-    /// binder). It offers the writing, then each folder above it up to its
-    /// binder, and starts on the whole binder.
     pub fn new(
         content_dir: PathBuf,
         writing: Option<&str>,
@@ -248,7 +236,7 @@ impl ExportDialog {
                 .filter(|w| w.name.starts_with(&prefix))
                 .count();
             let binder = !folder.contains('/');
-            let base = folder.rsplit('/').next().unwrap_or(folder);
+            let base = memoire_core::name::base(folder);
             scopes.push(Scope {
                 label: format!(
                     "{} — {base} ({count} {})",
@@ -258,7 +246,7 @@ impl ExportDialog {
                 path: folder.to_string(),
                 file: false,
             });
-            folder = folder.rsplit_once('/').map_or("", |(up, _)| up);
+            folder = memoire_core::name::dir(folder);
         }
 
         let field = |placeholder: &str, cx: &mut Context<Self>| {
@@ -291,7 +279,6 @@ impl ExportDialog {
             focus: cx.focus_handle(),
             content_dir,
             library: library.clone(),
-            // Offer the whole binder by default; a single writing is one click away.
             scope: scopes.iter().rposition(|s| !s.file).unwrap_or(0),
             scopes,
             format: 0,
@@ -323,8 +310,6 @@ impl ExportDialog {
         dialog.enter_scope(true, &library, cx);
         dialog
     }
-
-    // ----- settings ------------------------------------------------------
 
     fn load_settings(&mut self, cx: &mut Context<Self>) {
         let saved = cx.global::<Store>().object(SETTINGS_KEY);
@@ -372,7 +357,6 @@ impl ExportDialog {
         }
     }
 
-    /// Saves the writer's settings, and the book's when it was read.
     fn save_settings(&mut self, cx: &mut Context<Self>) {
         let writer = json!({
             "format": FORMATS[self.format].id,
@@ -397,10 +381,9 @@ impl ExportDialog {
 
     fn binder(&self) -> Option<String> {
         let scope = self.scope().filter(|s| !s.file)?;
-        Some(scope.path.split('/').next().unwrap_or_default().to_string())
+        Some(memoire_core::name::top(&scope.path).to_string())
     }
 
-    /// Book settings as `.compile.json` keeps them: paths relative to the binder.
     fn book_settings(&self, binder: &str, cx: &App) -> Value {
         let prefix = format!("{binder}/");
         let relative = |p: &str| p.strip_prefix(&prefix).map(str::to_string);
@@ -458,7 +441,6 @@ impl ExportDialog {
         }
     }
 
-    /// Reads the binder's book settings over the writer's.
     fn load_book(&mut self, binder: &str, cx: &mut Context<Self>) {
         self.matter = vec![MatterSlot::default(); MATTER.len()];
         self.excluded.clear();
@@ -516,10 +498,6 @@ impl ExportDialog {
         self.book_snapshot = self.book_settings(binder, cx).to_string();
     }
 
-    // ----- scope ---------------------------------------------------------
-
-    /// After the scope changed: the title follows it unless the writer typed
-    /// their own, the binder's book settings load, and its contents are read.
     fn enter_scope(&mut self, first: bool, library: &Library, cx: &mut Context<Self>) {
         let Some(scope) = self.scope() else { return };
         let (path, file) = (scope.path.clone(), scope.file);
@@ -532,11 +510,10 @@ impl ExportDialog {
         if file {
             return;
         }
-        let binder = path.split('/').next().unwrap_or_default().to_string();
+        let binder = memoire_core::name::top(&path).to_string();
         if self.loaded_binder.as_deref() != Some(binder.as_str()) {
             self.load_book(&binder, cx);
         }
-        // Each writing's status and manual order, from its front matter.
         let mut texts = HashMap::new();
         let prefix = format!("{path}/");
         for writing in &library.writings {
@@ -546,7 +523,7 @@ impl ExportDialog {
                 texts.insert(writing.name.clone(), text);
             }
         }
-        let folders = memoire_core::fs::list_folders(&self.content_dir).unwrap_or_default();
+        let folders = memoire_core::library::list_folders(&self.content_dir).unwrap_or_default();
         self.outline = manuscript::outline(
             library.writings.iter().map(|w| w.name.as_str()),
             folders.iter().map(String::as_str),
@@ -569,7 +546,6 @@ impl ExportDialog {
 
     fn choose_scope(&mut self, index: usize, library: &Library, cx: &mut Context<Self>) {
         let previous = self.scope().map(|s| manuscript::label_of(&s.path));
-        // Book settings of the binder being left are kept first.
         self.save_book(cx);
         self.scope = index;
         if previous.as_deref() == Some(self.title.read(cx).text())
@@ -581,9 +557,6 @@ impl ExportDialog {
         self.enter_scope(false, library, cx);
     }
 
-    // ----- contents ------------------------------------------------------
-
-    /// Writings used as front or back matter, with the page each fills.
     fn matter_use(&self) -> HashMap<&str, &'static str> {
         MATTER
             .iter()
@@ -618,8 +591,6 @@ impl ExportDialog {
         }
     }
 
-    // ----- exporting -----------------------------------------------------
-
     fn single(&self) -> bool {
         self.scope().is_some_and(|s| s.file)
     }
@@ -632,18 +603,24 @@ impl ExportDialog {
         matches!(FORMATS[self.format].id, "docx" | "pdf")
     }
 
-    fn request(&self, cx: &App) -> Option<Value> {
+    fn request(&self, cx: &App) -> Option<ExportRequest> {
         let scope = self.scope()?;
         let dir = !scope.file;
         let items = if scope.file {
-            vec![json!({ "kind": "document", "name": scope.path, "title": null })]
+            vec![ExportItem::Document {
+                name: scope.path.clone(),
+                title: None,
+            }]
         } else {
-            // Writings used as matter aren't repeated in the body.
             let mut excluded = self.excluded.clone();
-            excluded.extend(self.matter_use().keys().map(|k| k.to_string()));
+            excluded.extend(
+                self.matter_use()
+                    .keys()
+                    .map(std::string::ToString::to_string),
+            );
             manuscript::items(&self.outline, self.writing_titles, &excluded)
         };
-        let matter = |front: bool| -> Vec<Value> {
+        let matter = |front: bool| -> Vec<MatterItem> {
             if !dir {
                 return Vec::new();
             }
@@ -652,32 +629,42 @@ impl ExportDialog {
                 .zip(&self.matter)
                 .zip(&self.matter_text)
                 .filter(|(((_, f, ..), slot), _)| *f == front && slot.enabled)
-                .map(|(((kind, ..), slot), text)| {
-                    json!({
-                        "kind": kind,
-                        "text": text.read(cx).text(),
-                        "name": (!slot.name.is_empty()).then(|| slot.name.clone()),
-                    })
+                .map(|(((kind, ..), slot), text)| MatterItem {
+                    kind: matter_kind(kind),
+                    text: text.read(cx).text().to_string(),
+                    name: (!slot.name.is_empty()).then(|| slot.name.clone()),
                 })
                 .collect()
         };
-        Some(json!({
-            "format": FORMATS[self.format].id,
-            "title": self.title.read(cx).text().trim(),
-            "author": self.author.read(cx).text().trim(),
-            "items": items,
-            "scene_separator": self.separator.read(cx).text(),
-            "manuscript_format": self.manuscript_format,
-            "chapter_page_breaks": self.chapter_page_breaks,
-            "page_size": self.page_size,
-            "lang": language(),
-            "chapter_heading": if dir { self.heading_template(cx) } else { String::new() },
-            "exclude_statuses": if dir { self.exclude_statuses.clone() } else { Vec::new() },
-            "table_of_contents": dir && self.has_contents() && self.table_of_contents,
-            "running_head": self.has_running_head() && self.running_head,
-            "front_matter": matter(true),
-            "back_matter": matter(false),
-        }))
+        Some(ExportRequest {
+            format: FORMATS[self.format].format,
+            title: self.title.read(cx).text().trim().to_string(),
+            author: self.author.read(cx).text().trim().to_string(),
+            front_matter: matter(true),
+            back_matter: matter(false),
+            items,
+            scene_separator: self.separator.read(cx).text().to_string(),
+            manuscript_format: self.manuscript_format,
+            chapter_page_breaks: self.chapter_page_breaks,
+            page_size: if self.page_size == "letter" {
+                PageSize::Letter
+            } else {
+                PageSize::A4
+            },
+            lang: Some(language()),
+            chapter_heading: if dir {
+                self.heading_template(cx)
+            } else {
+                String::new()
+            },
+            exclude_statuses: if dir {
+                self.exclude_statuses.clone()
+            } else {
+                Vec::new()
+            },
+            table_of_contents: dir && self.has_contents() && self.table_of_contents,
+            running_head: self.has_running_head() && self.running_head,
+        })
     }
 
     fn run_export(&mut self, cx: &mut Context<Self>) {
@@ -687,9 +674,10 @@ impl ExportDialog {
         let Some(request) = self.request(cx) else {
             return;
         };
-        let has_document = request["items"]
-            .as_array()
-            .is_some_and(|items| items.iter().any(|i| i["kind"] == "document"));
+        let has_document = request
+            .items
+            .iter()
+            .any(|item| matches!(item, ExportItem::Document { .. }));
         if !has_document {
             self.status = Status::Failed(if self.outline.iter().any(|e| !e.folder) {
                 "Nothing to export: everything in this folder is left out.".into()
@@ -699,14 +687,6 @@ impl ExportDialog {
             cx.notify();
             return;
         }
-        let request: memoire_core::export::ExportRequest = match serde_json::from_value(request) {
-            Ok(request) => request,
-            Err(error) => {
-                self.status = Status::Failed(format!("Export failed: {error}"));
-                cx.notify();
-                return;
-            }
-        };
         self.save_settings(cx);
         self.menu = None;
         self.status = Status::Busy;
@@ -715,6 +695,7 @@ impl ExportDialog {
         let task = cx.background_spawn(async move {
             let out_dir = crate::files::export_dir()?;
             memoire_core::export::export(&request, &content_dir, &out_dir)
+                .map_err(|error| error.to_string())
         });
         cx.spawn(async move |dialog, cx| {
             let result = task.await;
@@ -734,7 +715,6 @@ impl ExportDialog {
         .detach();
     }
 
-    /// A press outside the dialog: closes it, unless an export is running.
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
         self.close(cx);
     }
@@ -758,7 +738,6 @@ impl ExportDialog {
             FieldEvent::Submit => self.run_export(cx),
             FieldEvent::Cancel => self.close(cx),
             FieldEvent::Next => {
-                // Tab walks the fields showing, in order.
                 let mut fields = vec![self.title.clone(), self.author.clone()];
                 if !self.single() {
                     if self.heading.is_none() {
@@ -775,9 +754,6 @@ impl ExportDialog {
         }
     }
 
-    // ----- drawing -------------------------------------------------------
-
-    /// A popup button with its list below it while open.
     fn select(
         &self,
         menu: Menu,
@@ -798,7 +774,6 @@ impl ExportDialog {
             .pl(px(10.))
             .pr(px(8.))
             .rounded(px(theme.layout().radius_field))
-            // The search field's well, as Import's destination is.
             .sunken(theme)
             .cursor_pointer()
             .text_size(px(13.))
@@ -865,7 +840,6 @@ impl ExportDialog {
             .into_any_element()
     }
 
-    /// A row that is all one checkbox.
     fn check_row(
         id: &'static str,
         on: bool,
@@ -878,7 +852,7 @@ impl ExportDialog {
         inset_row(theme)
             .id(id)
             .cursor_pointer()
-            .when(hint.is_some(), |r| r.items_start())
+            .when(hint.is_some(), gpui::Styled::items_start)
             .child(checkbox(on, theme).when(hint.is_some(), |b| b.mt(px(2.))))
             .child(crate::ui::row_label(
                 theme,
@@ -892,13 +866,7 @@ impl ExportDialog {
             .into_any_element()
     }
 
-    fn field_row(
-        &self,
-        label: &str,
-        field: &Entity<TextField>,
-        width: f32,
-        theme: &Theme,
-    ) -> AnyElement {
+    fn field_row(label: &str, field: &Entity<TextField>, width: f32, theme: &Theme) -> AnyElement {
         inset_row(theme)
             .child(div().flex_1().min_w_0().child(label.to_string()))
             .child(field_box(field, width, theme))
@@ -924,7 +892,7 @@ impl ExportDialog {
                     s.label.clone(),
                     i == self.scope,
                     Box::new(move |d: &mut Self, cx: &mut Context<Self>| {
-                        d.choose_scope(i, &library, cx)
+                        d.choose_scope(i, &library, cx);
                     }) as MenuAction,
                 )
             })
@@ -1000,8 +968,8 @@ impl ExportDialog {
         let book = inset_group(
             theme,
             [
-                self.field_row("Title", &self.title, 220., theme),
-                self.field_row("Author", &self.author, 220., theme),
+                Self::field_row("Title", &self.title, 220., theme),
+                Self::field_row("Author", &self.author, 220., theme),
             ],
         );
 
@@ -1090,7 +1058,12 @@ impl ExportDialog {
                     cx,
                 ));
             }
-            rows.push(self.field_row("Between writings", &self.separator, 120., theme));
+            rows.push(Self::field_row(
+                "Between writings",
+                &self.separator,
+                120.,
+                theme,
+            ));
             sections.push(section(
                 "Chapters",
                 inset_group(theme, rows).into_any_element(),
@@ -1228,7 +1201,6 @@ impl ExportDialog {
 
     fn render_outline(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let c = theme.colors();
-        // Statuses in use here, with how many writings have each.
         let mut statuses: Vec<(String, String, usize)> = Vec::new();
         for status in self.status_of.values() {
             let key = status.to_lowercase();
@@ -1280,7 +1252,7 @@ impl ExportDialog {
             .gap(px(2.))
             .text_size(px(13.));
         for entry in &self.outline {
-            let parent = entry.path.rsplit_once('/').map_or("", |(p, _)| p);
+            let parent = memoire_core::name::dir(&entry.path);
             let parent_out = manuscript::is_excluded(parent, &self.excluded);
             let own_out = self.excluded.contains(&entry.path);
             let status_out = !entry.folder
@@ -1397,7 +1369,6 @@ impl ExportDialog {
                         let (enabled, from_writing) = (slot.enabled, !slot.name.is_empty());
                         let field = d.matter_text[i].clone();
                         if enabled && !from_writing {
-                            // A new copyright page starts from the usual wording.
                             if i == 0 && field.read(cx).text().is_empty() {
                                 field.update(cx, |f, cx| f.set_text(MATTER[0].3, cx));
                             }
@@ -1410,7 +1381,7 @@ impl ExportDialog {
                         "Write here".into(),
                         slot.name.is_empty(),
                         Box::new(move |d: &mut Self, _: &mut Context<Self>| {
-                            d.matter[i].name.clear()
+                            d.matter[i].name.clear();
                         }),
                     )];
                     for (path, label) in &files {
@@ -1419,7 +1390,7 @@ impl ExportDialog {
                             label.clone(),
                             slot.name == path,
                             Box::new(move |d: &mut Self, _: &mut Context<Self>| {
-                                d.matter[i].name = path.clone()
+                                d.matter[i].name = path.clone();
                             }),
                         ));
                     }
@@ -1615,11 +1586,9 @@ impl Render for ExportDialog {
                 }
                 cx.notify();
             }))
-            // A press on the scrim around closes; one inside doesn't.
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .w(px(if show_contents { 820. } else { 460. }))
             .max_w_full()
-            // Two columns fill the height they're given; one is as tall as it needs.
             .when(show_contents, |d| d.h(height))
             .max_h(height)
             .flex()
@@ -1646,7 +1615,6 @@ fn menu_key(menu: Menu) -> String {
     }
 }
 
-/// `.ex-label` over a section.
 fn section(label: &'static str, content: AnyElement, theme: &Theme) -> AnyElement {
     div()
         .flex()
@@ -1664,19 +1632,23 @@ fn section(label: &'static str, content: AnyElement, theme: &Theme) -> AnyElemen
         .into_any_element()
 }
 
-/// A text field in its fill well; `width` 0 stretches.
 fn field_box(field: &Entity<TextField>, width: f32, theme: &Theme) -> AnyElement {
-    div()
-        .flex()
-        .items_center()
+    crate::ui::field_well(field, theme)
         .h(px(26.))
-        .px(px(8.))
-        .rounded(px(6.))
-        .bg(theme.colors().fill)
         .when(width > 0., |b| b.w(px(width)).flex_none())
-        .overflow_hidden()
-        .child(field.clone())
         .into_any_element()
+}
+
+fn matter_kind(id: &str) -> MatterKind {
+    match id {
+        "copyright" => MatterKind::Copyright,
+        "dedication" => MatterKind::Dedication,
+        "epigraph" => MatterKind::Epigraph,
+        "foreword" => MatterKind::Foreword,
+        "afterword" => MatterKind::Afterword,
+        "acknowledgments" => MatterKind::Acknowledgments,
+        _ => MatterKind::AboutTheAuthor,
+    }
 }
 
 fn strings(list: &[Value]) -> Vec<String> {
@@ -1686,8 +1658,6 @@ fn strings(list: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// The locale's region, from `LANG`: US and Canadian writers expect Letter,
-/// everyone else A4.
 fn default_page_size() -> &'static str {
     let lang = std::env::var("LC_ALL")
         .or_else(|_| std::env::var("LC_PAPER"))
@@ -1705,8 +1675,6 @@ fn default_page_size() -> &'static str {
     }
 }
 
-/// The text's language for hyphenation and quotes, as `navigator.language`
-/// gives the web app: "en" from `en_US.UTF-8`.
 fn language() -> String {
     let lang = std::env::var("LANG").unwrap_or_default();
     let code = lang

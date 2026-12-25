@@ -1,26 +1,31 @@
 //! Compiles writings into a single manuscript: DOCX, PDF, EPUB, standalone
 //! HTML, or one combined Markdown file.
 //!
-//! The frontend decides what goes in and in which order (it already knows the
+//! The app decides what goes in and in which order (it already knows the
 //! binder tree as the writer sees it) and sends a flat list of items: folder
 //! headings and documents. This module reads the documents and renders them.
 
-use docx_rs::{
-    AlignmentType, BreakType, Docx, FieldCharType, Header, InstrPAGE, InstrText, LineSpacing,
-    PageMargin, Paragraph, Run, RunFonts, SpecialIndentType, Style, StyleType, TableOfContents,
-    TableOfContentsItem,
-};
-use epub_builder::{EpubBuilder, EpubContent, ZipLibrary};
-use pulldown_cmark::{html, CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
-use serde::Deserialize;
+use pulldown_cmark::{CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::path::{Component, Path, PathBuf};
 
-/// Links between writings (`[Scene](#writing/Novel/Scene.md)`) mean nothing
-/// outside the app, so exports keep their text and drop the link.
+use crate::error::ExportError;
+
+mod docx;
+mod epub;
+mod events;
+mod html;
+mod markdown;
+
+use docx::render_docx;
+use epub::render_epub;
+use events::*;
+pub(crate) use events::{Picture, PictureFile};
+use html::*;
+use markdown::*;
+
 const DOC_REF_PREFIX: &str = "#writing/";
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportFormat {
     Docx,
     Epub,
@@ -41,68 +46,32 @@ impl ExportFormat {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
+#[derive(Debug, Clone)]
 pub enum ExportItem {
-    /// A folder (part, chapter) title. Level 1 is the outermost.
     Heading { level: u8, text: String },
-    /// A writing, by content-relative name. `title` is shown above it when set.
     Document { name: String, title: Option<String> },
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct ExportRequest {
     pub format: ExportFormat,
     pub title: String,
-    #[serde(default)]
     pub author: String,
-    #[serde(default)]
     pub items: Vec<ExportItem>,
-    /// Put between consecutive writings that have no heading between them,
-    /// e.g. "* * *". Empty for nothing.
-    #[serde(default)]
     pub scene_separator: String,
-    /// DOCX only: standard manuscript format (12pt Times New Roman, double
-    /// spaced, indented paragraphs, 1" margins).
-    #[serde(default)]
     pub manuscript_format: bool,
-    /// Start every top-level heading on a new page (DOCX, HTML/PDF) or file (EPUB).
-    #[serde(default = "default_true")]
     pub chapter_page_breaks: bool,
-    /// PDF only.
-    #[serde(default)]
     pub page_size: PageSize,
-    /// ISO 639 language of the text (e.g. "en", "de"), for hyphenation and
-    /// quote style in PDFs and the EPUB's language.
-    #[serde(default)]
     pub lang: Option<String>,
-    /// Replaces each chapter's heading, e.g. "Chapter {n}: {title}". Tokens:
-    /// `{n}` (3), `{word}` (Three), `{roman}` (III), `{title}` (the folder or
-    /// writing name). Empty keeps headings as they are. See [`chapter_heading`].
-    #[serde(default)]
     pub chapter_heading: String,
-    /// Writings whose scene status matches one of these (ignoring case) are
-    /// left out, e.g. "To Do". Folders left empty are dropped too.
-    #[serde(default)]
     pub exclude_statuses: Vec<String>,
-    /// A contents page after the title page listing parts and chapters
-    /// (DOCX, PDF, EPUB).
-    #[serde(default)]
     pub table_of_contents: bool,
-    /// "Surname / TITLE / page" at the top of every page but the title page,
-    /// as agents and editors expect in submissions (DOCX, PDF).
-    #[serde(default)]
     pub running_head: bool,
-    /// Pages between the title page and the contents (copyright, dedication…).
-    #[serde(default)]
     pub front_matter: Vec<MatterItem>,
-    /// Pages after the last chapter (acknowledgments, about the author…).
-    #[serde(default)]
     pub back_matter: Vec<MatterItem>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatterKind {
     Copyright,
     Dedication,
@@ -113,14 +82,10 @@ pub enum MatterKind {
     AboutTheAuthor,
 }
 
-/// How a page of front or back matter is laid out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MatterStyle {
-    /// Small print, e.g. the copyright page.
     Small,
-    /// Centered and set lower on the page, e.g. a dedication.
     Centered,
-    /// A heading over ordinary text.
     Headed(&'static str),
 }
 
@@ -162,18 +127,13 @@ impl MatterKind {
     }
 }
 
-/// One page of front or back matter: Markdown typed in the export dialog, or
-/// a writing (`name`, content-relative) whose text is used instead.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct MatterItem {
     pub kind: MatterKind,
-    #[serde(default)]
     pub text: String,
-    #[serde(default)]
     pub name: Option<String>,
 }
 
-/// A matter page ready to render; its Markdown has tokens filled in.
 #[derive(Debug, Clone)]
 struct Matter {
     kind: MatterKind,
@@ -181,15 +141,12 @@ struct Matter {
 }
 
 impl Matter {
-    /// Its own headings sit below the page heading (or at level 2 without one).
     fn body(&self) -> String {
         demote_headings(self.markdown.trim(), 1)
     }
 }
 
 impl ExportRequest {
-    /// The running head before the page number, e.g. "Writer / MY NOVEL",
-    /// or `None` when it is turned off.
     fn running_head_text(&self) -> Option<String> {
         if !self.running_head {
             return None;
@@ -205,7 +162,6 @@ impl ExportRequest {
         )
     }
 
-    /// The language code if it looks valid, else English.
     fn language(&self) -> &str {
         self.lang
             .as_deref()
@@ -215,19 +171,12 @@ impl ExportRequest {
     }
 }
 
-fn default_true() -> bool {
-    true
-}
-
-/// A document with its Markdown already loaded, in manuscript order.
 #[derive(Clone)]
 enum Part {
     Heading {
         level: u8,
         text: String,
     },
-    /// `label` is the file name without extension, for tables of contents
-    /// when the writing's title isn't printed.
     Document {
         title: Option<String>,
         label: String,
@@ -236,61 +185,22 @@ enum Part {
     },
 }
 
-/// Rejects names that could escape the content directory.
-fn safe_join(content_dir: &Path, name: &str) -> Result<PathBuf, String> {
+fn safe_join(content_dir: &Path, name: &str) -> Result<PathBuf, ExportError> {
     let relative = Path::new(name);
     let escapes = relative
         .components()
         .any(|c| !matches!(c, Component::Normal(_)));
     if escapes {
-        return Err(format!("Invalid writing name: {name}"));
+        return Err(ExportError::InvalidName(name.to_owned()));
     }
     Ok(content_dir.join(relative))
 }
 
-/// Drops the scene metadata block (synopsis, status…) that the app keeps at
-/// the top of a writing. Same rule as the editor: a `---` block whose first
-/// line is `key: value`.
 pub fn strip_front_matter(markdown: &str) -> &str {
-    let Some(rest) = markdown
-        .strip_prefix("---\n")
-        .or_else(|| markdown.strip_prefix("---\r\n"))
-    else {
-        return markdown;
-    };
-    let is_key = |line: &str| {
-        line.split_once(':').is_some_and(|(key, _)| {
-            key.chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                && key
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        })
-    };
-    if !is_key(rest.lines().next().unwrap_or("")) {
-        return markdown;
-    }
-    let mut offset = 0;
-    for line in rest.split_inclusive('\n') {
-        offset += line.len();
-        let content = line.trim_end_matches(['\r', '\n']);
-        if content.trim_end() == "---" {
-            return rest[offset..].trim_start_matches(['\r', '\n']);
-        }
-        // Same rule as the editor: every line must read like YAML.
-        let yaml_like = content.is_empty()
-            || is_key(content)
-            || content.starts_with([' ', '\t', '#'])
-            || content.starts_with("- ");
-        if !yaml_like {
-            return markdown;
-        }
-    }
-    markdown
+    editor_core::frontmatter::body(markdown).trim_start_matches(['\r', '\n'])
 }
 
-fn load_parts(content_dir: &Path, items: &[ExportItem]) -> Result<Vec<Part>, String> {
+fn load_parts(content_dir: &Path, items: &[ExportItem]) -> Result<Vec<Part>, ExportError> {
     items
         .iter()
         .map(|item| match item {
@@ -300,8 +210,8 @@ fn load_parts(content_dir: &Path, items: &[ExportItem]) -> Result<Vec<Part>, Str
             }),
             ExportItem::Document { name, title } => {
                 let path = safe_join(content_dir, name)?;
-                let markdown = crate::disk::read_to_string(&path)
-                    .map_err(|e| format!("Could not read \"{name}\": {e}"))?;
+                let markdown =
+                    crate::disk::read_to_string(&path).map_err(ExportError::read(&path))?;
                 let status = front_matter_value(&markdown, "status");
                 let markdown = crate::images::absolutize(
                     path.parent().unwrap_or(content_dir),
@@ -322,21 +232,19 @@ fn load_parts(content_dir: &Path, items: &[ExportItem]) -> Result<Vec<Part>, Str
         .collect()
 }
 
-/// Front or back matter with `{year}`, `{author}` and `{title}` filled in.
-/// Pages that come out empty are skipped.
 fn load_matter(
     request: &ExportRequest,
     content_dir: &Path,
     items: &[MatterItem],
-) -> Result<Vec<Matter>, String> {
+) -> Result<Vec<Matter>, ExportError> {
     let year = chrono::Local::now().format("%Y").to_string();
     let mut out = Vec::new();
     for item in items {
         let text = match item.name.as_deref().filter(|n| !n.is_empty()) {
             Some(name) => {
                 let path = safe_join(content_dir, name)?;
-                let markdown = crate::disk::read_to_string(&path)
-                    .map_err(|e| format!("Could not read \"{name}\": {e}"))?;
+                let markdown =
+                    crate::disk::read_to_string(&path).map_err(ExportError::read(&path))?;
                 crate::images::absolutize(
                     path.parent().unwrap_or(content_dir),
                     strip_front_matter(&markdown),
@@ -358,14 +266,13 @@ fn load_matter(
     Ok(out)
 }
 
-/// Everything a render needs, loaded.
 struct Book {
     parts: Vec<Part>,
     front: Vec<Matter>,
     back: Vec<Matter>,
 }
 
-fn load_book(request: &ExportRequest, content_dir: &Path) -> Result<Book, String> {
+fn load_book(request: &ExportRequest, content_dir: &Path) -> Result<Book, ExportError> {
     Ok(Book {
         parts: load_manuscript(request, content_dir)?,
         front: load_matter(request, content_dir, &request.front_matter)?,
@@ -373,8 +280,7 @@ fn load_book(request: &ExportRequest, content_dir: &Path) -> Result<Book, String
     })
 }
 
-/// The parts to render: loaded, filtered by status, with chapter headings applied.
-fn load_manuscript(request: &ExportRequest, content_dir: &Path) -> Result<Vec<Part>, String> {
+fn load_manuscript(request: &ExportRequest, content_dir: &Path) -> Result<Vec<Part>, ExportError> {
     let mut parts = load_parts(content_dir, &request.items)?;
     let excluded: Vec<String> = request
         .exclude_statuses
@@ -392,14 +298,13 @@ fn load_manuscript(request: &ExportRequest, content_dir: &Path) -> Result<Vec<Pa
         });
         parts = drop_empty_headings(parts);
         if !parts.iter().any(|p| matches!(p, Part::Document { .. })) {
-            return Err("Every writing was left out by the status filter.".into());
+            return Err(ExportError::NothingToExport);
         }
     }
     apply_chapter_headings(&request.chapter_heading, &mut parts);
     Ok(parts)
 }
 
-/// The value of `key` in a writing's metadata block, unquoted, if set.
 pub fn front_matter_value(markdown: &str, key: &str) -> Option<String> {
     let rest = strip_front_matter(markdown);
     if rest.len() == markdown.len() {
@@ -420,8 +325,6 @@ pub fn front_matter_value(markdown: &str, key: &str) -> Option<String> {
     Some(value).filter(|v| !v.trim().is_empty())
 }
 
-/// Index just past the section a heading at `i` opens: up to the next heading
-/// at the same level or above.
 fn section_end(parts: &[Part], i: usize, level: u8) -> usize {
     parts[i + 1..]
         .iter()
@@ -429,7 +332,6 @@ fn section_end(parts: &[Part], i: usize, level: u8) -> usize {
         .map_or(parts.len(), |offset| i + 1 + offset)
 }
 
-/// Removes headings whose section has no writings left in it.
 fn drop_empty_headings(parts: Vec<Part>) -> Vec<Part> {
     let keep: Vec<bool> = (0..parts.len())
         .map(|i| match &parts[i] {
@@ -446,9 +348,6 @@ fn drop_empty_headings(parts: Vec<Part>) -> Vec<Part> {
         .collect()
 }
 
-/// Rewrites chapter headings from `template`. Chapters are the innermost
-/// folders (those with no folders inside), numbered through the whole book,
-/// so parts stay as they are. With no folders at all, every writing is a chapter.
 fn apply_chapter_headings(template: &str, parts: &mut [Part]) {
     if template.trim().is_empty() {
         return;
@@ -479,9 +378,6 @@ fn apply_chapter_headings(template: &str, parts: &mut [Part]) {
     }
 }
 
-/// Entries for a table of contents as (level, text): the folder headings, or
-/// every writing's title when there are no folders. Levels are the heading
-/// levels the entries get in the compiled body (with no book title above).
 fn toc_entries(parts: &[Part]) -> Vec<(usize, String)> {
     let headings: Vec<(usize, String)> = parts
         .iter()
@@ -504,7 +400,6 @@ fn toc_entries(parts: &[Part]) -> Vec<(usize, String)> {
         .collect()
 }
 
-/// Fills in a chapter heading template. Falls back to `name` if the result is blank.
 fn chapter_heading(template: &str, n: usize, name: &str) -> String {
     let heading = template
         .replace("{n}", &n.to_string())
@@ -519,7 +414,6 @@ fn chapter_heading(template: &str, n: usize, name: &str) -> String {
     }
 }
 
-/// "One" to "Ninety-Nine", then digits.
 fn number_word(n: usize) -> String {
     const ONES: [&str; 20] = [
         "Zero",
@@ -548,13 +442,12 @@ fn number_word(n: usize) -> String {
     ];
     match n {
         0..=19 => ONES[n].to_string(),
-        20..=99 if n % 10 == 0 => TENS[n / 10].to_string(),
+        20..=99 if n.is_multiple_of(10) => TENS[n / 10].to_string(),
         20..=99 => format!("{}-{}", TENS[n / 10], ONES[n % 10]),
         _ => n.to_string(),
     }
 }
 
-/// Roman numerals up to 3999, then digits.
 fn roman(mut n: usize) -> String {
     if n == 0 || n > 3999 {
         return n.to_string();
@@ -584,1240 +477,15 @@ fn roman(mut n: usize) -> String {
     out
 }
 
-/// Markdown for a whole compile: headings become Markdown headings, writings
-/// get their own titles one level below the heading they sit under.
-fn compile_markdown(request: &ExportRequest, parts: &[Part]) -> String {
-    let mut out = String::new();
-    if !request.title.trim().is_empty() {
-        out.push_str(&format!(
-            "# {}\n\n",
-            escape_inline_markdown(request.title.trim())
-        ));
-        if !request.author.trim().is_empty() {
-            out.push_str(&format!(
-                "*{}*\n\n",
-                escape_inline_markdown(request.author.trim())
-            ));
-        }
-    }
-    // Everything shifts down one level under the book title.
-    let shift = if request.title.trim().is_empty() {
-        0
-    } else {
-        1
-    };
-    let mut current_level = shift;
-    let mut previous_was_document = false;
-
-    for part in parts {
-        match part {
-            Part::Heading { level, text } => {
-                let level = (*level as usize + shift).min(6);
-                out.push_str(&format!(
-                    "{} {}\n\n",
-                    "#".repeat(level),
-                    escape_inline_markdown(text)
-                ));
-                current_level = level;
-                previous_was_document = false;
-            }
-            Part::Document {
-                title, markdown, ..
-            } => {
-                if previous_was_document && !request.scene_separator.trim().is_empty() {
-                    out.push_str(&format!(
-                        "{}\n\n",
-                        escape_separator(&request.scene_separator)
-                    ));
-                }
-                let mut inner_level = current_level;
-                if let Some(title) = title.as_deref().filter(|t| !t.trim().is_empty()) {
-                    inner_level = (current_level + 1).min(6);
-                    out.push_str(&format!(
-                        "{} {}\n\n",
-                        "#".repeat(inner_level),
-                        escape_inline_markdown(title.trim())
-                    ));
-                }
-                // A writing's own headings sit below the folder and title
-                // headings, so a "# Heading" in a scene never becomes a chapter.
-                out.push_str(demote_headings(markdown.trim(), inner_level).trim());
-                out.push_str("\n\n");
-                previous_was_document = true;
-            }
-        }
-    }
-    out
-}
-
-/// The whole book as one Markdown file, matter included.
-fn compile_book_markdown(request: &ExportRequest, book: &Book) -> String {
-    let full = compile_markdown(request, &book.parts);
-    // compile_markdown starts with the title block; matter goes right after it.
-    let title_block = compile_markdown(request, &[]);
-    let body = full.strip_prefix(title_block.as_str()).unwrap_or(&full);
-    let level = if request.title.trim().is_empty() {
-        1
-    } else {
-        2
-    };
-    let matter = |pages: &[Matter]| -> String {
-        pages
-            .iter()
-            .map(|m| {
-                let body = demote_headings(m.markdown.trim(), level);
-                match m.kind.style() {
-                    MatterStyle::Headed(heading) => {
-                        format!("{} {heading}\n\n{}\n\n", "#".repeat(level), body.trim())
-                    }
-                    _ => format!("{}\n\n", body.trim()),
-                }
-            })
-            .collect()
-    };
-    format!(
-        "{title_block}{}{body}{}",
-        matter(&book.front),
-        matter(&book.back)
-    )
-    .trim_end()
-    .to_string()
-        + "\n"
-}
-
-/// Folder names and titles are plain text; keep Markdown from reading them as syntax.
-fn escape_inline_markdown(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if matches!(
-            c,
-            '\\' | '*' | '_' | '[' | ']' | '<' | '>' | '#' | '`' | '~' | '|'
-        ) {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
-}
-
-/// Pushes ATX headings (`# ...`) down by `by` levels, capped at 6, leaving
-/// fenced code blocks alone.
-fn demote_headings(markdown: &str, by: usize) -> String {
-    if by == 0 {
-        return markdown.to_string();
-    }
-    let mut out = String::with_capacity(markdown.len() + 16);
-    let mut fence: Option<&str> = None;
-    for line in markdown.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        let indent = line.len() - trimmed.len();
-        if indent <= 3 {
-            for marker in ["```", "~~~"] {
-                if trimmed.starts_with(marker) {
-                    fence = match fence {
-                        Some(open) if open == marker => None,
-                        None => Some(marker),
-                        other => other,
-                    };
-                }
-            }
-        }
-        let hashes = trimmed.chars().take_while(|c| *c == '#').count();
-        let is_heading = fence.is_none()
-            && indent <= 3
-            && (1..=6).contains(&hashes)
-            && trimmed[hashes..].starts_with([' ', '\t', '\n', '\r']);
-        if is_heading {
-            out.push_str(&"#".repeat((hashes + by).min(6)));
-            out.push_str(&trimmed[hashes..]);
-        } else {
-            out.push_str(line);
-        }
-    }
-    out
-}
-
-/// "* * *" on its own line is a thematic break in Markdown; keep it literal and centred.
-fn escape_separator(separator: &str) -> String {
-    let trimmed = separator.trim();
-    format!("<p class=\"separator\">{}</p>", html_escape(trimmed))
-}
-
-fn html_escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
-fn markdown_options() -> Options {
-    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_FOOTNOTES
-}
-
-/// Events with app-only syntax removed: writing links keep their text, raw
-/// HTML is shown as text (EPUB needs valid XHTML), except our own separator.
-///
-/// An image whose file is there (`load_parts` made its link absolute) stays,
-/// marked up as `Picture::from_tag` reads it, its alt text inside without
-/// the width; any other keeps only its alt text.
-fn clean_events(markdown: &str) -> Vec<Event<'_>> {
-    let mut skip_link_end = Vec::new();
-    let mut events = Vec::new();
-    // Where the open image's alt text starts in `events`, and its file.
-    let mut image: Option<(usize, Option<CowStr>)> = None;
-    for event in Parser::new_ext(markdown, markdown_options()) {
-        match event {
-            Event::Start(Tag::Link { ref dest_url, .. }) => {
-                let internal = dest_url.starts_with(DOC_REF_PREFIX);
-                skip_link_end.push(internal);
-                if !internal {
-                    events.push(event);
-                }
-            }
-            Event::End(TagEnd::Link) => {
-                if !skip_link_end.pop().unwrap_or(false) {
-                    events.push(event);
-                }
-            }
-            // Images point at files we don't bundle; keep the alt text only,
-            // without the width written after it.
-            Event::Start(Tag::Image { ref dest_url, .. }) => {
-                let path = Path::new(dest_url.as_ref());
-                let file =
-                    (path.is_absolute() && crate::disk::is_file(path)).then(|| dest_url.clone());
-                image = Some((events.len(), file));
-            }
-            Event::End(TagEnd::Image) => {
-                let (start, file) = image.take().unwrap_or((events.len(), None));
-                let width = strip_image_width(&mut events, start);
-                if let Some(file) = file {
-                    let id = width.map(|w| w.to_string()).unwrap_or_default();
-                    events.insert(
-                        start,
-                        Event::Start(Tag::Image {
-                            link_type: pulldown_cmark::LinkType::Inline,
-                            dest_url: file,
-                            title: CowStr::from(""),
-                            id: CowStr::from(id),
-                        }),
-                    );
-                    events.push(Event::End(TagEnd::Image));
-                }
-            }
-            Event::Html(ref raw) | Event::InlineHtml(ref raw) => {
-                if raw.trim_start().starts_with("<p class=\"separator\">") {
-                    events.push(event);
-                } else {
-                    events.push(Event::Text(CowStr::from(raw.to_string())));
-                }
-            }
-            other => events.push(other),
-        }
-    }
-    mark_figures(&mut events);
-    events
-}
-
-/// Titles "figure" each picture alone in its paragraph, which is drawn as a
-/// block with its description under it, as the editor does.
-fn mark_figures(events: &mut [Event<'_>]) {
-    for i in 1..events.len() {
-        if !matches!(events[i], Event::Start(Tag::Image { .. }))
-            || !matches!(events[i - 1], Event::Start(Tag::Paragraph))
-        {
-            continue;
-        }
-        let Some(end) = events[i..]
-            .iter()
-            .position(|e| matches!(e, Event::End(TagEnd::Image)))
-            .map(|n| i + n)
-        else {
-            continue;
-        };
-        if matches!(events.get(end + 1), Some(Event::End(TagEnd::Paragraph))) {
-            if let Event::Start(Tag::Image { title, .. }) = &mut events[i] {
-                *title = CowStr::from("figure");
-            }
-        }
-    }
-}
-
-/// A picture an export includes, as `clean_events` marks it up.
-pub(crate) struct Picture {
-    pub path: PathBuf,
-    /// Alone in its paragraph: a block, with its description as a caption.
-    pub figure: bool,
-    /// Percent of the text column; `None` for its own size.
-    pub width: Option<u8>,
-}
-
-impl Picture {
-    pub(crate) fn from_tag(tag: &Tag<'_>) -> Option<Picture> {
-        let Tag::Image {
-            dest_url,
-            title,
-            id,
-            ..
-        } = tag
-        else {
-            return None;
-        };
-        let path = Path::new(dest_url.as_ref());
-        path.is_absolute().then(|| Picture {
-            path: path.to_path_buf(),
-            figure: title.as_ref() == "figure",
-            width: id.parse().ok(),
-        })
-    }
-
-    /// Its file, read: `None` when it can't be read or isn't a picture an
-    /// export can carry.
-    pub(crate) fn read(&self) -> Option<PictureFile> {
-        let bytes = crate::disk::read(&self.path).ok()?;
-        let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
-            .with_guessed_format()
-            .ok()?;
-        let format = reader.format().filter(|f| {
-            matches!(
-                f,
-                image::ImageFormat::Png
-                    | image::ImageFormat::Jpeg
-                    | image::ImageFormat::Gif
-                    | image::ImageFormat::WebP
-            )
-        })?;
-        let (width, height) = reader.into_dimensions().ok()?;
-        (width > 0 && height > 0).then_some(PictureFile {
-            bytes,
-            format,
-            width,
-            height,
-        })
-    }
-}
-
-pub(crate) struct PictureFile {
-    pub bytes: Vec<u8>,
-    pub format: image::ImageFormat,
-    pub width: u32,
-    pub height: u32,
-}
-
-impl PictureFile {
-    pub(crate) fn extension(&self) -> &'static str {
-        self.format.extensions_str()[0]
-    }
-
-    fn mime(&self) -> &'static str {
-        self.format.to_mime_type()
-    }
-}
-
-/// Puts each picture in `events` through `draw`, which gets the picture, its
-/// file and its alt text and gives what stands in its place; one that can't
-/// be read keeps only its alt text.
-fn draw_pictures<'a>(
-    events: Vec<Event<'a>>,
-    mut draw: impl FnMut(&Picture, &PictureFile, &str) -> Event<'a>,
-) -> Vec<Event<'a>> {
-    let mut out = Vec::with_capacity(events.len());
-    let mut open: Option<(Picture, String)> = None;
-    for event in events {
-        if let Some((_, alt)) = &mut open {
-            match event {
-                Event::End(TagEnd::Image) => {
-                    let (picture, alt) = open.take().expect("open");
-                    out.push(match picture.read() {
-                        Some(file) => draw(&picture, &file, &alt),
-                        None => Event::Text(CowStr::from(alt)),
-                    });
-                }
-                Event::Text(text) | Event::Code(text) => alt.push_str(&text),
-                Event::SoftBreak | Event::HardBreak => alt.push(' '),
-                _ => {}
-            }
-            continue;
-        }
-        match &event {
-            Event::Start(tag) => match Picture::from_tag(tag) {
-                Some(picture) => open = Some((picture, String::new())),
-                None => out.push(event),
-            },
-            _ => out.push(event),
-        }
-    }
-    out
-}
-
-/// Takes `|50%` off the end of an image's alt text, the events from `start`:
-/// the trailing run of text is joined, so a split one is still seen.
-fn strip_image_width(events: &mut Vec<Event<'_>>, start: usize) -> Option<u8> {
-    let run = events[start..]
-        .iter()
-        .rposition(|event| !matches!(event, Event::Text(_)))
-        .map_or(start, |last| start + last + 1);
-    let text: String = events[run..]
-        .iter()
-        .filter_map(|event| match event {
-            Event::Text(text) => Some(text.as_ref()),
-            _ => None,
-        })
-        .collect();
-    let (alt, width) = editor_core::split_width(&text);
-    if width.is_some() {
-        let alt = alt.to_string();
-        events.truncate(run);
-        if !alt.is_empty() {
-            events.push(Event::Text(CowStr::from(alt)));
-        }
-    }
-    width
-}
-
-/// Where an HTML page finds a picture: the `src` for it.
-type PictureSource<'s> = &'s mut dyn FnMut(&Picture, &PictureFile) -> String;
-
-fn markdown_to_html(markdown: &str, source: PictureSource) -> String {
-    let events = draw_pictures(clean_events(markdown), |picture, file, alt| {
-        let alt = html_escape(alt);
-        let style = picture
-            .width
-            .map(|w| format!(" style=\"width: {w}%\""))
-            .unwrap_or_default();
-        let img = format!(
-            "<img src=\"{}\" alt=\"{alt}\"{style}/>",
-            source(picture, file)
-        );
-        Event::InlineHtml(CowStr::from(if !picture.figure {
-            img
-        } else if alt.is_empty() {
-            format!("<span class=\"figure\">{img}</span>")
-        } else {
-            format!("<span class=\"figure\">{img}<span class=\"caption\">{alt}</span></span>")
-        }))
-    });
-    let mut out = String::new();
-    html::push_html(&mut out, events.into_iter());
-    out
-}
-
-/// A picture in the page itself, so the one file carries it.
-fn embedded(_: &Picture, file: &PictureFile) -> String {
-    use base64::Engine;
-    format!(
-        "data:{};base64,{}",
-        file.mime(),
-        base64::engine::general_purpose::STANDARD.encode(&file.bytes)
-    )
-}
-
-const BOOK_CSS: &str = r#"
-body { font-family: Georgia, "Times New Roman", serif; line-height: 1.6; max-width: 38em; margin: 0 auto; padding: 2em 1.5em; }
-h1, h2, h3, h4 { line-height: 1.25; font-weight: normal; }
-h1.book-title { text-align: center; margin-top: 30vh; font-size: 2.4em; }
-p.book-author { text-align: center; font-style: italic; }
-p { margin: 0 0 0.9em; }
-p.separator { text-align: center; margin: 1.5em 0; letter-spacing: 0.3em; }
-blockquote { margin: 1em 2em; font-style: italic; }
-pre, code { font-family: Menlo, Consolas, monospace; font-size: 0.85em; }
-table { border-collapse: collapse; }
-td, th { border: 1px solid #999; padding: 0.25em 0.5em; }
-img { max-width: 100%; height: auto; }
-.figure { display: block; margin: 1.5em 0; text-align: center; text-indent: 0; }
-.figure img { display: block; margin: 0 auto; }
-.caption { display: block; margin-top: 0.5em; font-size: 0.9em; font-style: italic; }
-section.matter { margin: 3em 0; }
-.matter-small { font-size: 0.85em; }
-.matter-centered { text-align: center; font-style: italic; margin-top: 25vh; }
-h2.matter-heading { text-align: center; }
-"#;
-
-const PRINT_CSS: &str = r#"
-@page { margin: 2.5cm; }
-@media print {
-  body { max-width: none; padding: 0; }
-  .page-break { break-before: page; }
-  h1, h2, h3 { break-after: avoid; }
-}
-"#;
-
-/// One standalone HTML page for the whole manuscript. Also what gets printed to PDF.
-fn render_html(request: &ExportRequest, book: &Book) -> String {
-    let body_request = ExportRequest {
-        title: String::new(),
-        author: String::new(),
-        ..request.clone()
-    };
-    let mut body = markdown_to_html(&compile_markdown(&body_request, &book.parts), &mut embedded);
-
-    if request.chapter_page_breaks {
-        body = body.replace("<h1>", "<h1 class=\"page-break\">");
-    }
-
-    let title = html_escape(request.title.trim());
-    let mut front = String::new();
-    if !title.is_empty() {
-        front.push_str(&format!("<h1 class=\"book-title\">{title}</h1>\n"));
-        if !request.author.trim().is_empty() {
-            front.push_str(&format!(
-                "<p class=\"book-author\">{}</p>\n",
-                html_escape(request.author.trim())
-            ));
-        }
-        front.push_str("<div class=\"page-break\"></div>\n");
-    }
-    for m in &book.front {
-        front.push_str(&matter_html(m, &mut embedded));
-    }
-    for m in &book.back {
-        body.push_str(&matter_html(m, &mut embedded));
-    }
-
-    format!(
-        "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>{title}</title>\n<style>{BOOK_CSS}{PRINT_CSS}</style>\n</head>\n<body>\n{front}{body}</body>\n</html>\n"
-    )
-}
-
-/// A matter page as its own section, starting a new page in print.
-fn matter_html(m: &Matter, source: PictureSource) -> String {
-    let (class, heading) = match m.kind.style() {
-        MatterStyle::Small => (" matter-small", String::new()),
-        MatterStyle::Centered => (" matter-centered", String::new()),
-        MatterStyle::Headed(h) => (
-            "",
-            format!("<h2 class=\"matter-heading\">{}</h2>\n", html_escape(h)),
-        ),
-    };
-    format!(
-        "<section class=\"matter matter-{}{class} page-break\">\n{heading}{}</section>\n",
-        m.kind.id(),
-        markdown_to_html(&m.body(), source)
-    )
-}
-
-// ---------------------------------------------------------------------------
-// EPUB
-// ---------------------------------------------------------------------------
-
-struct Chapter {
-    title: String,
-    markdown: String,
-}
-
-/// Splits the manuscript into EPUB files: a new one at every top-level
-/// heading, or one per writing when there are no headings at all.
-fn epub_chapters(request: &ExportRequest, parts: &[Part]) -> Vec<Chapter> {
-    let has_headings = parts.iter().any(|p| matches!(p, Part::Heading { .. }));
-    let top_level = parts
-        .iter()
-        .filter_map(|p| match p {
-            Part::Heading { level, .. } => Some(*level),
-            _ => None,
-        })
-        .min()
-        .unwrap_or(1);
-
-    let mut chapters: Vec<(String, Vec<&Part>)> = Vec::new();
-    for part in parts {
-        let starts_chapter = match part {
-            Part::Heading { level, .. } => *level == top_level,
-            Part::Document { .. } => !has_headings || chapters.is_empty(),
-        };
-        if starts_chapter || chapters.is_empty() {
-            let title = match part {
-                Part::Heading { text, .. } => text.clone(),
-                Part::Document { title, label, .. } => title
-                    .clone()
-                    .filter(|t| !t.trim().is_empty())
-                    .or_else(|| Some(label.clone()).filter(|l| !l.trim().is_empty()))
-                    .unwrap_or_else(|| format!("Chapter {}", chapters.len() + 1)),
-            };
-            chapters.push((title, Vec::new()));
-        }
-        chapters.last_mut().expect("just pushed").1.push(part);
-    }
-
-    chapters
-        .into_iter()
-        .map(|(title, members)| {
-            let owned: Vec<Part> = members.into_iter().cloned().collect();
-            let chapter_request = ExportRequest {
-                title: String::new(),
-                author: String::new(),
-                ..request.clone()
-            };
-            Chapter {
-                title,
-                markdown: compile_markdown(&chapter_request, &owned),
-            }
-        })
-        .collect()
-}
-
-fn xhtml_page(title: &str, body: &str) -> String {
-    format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">\n<head>\n<meta charset=\"utf-8\"/>\n<title>{}</title>\n<link rel=\"stylesheet\" type=\"text/css\" href=\"stylesheet.css\"/>\n</head>\n<body>\n{}</body>\n</html>\n",
-        html_escape(title),
-        body
-    )
-}
-
-fn render_epub(request: &ExportRequest, book: &Book) -> Result<Vec<u8>, String> {
-    let err = |e: epub_builder::Error| format!("EPUB error: {e}");
-    let mut builder = EpubBuilder::new(ZipLibrary::new().map_err(err)?).map_err(err)?;
-    builder.epub_version(epub_builder::EpubVersion::V30);
-    let title = if request.title.trim().is_empty() {
-        "Untitled"
-    } else {
-        request.title.trim()
-    };
-    builder.set_title(title);
-    if !request.author.trim().is_empty() {
-        builder.add_author(request.author.trim());
-    }
-    builder.set_generator("Memorie");
-    builder.set_languages(vec![request.language().to_string()]);
-    builder.stylesheet(BOOK_CSS.as_bytes()).map_err(err)?;
-    builder.set_toc_name("Contents");
-
-    let mut title_page = format!("<h1 class=\"book-title\">{}</h1>\n", html_escape(title));
-    if !request.author.trim().is_empty() {
-        title_page.push_str(&format!(
-            "<p class=\"book-author\">{}</p>\n",
-            html_escape(request.author.trim())
-        ));
-    }
-    builder
-        .add_content(
-            EpubContent::new("title.xhtml", xhtml_page(title, &title_page).as_bytes())
-                .title(title)
-                .reftype(epub_builder::ReferenceType::TitlePage),
-        )
-        .map_err(err)?;
-    // Each picture once, under `images/`, however many times it's shown.
-    let mut pictures: Vec<(PathBuf, String, &'static str, Vec<u8>)> = Vec::new();
-    let mut source = |picture: &Picture, file: &PictureFile| -> String {
-        let at = match pictures.iter().position(|(path, ..)| *path == picture.path) {
-            Some(at) => at,
-            None => {
-                let name = format!("images/picture-{}.{}", pictures.len() + 1, file.extension());
-                pictures.push((picture.path.clone(), name, file.mime(), file.bytes.clone()));
-                pictures.len() - 1
-            }
-        };
-        pictures[at].1.clone()
-    };
-    let add_matter = |builder: &mut EpubBuilder<ZipLibrary>,
-                      source: PictureSource,
-                      place: &str,
-                      pages: &[Matter]| {
-        for (i, m) in pages.iter().enumerate() {
-            // Only headed pages get a title, and so an entry in the contents.
-            let title = match m.kind.style() {
-                MatterStyle::Headed(h) => h,
-                _ => "",
-            };
-            let page = xhtml_page(
-                if title.is_empty() { m.kind.id() } else { title },
-                &matter_html(m, source),
-            );
-            builder
-                .add_content(
-                    EpubContent::new(
-                        format!("{place}_{:02}_{}.xhtml", i + 1, m.kind.id()),
-                        page.as_bytes(),
-                    )
-                    .title(title)
-                    .reftype(m.kind.epub_reftype()),
-                )
-                .map_err(err)?;
-        }
-        Ok::<_, String>(())
-    };
-    add_matter(&mut builder, &mut source, "front", &book.front)?;
-    // Goes where it's called: after the title page and front matter.
-    if request.table_of_contents {
-        builder.inline_toc();
-    }
-
-    for (i, chapter) in epub_chapters(request, &book.parts).iter().enumerate() {
-        let body = markdown_to_html(&chapter.markdown, &mut source);
-        let page = xhtml_page(&chapter.title, &body);
-        builder
-            .add_content(
-                EpubContent::new(format!("chapter_{:03}.xhtml", i + 1), page.as_bytes())
-                    .title(chapter.title.as_str())
-                    .reftype(epub_builder::ReferenceType::Text),
-            )
-            .map_err(err)?;
-    }
-    add_matter(&mut builder, &mut source, "back", &book.back)?;
-    for (_, name, mime, bytes) in pictures {
-        builder
-            .add_resource(name, std::io::Cursor::new(bytes), mime)
-            .map_err(err)?;
-    }
-
-    let mut out = Vec::new();
-    builder.generate(&mut out).map_err(err)?;
-    Ok(out)
-}
-
-// ---------------------------------------------------------------------------
-// DOCX
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Copy, Default)]
-struct Marks {
-    bold: bool,
-    italic: bool,
-    strike: bool,
-    code: bool,
-}
-
-struct DocxWriter {
-    docx: Docx,
-    manuscript: bool,
-    chapter_page_breaks: bool,
-    /// Runs of the paragraph being built, if any.
-    runs: Vec<Run>,
-    marks: Marks,
-    heading: Option<usize>,
-    quote_depth: usize,
-    /// Stack of lists: `Some(n)` for ordered lists (next number), `None` for bullets.
-    lists: Vec<Option<u64>>,
-    in_code_block: bool,
-    code_block: String,
-    /// The first top-level heading doesn't need a page break before it.
-    seen_top_heading: bool,
-    /// Set while writing a page of front or back matter.
-    matter: Option<MatterStyle>,
-    /// The picture being read, and its alt text so far.
-    picture: Option<(Picture, String)>,
-}
-
-/// The text column: an A4 page (docx-rs's) less its one-inch margins.
-const COLUMN_TWIPS: u32 = 11906 - 2 * TWIPS_PER_INCH as u32;
-/// DOCX sizes pictures in EMUs: 635 to a twip, 9525 to a pixel at 96 dpi.
-const EMU_PER_TWIP: u32 = 635;
-const EMU_PER_PIXEL: u32 = 9525;
-
-/// Twentieths of a point, the unit DOCX uses for spacing and indents.
-const TWIPS_PER_INCH: i32 = 1440;
-
-impl DocxWriter {
-    fn new(manuscript: bool, chapter_page_breaks: bool) -> Self {
-        let body_font = if manuscript {
-            "Times New Roman"
-        } else {
-            "Georgia"
-        };
-        let fonts = RunFonts::new()
-            .ascii(body_font)
-            .hi_ansi(body_font)
-            .cs(body_font)
-            .east_asia(body_font);
-        let mut docx = Docx::new()
-            .default_fonts(fonts)
-            .default_size(24) // half-points: 12pt
-            .page_margin(
-                PageMargin::new()
-                    .top(TWIPS_PER_INCH)
-                    .bottom(TWIPS_PER_INCH)
-                    .left(TWIPS_PER_INCH)
-                    .right(TWIPS_PER_INCH),
-            );
-
-        let heading_sizes = [40usize, 32, 28, 26, 24, 24];
-        for (i, size) in heading_sizes.iter().enumerate() {
-            let level = i + 1;
-            let mut style = Style::new(format!("Heading{level}"), StyleType::Paragraph)
-                .name(format!("Heading {level}"))
-                .size(*size)
-                .outline_lvl(i)
-                .line_spacing(LineSpacing::new().before(360).after(240));
-            if manuscript {
-                style = style.align(AlignmentType::Center);
-            } else {
-                style = style.bold();
-            }
-            docx = docx.add_style(style);
-        }
-
-        DocxWriter {
-            docx,
-            manuscript,
-            chapter_page_breaks,
-            runs: Vec::new(),
-            marks: Marks::default(),
-            heading: None,
-            quote_depth: 0,
-            lists: Vec::new(),
-            in_code_block: false,
-            code_block: String::new(),
-            seen_top_heading: false,
-            matter: None,
-            picture: None,
-        }
-    }
-
-    fn body_paragraph(&self) -> Paragraph {
-        let mut p = Paragraph::new();
-        if matches!(
-            self.matter,
-            Some(MatterStyle::Small | MatterStyle::Centered)
-        ) {
-            p = p.line_spacing(LineSpacing::new().after(160));
-            if self.matter == Some(MatterStyle::Centered) {
-                p = p.align(AlignmentType::Center);
-            }
-        } else if self.manuscript {
-            // Double spaced, half-inch first line indent, no gap between paragraphs.
-            p = p
-                .line_spacing(LineSpacing::new().line(480).after(0))
-                .indent(
-                    None,
-                    Some(SpecialIndentType::FirstLine(TWIPS_PER_INCH / 2)),
-                    None,
-                    None,
-                );
-        } else {
-            p = p.line_spacing(LineSpacing::new().line(300).after(160));
-        }
-        p
-    }
-
-    fn text_run(&self, text: &str) -> Run {
-        let mut run = Run::new().add_text(text);
-        if self.marks.bold {
-            run = run.bold();
-        }
-        if self.marks.italic {
-            run = run.italic();
-        }
-        if self.marks.strike {
-            run = run.strike();
-        }
-        if self.marks.code {
-            run = run.fonts(RunFonts::new().ascii("Courier New").hi_ansi("Courier New"));
-        }
-        match self.matter {
-            Some(MatterStyle::Small) => run = run.size(20),
-            Some(MatterStyle::Centered) => run = run.italic(),
-            _ => {}
-        }
-        run
-    }
-
-    fn flush_paragraph(&mut self) {
-        if self.runs.is_empty() {
-            return;
-        }
-        let runs = std::mem::take(&mut self.runs);
-        let mut p = if let Some(level) = self.heading {
-            let mut p = Paragraph::new()
-                .style(&format!("Heading{level}"))
-                .keep_next(true);
-            if level == 1 && self.chapter_page_breaks {
-                if self.seen_top_heading {
-                    p = p.page_break_before(true);
-                }
-                self.seen_top_heading = true;
-            }
-            p
-        } else {
-            let mut p = self.body_paragraph();
-            let list_depth = self.lists.len() as i32;
-            let left = TWIPS_PER_INCH / 2 * (self.quote_depth as i32 + list_depth);
-            if left > 0 {
-                p = p.indent(Some(left), None, None, None);
-            }
-            if self.quote_depth > 0 {
-                p = p.italic();
-            }
-            p
-        };
-        for run in runs {
-            p = p.add_run(run);
-        }
-        self.docx = std::mem::take(&mut self.docx).add_paragraph(p);
-    }
-
-    fn centered_line(&mut self, text: &str) {
-        self.flush_paragraph();
-        let p = Paragraph::new()
-            .align(AlignmentType::Center)
-            .line_spacing(LineSpacing::new().before(240).after(240))
-            .add_run(Run::new().add_text(text));
-        self.docx = std::mem::take(&mut self.docx).add_paragraph(p);
-    }
-
-    fn page_break(&mut self) {
-        self.flush_paragraph();
-        let p = Paragraph::new().add_run(Run::new().add_break(BreakType::Page));
-        self.docx = std::mem::take(&mut self.docx).add_paragraph(p);
-    }
-
-    /// One page of front or back matter. The caller breaks the page.
-    fn write_matter(&mut self, m: &Matter) {
-        let style = m.kind.style();
-        match style {
-            MatterStyle::Headed(heading) => {
-                let p = Paragraph::new()
-                    .align(AlignmentType::Center)
-                    .keep_next(true)
-                    .line_spacing(LineSpacing::new().before(TWIPS_PER_INCH as u32).after(480))
-                    .add_run(Run::new().add_text(heading).size(40));
-                self.docx = std::mem::take(&mut self.docx).add_paragraph(p);
-            }
-            MatterStyle::Centered => {
-                // Set a third of the way down the page.
-                let p = Paragraph::new()
-                    .line_spacing(LineSpacing::new().before(TWIPS_PER_INCH as u32 * 2));
-                self.docx = std::mem::take(&mut self.docx).add_paragraph(p);
-            }
-            MatterStyle::Small => {}
-        }
-        self.matter = Some(style);
-        self.write_markdown(&m.body());
-        self.matter = None;
-    }
-
-    fn write_markdown(&mut self, markdown: &str) {
-        for event in clean_events(markdown) {
-            self.event(event);
-        }
-        self.flush_paragraph();
-    }
-
-    /// A picture, as Word wants it: PNG, sized in EMUs. A figure is its own
-    /// centred paragraph with its description under it; one amid text sits
-    /// in the line, a line high.
-    fn write_picture(&mut self, picture: &Picture, alt: &str) {
-        let png = picture.read().and_then(|file| {
-            let bytes = if file.format == image::ImageFormat::Png {
-                file.bytes
-            } else {
-                let decoded = image::load_from_memory(&file.bytes).ok()?;
-                let mut png = std::io::Cursor::new(Vec::new());
-                decoded.write_to(&mut png, image::ImageFormat::Png).ok()?;
-                png.into_inner()
-            };
-            Some((bytes, file.width, file.height))
-        });
-        let Some((bytes, width, height)) = png else {
-            let run = self.text_run(alt);
-            self.runs.push(run);
-            return;
-        };
-        let column = COLUMN_TWIPS * EMU_PER_TWIP;
-        let (w, h) = if picture.figure {
-            let w = match picture.width {
-                Some(percent) => column / 100 * u32::from(percent),
-                None => width.saturating_mul(EMU_PER_PIXEL).min(column),
-            };
-            (
-                w,
-                (u64::from(w) * u64::from(height) / u64::from(width)) as u32,
-            )
-        } else {
-            // 12pt high.
-            let h = 12 * 20 * EMU_PER_TWIP;
-            (
-                (u64::from(h) * u64::from(width) / u64::from(height)) as u32,
-                h,
-            )
-        };
-        let pic = docx_rs::Pic::new_with_dimensions(bytes, width, height).size(w, h);
-        if !picture.figure {
-            self.runs.push(Run::new().add_image(pic));
-            return;
-        }
-        self.flush_paragraph();
-        let p = Paragraph::new()
-            .align(AlignmentType::Center)
-            .keep_next(!alt.is_empty())
-            .line_spacing(LineSpacing::new().before(240).after(if alt.is_empty() {
-                240
-            } else {
-                80
-            }))
-            .add_run(Run::new().add_image(pic));
-        self.docx = std::mem::take(&mut self.docx).add_paragraph(p);
-        if !alt.is_empty() {
-            let p = Paragraph::new()
-                .align(AlignmentType::Center)
-                .line_spacing(LineSpacing::new().after(240))
-                .add_run(Run::new().add_text(alt).italic().size(20));
-            self.docx = std::mem::take(&mut self.docx).add_paragraph(p);
-        }
-    }
-
-    fn event(&mut self, event: Event<'_>) {
-        if let Some((_, alt)) = &mut self.picture {
-            match event {
-                Event::End(TagEnd::Image) => {
-                    let (picture, alt) = self.picture.take().expect("open");
-                    self.write_picture(&picture, &alt);
-                }
-                Event::Text(text) | Event::Code(text) => alt.push_str(&text),
-                Event::SoftBreak | Event::HardBreak => alt.push(' '),
-                _ => {}
-            }
-            return;
-        }
-        if let Event::Start(tag) = &event {
-            if let Some(picture) = Picture::from_tag(tag) {
-                self.picture = Some((picture, String::new()));
-                return;
-            }
-        }
-        match event {
-            Event::Start(tag) => match tag {
-                Tag::Paragraph => self.flush_paragraph(),
-                Tag::Heading { level, .. } => {
-                    self.flush_paragraph();
-                    self.heading = Some(heading_number(level));
-                }
-                Tag::BlockQuote(_) => {
-                    self.flush_paragraph();
-                    self.quote_depth += 1;
-                }
-                Tag::CodeBlock(_) => {
-                    self.flush_paragraph();
-                    self.in_code_block = true;
-                    self.code_block.clear();
-                }
-                Tag::List(start) => {
-                    self.flush_paragraph();
-                    self.lists.push(start);
-                }
-                Tag::Item => {
-                    self.flush_paragraph();
-                    let marker = match self.lists.last_mut() {
-                        Some(Some(n)) => {
-                            let marker = format!("{n}. ");
-                            *n += 1;
-                            marker
-                        }
-                        _ => "• ".to_string(),
-                    };
-                    self.runs.push(Run::new().add_text(marker));
-                }
-                Tag::Emphasis => self.marks.italic = true,
-                Tag::Strong => self.marks.bold = true,
-                Tag::Strikethrough => self.marks.strike = true,
-                Tag::TableRow | Tag::TableHead => self.flush_paragraph(),
-                Tag::TableCell => {
-                    if !self.runs.is_empty() {
-                        self.runs.push(Run::new().add_tab());
-                    }
-                }
-                _ => {}
-            },
-            Event::End(tag) => match tag {
-                TagEnd::Paragraph | TagEnd::Item | TagEnd::TableRow | TagEnd::TableHead => {
-                    self.flush_paragraph()
-                }
-                TagEnd::Heading(_) => {
-                    self.flush_paragraph();
-                    self.heading = None;
-                }
-                TagEnd::BlockQuote(_) => {
-                    self.flush_paragraph();
-                    self.quote_depth = self.quote_depth.saturating_sub(1);
-                }
-                TagEnd::CodeBlock => {
-                    self.in_code_block = false;
-                    let code = std::mem::take(&mut self.code_block);
-                    for line in code.trim_end_matches('\n').lines() {
-                        let p = Paragraph::new()
-                            .line_spacing(LineSpacing::new().line(240).after(0))
-                            .indent(Some(TWIPS_PER_INCH / 2), None, None, None)
-                            .add_run(
-                                Run::new()
-                                    .add_text(line)
-                                    .fonts(
-                                        RunFonts::new().ascii("Courier New").hi_ansi("Courier New"),
-                                    )
-                                    .size(20),
-                            );
-                        self.docx = std::mem::take(&mut self.docx).add_paragraph(p);
-                    }
-                }
-                TagEnd::List(_) => {
-                    self.flush_paragraph();
-                    self.lists.pop();
-                }
-                TagEnd::Emphasis => self.marks.italic = false,
-                TagEnd::Strong => self.marks.bold = false,
-                TagEnd::Strikethrough => self.marks.strike = false,
-                _ => {}
-            },
-            Event::Text(text) => {
-                if self.in_code_block {
-                    self.code_block.push_str(&text);
-                } else {
-                    let run = self.text_run(&text);
-                    self.runs.push(run);
-                }
-            }
-            Event::Code(text) => {
-                let saved = self.marks;
-                self.marks.code = true;
-                let run = self.text_run(&text);
-                self.runs.push(run);
-                self.marks = saved;
-            }
-            Event::Html(raw) | Event::InlineHtml(raw) => {
-                if let Some(inner) = raw
-                    .trim()
-                    .strip_prefix("<p class=\"separator\">")
-                    .and_then(|s| s.strip_suffix("</p>"))
-                {
-                    let text = inner
-                        .replace("&amp;", "&")
-                        .replace("&lt;", "<")
-                        .replace("&gt;", ">")
-                        .replace("&quot;", "\"");
-                    self.centered_line(&text);
-                }
-            }
-            Event::SoftBreak => self.runs.push(Run::new().add_text(" ")),
-            Event::HardBreak => self
-                .runs
-                .push(Run::new().add_break(BreakType::TextWrapping)),
-            Event::Rule => self.centered_line("* * *"),
-            _ => {}
-        }
-    }
-}
-
-fn heading_number(level: HeadingLevel) -> usize {
-    match level {
-        HeadingLevel::H1 => 1,
-        HeadingLevel::H2 => 2,
-        HeadingLevel::H3 => 3,
-        HeadingLevel::H4 => 4,
-        HeadingLevel::H5 => 5,
-        HeadingLevel::H6 => 6,
-    }
-}
-
-fn render_docx(request: &ExportRequest, book: &Book) -> Result<Vec<u8>, String> {
-    let parts = &book.parts;
-    let mut writer = DocxWriter::new(request.manuscript_format, request.chapter_page_breaks);
-
-    let title = request.title.trim();
-    if !title.is_empty() {
-        let mut p = Paragraph::new()
-            .align(AlignmentType::Center)
-            .line_spacing(
-                LineSpacing::new()
-                    .before(TWIPS_PER_INCH as u32 * 3)
-                    .after(240),
-            )
-            .add_run(Run::new().add_text(title).size(48));
-        if !writer.manuscript {
-            p = p.bold();
-        }
-        writer.docx = std::mem::take(&mut writer.docx).add_paragraph(p);
-        if !request.author.trim().is_empty() {
-            let p = Paragraph::new()
-                .align(AlignmentType::Center)
-                .add_run(Run::new().add_text(request.author.trim()).italic());
-            writer.docx = std::mem::take(&mut writer.docx).add_paragraph(p);
-        }
-        writer.page_break();
-    }
-
-    for m in &book.front {
-        writer.write_matter(m);
-        writer.page_break();
-    }
-
-    let entries = toc_entries(parts);
-    if request.table_of_contents && !entries.is_empty() {
-        let depth = entries.iter().map(|(level, _)| *level).max().unwrap_or(1);
-        // Word fills in page numbers when it opens the file (the field is
-        // marked dirty); other apps show the titles as they are.
-        let mut toc = TableOfContents::new()
-            .heading_styles_range(1, depth)
-            .alias("Table of contents")
-            .dirty()
-            .add_before_paragraph(
-                Paragraph::new()
-                    .align(AlignmentType::Center)
-                    .line_spacing(LineSpacing::new().after(480))
-                    .add_run(Run::new().add_text("Contents").size(32)),
-            );
-        for (level, text) in &entries {
-            toc = toc.add_item(
-                TableOfContentsItem::new()
-                    .text(text)
-                    .level(*level)
-                    .page_ref(""),
-            );
-        }
-        writer.docx = std::mem::take(&mut writer.docx).add_table_of_contents(toc);
-        writer.page_break();
-    }
-
-    if let Some(head) = request.running_head_text() {
-        let mut run = Run::new();
-        if !head.is_empty() {
-            run = run.add_text(format!("{head} / "));
-        }
-        let run = run
-            .add_field_char(FieldCharType::Begin, false)
-            .add_instr_text(InstrText::PAGE(InstrPAGE::new()))
-            .add_field_char(FieldCharType::Separate, false)
-            .add_text("1")
-            .add_field_char(FieldCharType::End, false);
-        let header =
-            Header::new().add_paragraph(Paragraph::new().align(AlignmentType::Right).add_run(run));
-        writer.docx = std::mem::take(&mut writer.docx).header(header);
-        if !title.is_empty() {
-            // Nothing on the title page.
-            writer.docx = std::mem::take(&mut writer.docx).first_header(Header::new());
-        }
-    }
-
-    let body_request = ExportRequest {
-        title: String::new(),
-        author: String::new(),
-        ..request.clone()
-    };
-    writer.write_markdown(&compile_markdown(&body_request, parts));
-    for m in &book.back {
-        writer.page_break();
-        writer.write_matter(m);
-    }
-
-    let mut out = std::io::Cursor::new(Vec::new());
-    writer
-        .docx
-        .build()
-        .pack(&mut out)
-        .map_err(|e| format!("DOCX error: {e}"))?;
-    Ok(out.into_inner())
-}
-
-/// The PDF's paper.
-#[derive(Debug, Clone, Copy, Default, serde::Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PageSize {
     #[default]
     A4,
     Letter,
 }
 
-// ---------------------------------------------------------------------------
-// PDF
-// ---------------------------------------------------------------------------
-
 #[cfg(feature = "pdf")]
-fn render_pdf(request: &ExportRequest, book: &Book) -> Result<Vec<u8>, String> {
+fn render_pdf(request: &ExportRequest, book: &Book) -> Result<Vec<u8>, ExportError> {
     let parts = &book.parts;
     let body_request = ExportRequest {
         title: String::new(),
@@ -1852,8 +520,6 @@ fn render_pdf(request: &ExportRequest, book: &Book) -> Result<Vec<u8>, String> {
     crate::pdf::typeset(&layout, &body, pictures)
 }
 
-/// A matter page in Typst. Small and centered pages go without running head
-/// or page number, as in print.
 #[cfg(feature = "pdf")]
 fn matter_typst(m: &Matter, pictures: &mut crate::pdf::Pictures) -> String {
     let body = crate::pdf::events_to_typst(clean_events(&m.body()), pictures);
@@ -1871,11 +537,6 @@ fn matter_typst(m: &Matter, pictures: &mut crate::pdf::Pictures) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Output
-// ---------------------------------------------------------------------------
-
-/// Characters that are awkward or invalid in file names on some platform.
 fn file_stem(title: &str) -> String {
     let cleaned: String = title
         .trim()
@@ -1898,95 +559,67 @@ fn file_stem(title: &str) -> String {
     }
 }
 
-/// `dir/stem.ext`, or `dir/stem 2.ext` and so on if that is taken.
 fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
-    let first = dir.join(format!("{stem}.{ext}"));
-    if !crate::disk::exists(&first) {
-        return first;
-    }
-    (2..)
-        .map(|n| dir.join(format!("{stem} {n}.{ext}")))
-        .find(|p| !crate::disk::exists(p))
-        .expect("unbounded range always finds a free name")
+    let file = |stem: &str| dir.join(format!("{stem}.{ext}"));
+    file(&crate::library::first_free(stem, |stem| {
+        crate::disk::exists(file(stem))
+    }))
 }
 
-/// Per-binder compile settings live in `<binder>/.compile.json`, so they move
-/// and sync with the binder. Hidden files stay out of the binder tree and index.
 const COMPILE_SETTINGS_FILE: &str = ".compile.json";
 
-fn compile_settings_path(content_dir: &Path, binder: &str) -> Result<PathBuf, String> {
+fn compile_settings_path(content_dir: &Path, binder: &str) -> Result<PathBuf, ExportError> {
     if binder.is_empty() || binder.contains(['/', '\\']) {
-        return Err(format!("Invalid binder: {binder}"));
+        return Err(ExportError::InvalidBinder(binder.to_owned()));
     }
     Ok(safe_join(content_dir, binder)?.join(COMPILE_SETTINGS_FILE))
 }
 
-/// The binder's saved settings as JSON, or `None` if it has none yet.
-pub fn read_compile_settings(content_dir: &Path, binder: &str) -> Result<Option<String>, String> {
+pub fn read_compile_settings(
+    content_dir: &Path,
+    binder: &str,
+) -> Result<Option<String>, ExportError> {
     let path = compile_settings_path(content_dir, binder)?;
     match crate::disk::read_to_string(&path) {
         Ok(json) => Ok(Some(json)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("Could not read {}: {e}", path.display())),
+        Err(e) => Err(ExportError::read(&path)(e)),
     }
 }
 
-/// Saves the binder's settings. `settings` must be a JSON object.
 pub fn write_compile_settings(
     content_dir: &Path,
     binder: &str,
     settings: &serde_json::Value,
-) -> Result<(), String> {
+) -> Result<(), ExportError> {
     if !settings.is_object() {
-        return Err("Compile settings must be an object".into());
+        return Err(ExportError::SettingsNotObject);
     }
     let path = compile_settings_path(content_dir, binder)?;
     if !path.parent().is_some_and(Path::is_dir) {
-        return Err(format!("No binder named \"{binder}\""));
+        return Err(ExportError::NoBinder(binder.to_owned()));
     }
-    let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    crate::disk::write(&path, json + "\n")
-        .map_err(|e| format!("Could not write {}: {e}", path.display()))
+    let json = serde_json::to_string_pretty(settings)?;
+    crate::disk::write(&path, json + "\n").map_err(ExportError::write(&path))
 }
 
-/// Renders the manuscript and writes it to `out_dir`. Returns the file written.
 pub fn export(
     request: &ExportRequest,
     content_dir: &Path,
     out_dir: &Path,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, ExportError> {
     let bytes = render(request, &load_book(request, content_dir)?)?;
-    crate::disk::create_dir_all(out_dir)
-        .map_err(|e| format!("Could not create {}: {e}", out_dir.display()))?;
+    crate::disk::create_dir_all(out_dir).map_err(ExportError::write(out_dir))?;
     let path = unique_path(
         out_dir,
         &file_stem(&request.title),
         request.format.extension(),
     );
-    crate::disk::write(&path, bytes)
-        .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+    crate::disk::write(&path, bytes).map_err(ExportError::write(&path))?;
     Ok(path)
 }
 
-/// One writing as `request.format`, with no library: the web build's export.
-/// `markdown` is the writing as it's kept, front matter and all; `items`,
-/// the status filter and front and back matter don't apply.
-pub fn render_writing(request: &ExportRequest, markdown: &str) -> Result<Vec<u8>, String> {
-    let book = Book {
-        parts: vec![Part::Document {
-            title: None,
-            label: request.title.clone(),
-            markdown: strip_front_matter(markdown).to_string(),
-            status: front_matter_value(markdown, "status"),
-        }],
-        front: Vec::new(),
-        back: Vec::new(),
-    };
-    render(request, &book)
-}
-
-/// The book's file in `request.format`.
-fn render(request: &ExportRequest, book: &Book) -> Result<Vec<u8>, String> {
+fn render(request: &ExportRequest, book: &Book) -> Result<Vec<u8>, ExportError> {
     Ok(match request.format {
         ExportFormat::Html => render_html(request, book).into_bytes(),
         ExportFormat::Markdown => compile_book_markdown(request, book).into_bytes(),
@@ -1995,7 +628,9 @@ fn render(request: &ExportRequest, book: &Book) -> Result<Vec<u8>, String> {
         #[cfg(feature = "pdf")]
         ExportFormat::Pdf => render_pdf(request, book)?,
         #[cfg(not(feature = "pdf"))]
-        ExportFormat::Pdf => return Err("PDF export isn't in this build.".into()),
+        ExportFormat::Pdf => {
+            return Err(ExportError::Pdf("PDF export isn't in this build.".into()));
+        }
     })
 }
 
@@ -2013,23 +648,6 @@ mod tests {
         assert!(html.contains("<em>quay</em> at dawn</p>"), "got {html}");
         assert!(!html.contains('%'), "got {html}");
         assert!(html.contains("<p>a|b</p>"), "got {html}");
-    }
-
-    #[test]
-    fn one_writing_renders_without_a_library() {
-        let writing = "---\nstatus: Draft\n---\n# The quay\n\nIt was *dawn*.\n";
-        let html = render_writing(&request(ExportFormat::Html, Vec::new()), writing).unwrap();
-        let html = String::from_utf8(html).unwrap();
-        assert!(html.contains("<em>dawn</em>"), "got {html}");
-        assert!(!html.contains("status"), "got {html}");
-        for format in [
-            ExportFormat::Docx,
-            ExportFormat::Epub,
-            ExportFormat::Markdown,
-        ] {
-            let bytes = render_writing(&request(format, Vec::new()), writing).unwrap();
-            assert!(!bytes.is_empty(), "{format:?}");
-        }
     }
 
     fn request(format: ExportFormat, items: Vec<ExportItem>) -> ExportRequest {
@@ -2123,7 +741,6 @@ mod tests {
             assert!(path.exists(), "{format:?} not written");
             assert!(std::fs::metadata(&path).unwrap().len() > 0);
         }
-        // Zip containers start with "PK".
         let docx = std::fs::read(out.path().join("My Novel.docx")).unwrap();
         assert_eq!(&docx[..2], b"PK");
         let epub = std::fs::read(out.path().join("My Novel.epub")).unwrap();
@@ -2341,7 +958,7 @@ mod tests {
 
         let all_out = ExportRequest {
             exclude_statuses: vec!["done".into(), "to do".into()],
-            ..req.clone()
+            ..req
         };
         let only_meta = ExportRequest {
             items: all_out.items[..5].to_vec(),
@@ -2363,9 +980,6 @@ mod tests {
         assert_eq!(front_matter_value("No block", "status"), None);
     }
 
-    /// A writing in a chapter folder with a figure (its description, at
-    /// half the column), a picture amid text, a missing one and one on the
-    /// web, the picture in the binder's `Images`.
     fn pictured(dir: &Path) -> Vec<ExportItem> {
         let images = dir.join("Novel/Images");
         std::fs::create_dir_all(&images).unwrap();
@@ -2406,7 +1020,6 @@ mod tests {
             html.contains("<span class=\"caption\">The quay at dawn</span>"),
             "{html}"
         );
-        // A missing picture and one on the web keep their description.
         assert!(
             html.contains("<p>Lost</p>") && html.contains("<p>Far</p>"),
             "{html}"
@@ -2454,9 +1067,10 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-            assert!(pdf
-                .windows(13)
-                .any(|w| w == b"/Subtype /Ima" || w == b"/Subtype/Imag"));
+            assert!(
+                pdf.windows(13)
+                    .any(|w| w == b"/Subtype /Ima" || w == b"/Subtype/Imag")
+            );
         }
 
         let markdown = std::fs::read_to_string(

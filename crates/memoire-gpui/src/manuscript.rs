@@ -5,17 +5,14 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 
+use memoire_core::export::ExportItem;
 use memoire_core::import::natural_cmp;
-use serde_json::{Value, json};
 
-/// One line of the contents list. `path` is content-relative:
-/// "Novel/Part One" or "Novel/Part One/Scene.md".
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub folder: bool,
     pub path: String,
     pub label: String,
-    /// 1 for what sits directly in the folder exported.
     pub depth: usize,
 }
 
@@ -25,16 +22,10 @@ struct Node {
     files: Vec<String>,
 }
 
-/// A file's name without `.md`, as `formatFileName` shows it.
 pub fn label_of(name: &str) -> String {
-    let base = name.rsplit('/').next().unwrap_or(name);
-    base.strip_suffix(".md").unwrap_or(base).trim().to_string()
+    memoire_core::name::title(name).trim().to_string()
 }
 
-/// Everything under `dir` (a binder or a folder in one), in the binder
-/// tree's order: within a folder its writings first, by their manual order
-/// (`order` in the front matter) and then by name, then its sub-folders.
-/// `order_of` gives a writing's order key, if it has one.
 pub fn outline<'a>(
     writings: impl IntoIterator<Item = &'a str>,
     folders: impl IntoIterator<Item = &'a str>,
@@ -64,8 +55,6 @@ pub fn outline<'a>(
         node.files.push(name.to_string());
     }
 
-    // Order keys padded to four digits, ordered writings
-    // first, then by name.
     let key = |name: &str| order_of(name).map(|k| format!("{:0>4}", k.trim()));
     let by_name = |a: &String, b: &String| natural_cmp(&label_base(a), &label_base(b));
     let compare = |a: &String, b: &String| match (key(a), key(b)) {
@@ -80,9 +69,8 @@ pub fn outline<'a>(
     entries
 }
 
-/// The file's name with its extension, as `baseOf` gives it.
 fn label_base(name: &str) -> String {
-    name.rsplit('/').next().unwrap_or(name).to_string()
+    memoire_core::name::base(name).to_string()
 }
 
 fn walk(
@@ -116,7 +104,6 @@ fn walk(
     }
 }
 
-/// Whether `path`, or any folder above it, is left out.
 pub fn is_excluded(path: &str, excluded: &HashSet<String>) -> bool {
     if excluded.is_empty() {
         return false;
@@ -133,9 +120,11 @@ pub fn is_excluded(path: &str, excluded: &HashSet<String>) -> bool {
     }
 }
 
-/// The export request's items for an outline: each folder a heading (level
-/// by depth) when a writing is left inside it, each writing a document.
-pub fn items(outline: &[Entry], writing_titles: bool, excluded: &HashSet<String>) -> Vec<Value> {
+pub fn items(
+    outline: &[Entry],
+    writing_titles: bool,
+    excluded: &HashSet<String>,
+) -> Vec<ExportItem> {
     let kept: Vec<&Entry> = outline
         .iter()
         .filter(|e| !is_excluded(&e.path, excluded))
@@ -143,11 +132,10 @@ pub fn items(outline: &[Entry], writing_titles: bool, excluded: &HashSet<String>
     let mut items = Vec::new();
     for (i, entry) in kept.iter().enumerate() {
         if !entry.folder {
-            items.push(json!({
-                "kind": "document",
-                "name": entry.path,
-                "title": writing_titles.then(|| entry.label.clone()),
-            }));
+            items.push(ExportItem::Document {
+                name: entry.path.clone(),
+                title: writing_titles.then(|| entry.label.clone()),
+            });
             continue;
         }
         let has_writing = kept[i + 1..]
@@ -155,11 +143,10 @@ pub fn items(outline: &[Entry], writing_titles: bool, excluded: &HashSet<String>
             .take_while(|e| e.depth > entry.depth)
             .any(|e| !e.folder);
         if has_writing {
-            items.push(json!({
-                "kind": "heading",
-                "level": entry.depth.min(6),
-                "text": entry.label,
-            }));
+            items.push(ExportItem::Heading {
+                level: entry.depth.min(6) as u8,
+                text: entry.label.clone(),
+            });
         }
     }
     items
@@ -193,7 +180,6 @@ mod tests {
                 ("Novel/Intro.md".to_string(), 1),
                 ("Novel/Empty".to_string(), 1),
                 ("Novel/Part 2".to_string(), 1),
-                // Ordered first, then by name.
                 ("Novel/Part 2/B.md".to_string(), 2),
                 ("Novel/Part 2/A.md".to_string(), 2),
                 ("Novel/Part 2/Scene.md".to_string(), 2),
@@ -219,14 +205,27 @@ mod tests {
     fn empty_and_left_out_folders_get_no_heading() {
         let excluded: HashSet<String> = ["Novel/Part 10".to_string()].into();
         let items = items(&sample(), true, &excluded);
-        let headings: Vec<_> = items
+        let headings: Vec<&str> = items
             .iter()
-            .filter(|i| i["kind"] == "heading")
-            .map(|i| i["text"].as_str().unwrap().to_string())
+            .filter_map(|item| match item {
+                ExportItem::Heading { text, .. } => Some(text.as_str()),
+                ExportItem::Document { .. } => None,
+            })
             .collect();
         assert_eq!(headings, ["Part 2"]);
-        assert!(!items.iter().any(|i| i["name"] == "Novel/Part 10/Scene.md"));
-        assert_eq!(items[0]["title"], "Intro");
+        let documents: Vec<(&str, Option<&str>)> = items
+            .iter()
+            .filter_map(|item| match item {
+                ExportItem::Document { name, title } => Some((name.as_str(), title.as_deref())),
+                ExportItem::Heading { .. } => None,
+            })
+            .collect();
+        assert!(
+            !documents
+                .iter()
+                .any(|(name, _)| *name == "Novel/Part 10/Scene.md")
+        );
+        assert_eq!(documents[0].1, Some("Intro"));
     }
 
     #[test]

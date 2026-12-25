@@ -10,13 +10,10 @@ pub struct Item {
     pub action: Action,
 }
 
-/// What choosing an item does.
 #[derive(Clone, Copy)]
 pub enum Action {
     Run(fn() -> EditorCommand),
-    /// Asks for the link's text and address first.
     Link,
-    /// Asks which picture first.
     Image,
 }
 
@@ -33,7 +30,6 @@ impl Item {
     }
 }
 
-/// Every item, in the order an empty query shows them.
 pub const ITEMS: &[Item] = &[
     Item {
         label: "Heading 1",
@@ -121,17 +117,12 @@ pub const ITEMS: &[Item] = &[
     },
 ];
 
-/// A `/` the caret sits after: the query typed since, and where the `/` is
-/// (a char offset), which is where running an item deletes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Trigger {
     pub start: usize,
     pub query: String,
 }
 
-/// The trigger before char offset `caret` in `text`, if any. The `/` starts
-/// the block or follows whitespace, so dates and paths don't open a menu, and
-/// a space in the query means the writer is writing prose again.
 pub fn trigger(text: &str, caret: usize) -> Option<Trigger> {
     let before: Vec<char> = text.chars().take(caret).collect();
     let slash = before.iter().rposition(|&c| c == '/')?;
@@ -148,7 +139,6 @@ pub fn trigger(text: &str, caret: usize) -> Option<Trigger> {
     })
 }
 
-/// The items matching `query`, best first; every item for no query.
 pub fn filter(query: &str) -> Vec<&'static Item> {
     if query.is_empty() {
         return ITEMS.iter().collect();
@@ -164,7 +154,6 @@ pub fn filter(query: &str) -> Vec<&'static Item> {
                 .map(|best| (best, ix, item))
         })
         .collect();
-    // Best first; ties keep the list's order.
     scored.sort_by_key(|&(best, ix, _)| (std::cmp::Reverse(best), ix));
     scored.into_iter().map(|(_, _, item)| item).collect()
 }
@@ -191,7 +180,6 @@ mod tests {
         );
         assert_eq!(trigger("12/05", 5), None);
         assert_eq!(trigger("/quote then", 11), None);
-        // Only what is before the caret counts.
         assert_eq!(
             trigger("/hea and more", 4),
             Some(Trigger {

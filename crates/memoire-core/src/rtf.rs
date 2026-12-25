@@ -49,7 +49,6 @@ struct GroupState {
     bold: bool,
     italic: bool,
     skip: bool,
-    /// Fallback characters to drop after a `\uN` escape.
     uc: usize,
 }
 
@@ -73,7 +72,7 @@ impl Paragraphs {
     fn push_char(&mut self, c: char, state: &GroupState) {
         match self.runs.last_mut() {
             Some((text, bold, italic)) if *bold == state.bold && *italic == state.italic => {
-                text.push(c)
+                text.push(c);
             }
             _ => self.runs.push((c.to_string(), state.bold, state.italic)),
         }
@@ -93,7 +92,6 @@ impl Paragraphs {
         if !self.runs.is_empty() {
             self.end_paragraph();
         }
-        // Blank paragraphs are spacing in RTF; in Markdown one blank line is enough.
         self.done
             .into_iter()
             .filter(|p| !p.trim().is_empty())
@@ -113,7 +111,6 @@ fn escape_inline(text: &str) -> String {
     out
 }
 
-/// Markdown reads some line starts as syntax ("# ", "> ", "- ", "1. ").
 fn escape_line_start(line: &str) -> String {
     let trimmed = line.trim_start();
     let needs = trimmed.starts_with('#')
@@ -121,21 +118,20 @@ fn escape_line_start(line: &str) -> String {
         || trimmed.starts_with("- ")
         || trimmed.starts_with("+ ")
         || {
-            let digits: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
+            let digits: String = trimmed.chars().take_while(char::is_ascii_digit).collect();
             !digits.is_empty() && trimmed[digits.len()..].starts_with(". ")
         };
     if !needs {
         return trimmed.to_string();
     }
     if trimmed.starts_with(|c: char| c.is_ascii_digit()) {
-        let digits = trimmed.chars().take_while(|c| c.is_ascii_digit()).count();
+        let digits = trimmed.chars().take_while(char::is_ascii_digit).count();
         format!("{}\\{}", &trimmed[..digits], &trimmed[digits..])
     } else {
         format!("\\{trimmed}")
     }
 }
 
-/// Emphasis markers must hug the text, so surrounding spaces move outside them.
 fn render_run(text: &str, bold: bool, italic: bool) -> String {
     let escaped = escape_inline(text);
     if !bold && !italic {
@@ -155,7 +151,6 @@ fn render_run(text: &str, bold: bool, italic: bool) -> String {
     format!("{lead}{marker}{core}{marker}{trail}")
 }
 
-/// Windows-1252 differs from Latin-1 only in 0x80..=0x9F.
 fn cp1252(byte: u8) -> char {
     const HIGH: [char; 32] = [
         '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
@@ -168,7 +163,6 @@ fn cp1252(byte: u8) -> char {
     }
 }
 
-/// Converts RTF to Markdown paragraphs.
 pub fn rtf_to_markdown(rtf: &str) -> String {
     let bytes = rtf.as_bytes();
     let mut stack: Vec<GroupState> = Vec::new();
@@ -177,9 +171,7 @@ pub fn rtf_to_markdown(rtf: &str) -> String {
         done: Vec::new(),
         runs: Vec::new(),
     };
-    // After `\uN`, this many following characters are the ANSI fallback.
     let mut pending_skip = 0usize;
-    // Set right after `{` so we can recognise `{\*\dest ...}` and `{\fonttbl ...}`.
     let mut group_start = false;
     let mut i = 0;
 
@@ -226,7 +218,6 @@ pub fn rtf_to_markdown(rtf: &str) -> String {
                         }
                         param = rtf[num_start..i].parse().ok();
                     }
-                    // A single space after a control word is part of it.
                     if i < bytes.len() && bytes[i] == b' ' {
                         i += 1;
                     }
@@ -293,7 +284,6 @@ pub fn rtf_to_markdown(rtf: &str) -> String {
             }
             b'\r' | b'\n' => i += 1,
             _ => {
-                // Plain text: take the whole UTF-8 character (RTF should be ASCII, but be kind).
                 let ch = rtf[i..].chars().next().unwrap_or('\u{fffd}');
                 emit(ch, &state, &mut pending_skip, &mut out);
                 i += ch.len_utf8();

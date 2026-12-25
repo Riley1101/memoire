@@ -5,11 +5,8 @@
 
 use editor_core::{BlockId, Direction, EditorCommand, Position, SelectionRange};
 
-/// Openers that close themselves. Quotes are smart punctuation's, and a
-/// paired backtick would stop ``` from ever becoming a code fence.
 const PAIRS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
 
-/// What a rule needs to know. Offsets are chars into the block's engine text.
 pub struct Context<'a> {
     pub block: BlockId,
     pub start: usize,
@@ -17,9 +14,6 @@ pub struct Context<'a> {
     pub text: &'a str,
     pub smart_punctuation: bool,
     pub auto_pair: bool,
-    /// A screenplay line: no Markdown shortcuts (`> ` forces a transition
-    /// there, `#` opens a section), and `--` and `...` stay as typed, the
-    /// way scripts are set in Courier.
     pub screenplay: bool,
 }
 
@@ -39,16 +33,12 @@ fn select(block: BlockId, start: usize, end: usize) -> EditorCommand {
     ))
 }
 
-/// The commands for typing `character`, or `None` to insert it as it is.
-/// A Markdown shortcut first, then punctuation, then brackets: one applies.
 pub fn for_character(character: char, cx: &Context) -> Option<Vec<EditorCommand>> {
     markdown_shortcut(character, cx)
         .or_else(|| smart_punctuation(character, cx))
         .or_else(|| bracket_pair(character, cx))
 }
 
-/// `## ` becomes a heading, `- ` or `1. ` a list, `> ` a quote, ``` a code
-/// block: the prefix goes and the block changes kind.
 fn markdown_shortcut(character: char, cx: &Context) -> Option<Vec<EditorCommand>> {
     if cx.start != cx.end || cx.screenplay {
         return None;
@@ -82,7 +72,6 @@ fn markdown_shortcut(character: char, cx: &Context) -> Option<Vec<EditorCommand>
     strip(n, change)
 }
 
-/// `1.` or `12)`: up to nine digits and a dot or parenthesis.
 fn is_list_number(text: &str) -> bool {
     let Some(digits) = text.strip_suffix(['.', ')']) else {
         return false;
@@ -90,7 +79,6 @@ fn is_list_number(text: &str) -> bool {
     (1..=9).contains(&digits.len()) && digits.chars().all(|c| c.is_ascii_digit())
 }
 
-/// Curly quotes, an em dash from `--`, an ellipsis from `...`.
 fn smart_punctuation(character: char, cx: &Context) -> Option<Vec<EditorCommand>> {
     if !cx.smart_punctuation || cx.start != cx.end {
         return None;
@@ -104,7 +92,6 @@ fn smart_punctuation(character: char, cx: &Context) -> Option<Vec<EditorCommand>
     };
     let mut tail = before.chars().rev();
     let (last, second) = (tail.next(), tail.next());
-    // `--` is a dash only after other text, so `---` alone is still a divider.
     if character == '-'
         && !cx.screenplay
         && last == Some('-')
@@ -116,7 +103,6 @@ fn smart_punctuation(character: char, cx: &Context) -> Option<Vec<EditorCommand>
         return replace(cx.start - 2, "…");
     }
     if character == '"' || character == '\'' {
-        // Opening after a space, a bracket or nothing; closing otherwise.
         let opening = last.is_none_or(|c| c.is_whitespace() || "([{‘“".contains(c));
         let quote = match (character, opening) {
             ('"', true) => "“",
@@ -129,8 +115,6 @@ fn smart_punctuation(character: char, cx: &Context) -> Option<Vec<EditorCommand>
     None
 }
 
-/// An opener wraps the selection, or arrives with its partner and the caret
-/// between them; a closer typed over the one just added steps past it.
 fn bracket_pair(character: char, cx: &Context) -> Option<Vec<EditorCommand>> {
     if !cx.auto_pair {
         return None;
@@ -155,8 +139,6 @@ fn bracket_pair(character: char, cx: &Context) -> Option<Vec<EditorCommand>> {
     if PAIRS.iter().any(|(_, c)| *c == character) && next == Some(character) {
         return Some(vec![select(cx.block, cx.start + 1, cx.start + 1)]);
     }
-    // Before a word an opener stays single; before space, punctuation or the
-    // end of the line it gets its partner.
     let closing = closing?;
     if !next.is_none_or(|c| c.is_whitespace() || ")]}.,;:!?'\"’”".contains(c)) {
         return None;
@@ -168,7 +150,6 @@ fn bracket_pair(character: char, cx: &Context) -> Option<Vec<EditorCommand>> {
     ])
 }
 
-/// Backspace between the halves of an empty pair removes both.
 pub fn backspace_through_pair(cx: &Context) -> Option<Vec<EditorCommand>> {
     if !cx.auto_pair || cx.start != cx.end || cx.start == 0 {
         return None;
@@ -188,8 +169,6 @@ mod tests {
     use super::*;
     use editor_core::{Editor, markdown};
 
-    /// Types `typed` into a one-paragraph writing holding `start`, the caret
-    /// at its end, through the rules, and returns the Markdown.
     fn type_into(start: &str, typed: &str) -> String {
         let mut editor = Editor::new(markdown::parse("t.md", start));
         let block = editor.document().text_block_ids()[0];
@@ -197,7 +176,7 @@ mod tests {
             .document()
             .block(block)
             .and_then(|b| b.content())
-            .map_or(0, |c| c.len());
+            .map_or(0, editor_core::InlineContent::len);
         editor
             .apply(EditorCommand::SetSelection(SelectionRange::collapsed(
                 Position::new(block, len),
@@ -209,7 +188,7 @@ mod tests {
                 .document()
                 .block(head.block)
                 .and_then(|b| b.content())
-                .map(|c| c.offset_text())
+                .map(editor_core::InlineContent::offset_text)
                 .unwrap_or_default();
             let cx = Context {
                 block: head.block,
@@ -234,7 +213,6 @@ mod tests {
         assert_eq!(type_into("", "1. first"), "1. first\n");
         assert_eq!(type_into("", "> said"), "> said\n");
         assert_eq!(type_into("", "```"), "```\n\n```\n");
-        // Only at the start of the line.
         assert_eq!(type_into("a", " - b"), "a - b\n");
     }
 
@@ -245,7 +223,6 @@ mod tests {
             out.trim_start_matches("---\nformat: screenplay\n---\n\n")
                 .to_owned()
         };
-        // Kept as typed (a quote would eat the `>`); Return makes it a transition.
         assert_eq!(script("> CUT TO:"), "!> CUT TO:\n");
         assert_eq!(script("- not a list"), "- not a list\n");
         assert_eq!(script("wait--now..."), "wait--now...\n");
