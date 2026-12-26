@@ -17,6 +17,8 @@ mod mouse;
 pub use links::DOC_REF_PREFIX;
 pub use mentions::Mention;
 
+#[cfg(feature = "desktop")]
+mod passage;
 mod popover;
 mod prose;
 mod render;

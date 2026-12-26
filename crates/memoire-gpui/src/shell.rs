@@ -27,6 +27,8 @@ use crate::trash::{TrashEvent, TrashScreen};
 use crate::versions::Versions;
 use crate::writing::{self, WritingScreen};
 
+#[cfg(feature = "desktop")]
+mod assistant;
 mod files;
 mod overlays;
 mod render;
@@ -47,6 +49,9 @@ pub struct Shell {
     palette: Option<(Entity<Palette>, Subscription)>,
     history: Option<(Entity<HistoryPanel>, Subscription)>,
     scene: Option<(Entity<ScenePanel>, Subscription)>,
+    #[cfg(feature = "desktop")]
+    assistant: Option<(Entity<crate::assistant_panel::AssistantPanel>, Subscription)>,
+    assistant_open: bool,
     page: Option<Page>,
     export: Option<(Entity<ExportDialog>, Subscription)>,
     import: Option<(Entity<ImportDialog>, Subscription)>,
@@ -103,6 +108,9 @@ impl Shell {
             palette: None,
             history: None,
             scene: None,
+            #[cfg(feature = "desktop")]
+            assistant: None,
+            assistant_open: false,
             page: None,
             export: None,
             import: None,
@@ -234,7 +242,12 @@ impl Shell {
         self.open_name = Some(name.clone());
         self.scene = None;
         let store = cx.global::<Store>();
-        if store.flag(key::OUTLINE_OPEN) && !self.scene_floats(store, window) {
+        let docks = !self.scene_floats(store, window);
+        let outline = store.flag(key::OUTLINE_OPEN);
+        self.assistant_open &= docks;
+        #[cfg(feature = "desktop")]
+        self.assistant_follows(cx);
+        if outline && docks && !self.assistant_open {
             self.open_scene(window, cx);
         }
         cx.update_global::<Store, _>(|store, _| store.set(key::LAST_WRITING, name));
@@ -276,6 +289,7 @@ impl Shell {
             cx.update_global::<Store, _>(|store, _| store.set_flag(key::OUTLINE_OPEN, open));
         }
         if open {
+            self.assistant_open = false;
             self.open_scene(window, cx);
         } else {
             self.save_synopsis(cx);
@@ -295,13 +309,33 @@ impl Shell {
         f32::from(window.viewport_size().width) - panels < MIN_EDITOR_WIDTH
     }
 
-    fn scene_sheet_open(&self, store: &Store, window: &Window) -> bool {
+    fn side_sheet_open(&self, store: &Store, window: &Window) -> bool {
         self.writing.is_some()
-            && self.scene.is_some()
+            && (self.scene.is_some() || self.assistant_open)
             && !self.focus_mode
             && self.history.is_none()
             && !self.library_sheet_open(store, window)
             && self.scene_floats(store, window)
+    }
+
+    fn close_side_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "desktop")]
+        if self.assistant_open {
+            self.toggle_assistant(window, cx);
+            return;
+        }
+        self.toggle_scene(window, cx);
+    }
+
+    fn side_panel(&self) -> Option<gpui::AnyView> {
+        #[cfg(feature = "desktop")]
+        if self.assistant_open {
+            return self
+                .assistant
+                .as_ref()
+                .map(|(panel, _)| panel.clone().into());
+        }
+        self.scene.as_ref().map(|(panel, _)| panel.clone().into())
     }
 
     fn save_synopsis(&self, cx: &mut Context<Self>) {
@@ -341,7 +375,7 @@ impl Shell {
                 }
                 SceneEvent::OpenEntry(path) => shell.open_codex_entry(path, window, cx),
                 SceneEvent::Jumped => {
-                    if shell.scene_sheet_open(cx.global::<Store>(), window) {
+                    if shell.side_sheet_open(cx.global::<Store>(), window) {
                         shell.toggle_scene(window, cx);
                     }
                 }
@@ -493,7 +527,9 @@ impl Shell {
     fn sync_toolbar(&self, cx: &mut Context<Self>) {
         let (history, scene) = (self.history.is_some(), self.scene.is_some());
         if let Some(screen) = &self.writing {
-            screen.update(cx, |screen, cx| screen.set_panels_open(history, scene, cx));
+            screen.update(cx, |screen, cx| {
+                screen.set_panels_open(history, scene, self.assistant_open, cx);
+            });
         }
     }
 

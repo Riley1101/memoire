@@ -12,7 +12,7 @@ use crate::error::AiError;
 
 const API_BASE: &str = "https://openrouter.ai/api/v1";
 
-pub const DEFAULT_MODEL: &str = "meta-llama/llama-3.1-8b-instruct:free";
+pub const DEFAULT_MODEL: &str = "anthropic/claude-haiku-5.5";
 
 static API_KEY: Secret = Secret::new("openrouter_api_key");
 

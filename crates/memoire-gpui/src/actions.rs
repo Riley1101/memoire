@@ -15,6 +15,7 @@ actions!(
         ToggleHistory,
         ToggleLibrary,
         ToggleScene,
+        ToggleAssistant,
         Escape,
         ToggleFocusMode,
         Export,

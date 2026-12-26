@@ -52,6 +52,7 @@ pub struct WritingScreen {
     toc: Entity<crate::toc_rail::TocRail>,
     history_open: bool,
     scene_open: bool,
+    assistant_open: bool,
     _tick: gpui::Task<()>,
     focus_mode: bool,
     find: Option<(Entity<FindBar>, gpui::Subscription)>,
@@ -92,6 +93,7 @@ impl WritingScreen {
             toc,
             history_open: false,
             scene_open: false,
+            assistant_open: false,
             _tick: tick,
             focus_mode: false,
             find: None,
@@ -176,9 +178,16 @@ impl WritingScreen {
         cx.notify();
     }
 
-    pub fn set_panels_open(&mut self, history: bool, scene: bool, cx: &mut Context<Self>) {
+    pub fn set_panels_open(
+        &mut self,
+        history: bool,
+        scene: bool,
+        assistant: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.history_open = history;
         self.scene_open = scene;
+        self.assistant_open = assistant;
         cx.notify();
     }
 
@@ -393,6 +402,22 @@ impl Render for WritingScreen {
                     .flex_none()
                     .items_center()
                     .gap(px(6.))
+                    .children(crate::ai::available(cx).then(|| {
+                        tb_btn(
+                            "companion",
+                            IconName::MessageSquareText,
+                            crate::keymap::with_hint(
+                                "Companion",
+                                &crate::actions::ToggleAssistant,
+                                cx,
+                            ),
+                        )
+                        .pressed(self.assistant_open)
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::actions::ToggleAssistant), cx);
+                        })
+                        .render(&theme)
+                    }))
                     .child(
                         tb_btn(
                             "scene",

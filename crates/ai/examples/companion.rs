@@ -7,11 +7,8 @@
 //! The mode is one of proofread, clarity, story, poem, essay, notes, chat; the
 //! text is read as the selection. `MEMOIRE_MODEL` picks the OpenRouter model.
 
-use futures_util::StreamExt;
-use memoire_ai::{
-    AgentEvent, AgentRequest, Assistant, AssistantConfig, Mode, Selection, WritingContext,
-};
-use std::collections::HashMap;
+use memoire_ai::provider::{DEFAULT_MODEL, Settings};
+use memoire_ai::{AgentEvent, AgentRequest, Assistant, Mode, Selection, WritingContext};
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -35,22 +32,25 @@ fn main() {
         return eprintln!("set OPENROUTER_API_KEY");
     };
 
-    let assistant = Assistant::new(AssistantConfig {
+    let settings = Settings {
         api_key,
-        model: std::env::var("MEMOIRE_MODEL").unwrap_or_else(|_| "openai/gpt-4o-mini".into()),
-        models: HashMap::new(),
-    });
-    let mut events = assistant.run(AgentRequest {
-        mode,
-        message,
-        context: WritingContext {
-            writing_id: "example.md".into(),
-            title: "Example".into(),
-            window: text.clone(),
-            selection: Some(Selection { text }),
-            ..Default::default()
+        model: std::env::var("MEMOIRE_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into()),
+    };
+    let assistant = Assistant::default();
+    let mut events = assistant.run(
+        settings,
+        AgentRequest {
+            mode,
+            message,
+            context: WritingContext {
+                writing_id: "example.md".into(),
+                title: "Example".into(),
+                window: text.clone(),
+                selection: Some(Selection { text }),
+                ..Default::default()
+            },
         },
-    });
+    );
 
     futures_executor::block_on(async {
         while let Some(event) = events.next().await {

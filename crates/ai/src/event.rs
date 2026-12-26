@@ -71,6 +71,7 @@ pub struct MechanicalFix {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Passage {
+    pub writing: String,
     pub title: String,
     pub section: String,
     pub text: String,

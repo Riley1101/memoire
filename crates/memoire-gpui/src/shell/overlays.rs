@@ -120,6 +120,10 @@ impl Shell {
             Choice::ToggleLibrary => self.toggle_library(window, cx),
             Choice::ToggleHistory => self.toggle_history(window, cx),
             Choice::ToggleScene => self.toggle_scene(window, cx),
+            #[cfg(feature = "desktop")]
+            Choice::ToggleAssistant => self.toggle_assistant(window, cx),
+            #[cfg(feature = "desktop")]
+            Choice::ReadAs(mode) => self.read_as(mode, window, cx),
             Choice::ToggleFocusMode => {
                 let on = !self.focus_mode;
                 self.set_focus_mode(on, window, cx);

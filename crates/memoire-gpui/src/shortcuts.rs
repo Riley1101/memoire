@@ -97,6 +97,8 @@ fn columns(screenplays: bool) -> [Vec<Section>; 3] {
                     act("Previous version", shell::PreviousVersion),
                     act("Next version", shell::NextVersion),
                     act("Scene panel", shell::ToggleScene),
+                    #[cfg(feature = "desktop")]
+                    act("Companion", shell::ToggleAssistant),
                 ],
             ),
             (

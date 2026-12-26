@@ -171,6 +171,7 @@ impl Index {
             |row| {
                 Ok(Passage {
                     title: title_of(&row.get::<_, String>(0)?),
+                    writing: row.get(0)?,
                     section: row.get(1)?,
                     start_line: usize::try_from(row.get::<_, i64>(2)?).unwrap_or_default(),
                     end_line: usize::try_from(row.get::<_, i64>(3)?).unwrap_or_default(),

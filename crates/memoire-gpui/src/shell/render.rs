@@ -80,13 +80,12 @@ impl Render for Shell {
         let scene = self
             .writing
             .as_ref()
-            .and(self.scene.as_ref())
-            .filter(|_| !self.focus_mode)
-            .map(|(panel, _)| panel.clone());
+            .and_then(|_| self.side_panel())
+            .filter(|_| !self.focus_mode);
         let scene_floats = self.scene_floats(store, window);
         let scene_sheet = scene
             .clone()
-            .filter(|_| self.scene_sheet_open(store, window))
+            .filter(|_| self.side_sheet_open(store, window))
             .map(|panel| {
                 div()
                     .id("scene-sheet")
@@ -98,7 +97,7 @@ impl Render for Shell {
                     .bg(crate::ui::mix(gpui::black(), 18.))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|shell, _, window, cx| shell.toggle_scene(window, cx)),
+                        cx.listener(|shell, _, window, cx| shell.close_side_sheet(window, cx)),
                     )
                     .child(div().h_full().occlude().child(panel))
             });
@@ -162,8 +161,13 @@ impl Render for Shell {
                 .child(dialog)
         });
 
-        div()
-            .key_context("Shell")
+        let desk = div();
+        #[cfg(feature = "desktop")]
+        let desk = desk.on_action(cx.listener(|shell, _: &ToggleAssistant, window, cx| {
+            shell.close_palette(window, cx);
+            shell.toggle_assistant(window, cx);
+        }));
+        desk.key_context("Shell")
             .on_action(cx.listener(|shell, _: &OpenPalette, window, cx| {
                 if shell.palette.is_some() {
                     shell.close_palette(window, cx);
@@ -197,8 +201,8 @@ impl Render for Shell {
                     shell.set_focus_mode(false, window, cx);
                 } else if shell.library_sheet_open(cx.global::<Store>(), window) {
                     shell.toggle_library(window, cx);
-                } else if shell.scene_sheet_open(cx.global::<Store>(), window) {
-                    shell.toggle_scene(window, cx);
+                } else if shell.side_sheet_open(cx.global::<Store>(), window) {
+                    shell.close_side_sheet(window, cx);
                 } else {
                     cx.propagate();
                 }

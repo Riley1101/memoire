@@ -11,6 +11,8 @@
 
 pub mod actions;
 mod ai;
+#[cfg(feature = "desktop")]
+mod assistant_panel;
 mod codex;
 pub mod editor;
 mod export_dialog;

@@ -42,7 +42,7 @@ pub use event::{AgentEvent, FixKind, MarginNote, MechanicalFix, NoteKind, Passag
 pub use mode::Mode;
 
 #[cfg(feature = "desktop")]
-pub use assistant::{AgentRequest, Assistant, AssistantConfig};
+pub use assistant::{AgentRequest, Assistant, Run};
 #[cfg(feature = "desktop")]
 pub use context::{CodexEntry, Selection, WritingContext};
 #[cfg(feature = "desktop")]

@@ -38,7 +38,6 @@ serde_json = { workspace = true, optional = true }
 thiserror = { version = "2.0.16", optional = true }
 
 [dev-dependencies]
-futures-util = "0.3.31"
 futures-executor = "0.3"
 serde_json.workspace = true
 tempfile.workspace = true

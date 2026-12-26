@@ -4788,7 +4788,6 @@ dependencies = [
  "adk-rust",
  "futures-channel",
  "futures-executor",
- "futures-util",
  "memoire-core",
  "reqwest 0.12.28",
  "rusqlite",

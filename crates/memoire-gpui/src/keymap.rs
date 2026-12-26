@@ -82,6 +82,13 @@ pub fn bind(cx: &mut App) {
         );
     }
 
+    #[cfg(feature = "desktop")]
+    {
+        keys!("Shell";
+            ("cmd-shift-a", "ctrl-shift-a", shell::ToggleAssistant),
+        );
+    }
+
     {
         keys!("Home";
             ("left", "left", home::SelectLeft),
