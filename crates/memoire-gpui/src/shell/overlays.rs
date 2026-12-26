@@ -11,6 +11,13 @@ impl Shell {
         }
     }
 
+    pub fn open_ai_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(window, cx);
+        if let Some(Page::Settings(screen)) = &self.page {
+            screen.update(cx, crate::settings::SettingsScreen::show_ai);
+        }
+    }
+
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.leave_pages(cx) {
             return;

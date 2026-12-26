@@ -14,6 +14,14 @@ pub fn load_api_key() -> Result<Option<String>, ProviderError> {
     Ok(API_KEY.load()?)
 }
 
+pub fn save_api_key(key: &str) -> Result<(), ProviderError> {
+    Ok(API_KEY.save(key.trim())?)
+}
+
+pub fn clear_api_key() -> Result<(), ProviderError> {
+    Ok(API_KEY.clear()?)
+}
+
 pub async fn chat_completion(
     api_key: &str,
     model: &str,

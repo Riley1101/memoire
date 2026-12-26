@@ -675,7 +675,7 @@ fn account_lines(name: String, detail: Option<String>, theme: &Theme) -> AnyElem
         .into_any_element()
 }
 
-fn field_box(field: &Entity<TextField>, theme: &Theme) -> AnyElement {
+pub(super) fn field_box(field: &Entity<TextField>, theme: &Theme) -> AnyElement {
     crate::ui::field_well(field, theme)
         .flex_1()
         .min_w(px(160.))

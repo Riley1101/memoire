@@ -94,8 +94,21 @@ impl ScenePanel {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let nothing_named = self.editor.read(cx).named_entries().is_empty();
-        if !crate::ai::available(cx) || (nothing_named && self.checking.is_none()) {
+        if nothing_named && self.checking.is_none() {
             return None;
+        }
+        if !crate::ai::available(cx) {
+            return cfg!(feature = "desktop").then(|| {
+                link(
+                    "check-turn-on",
+                    "Turn on AI to check against the codex",
+                    theme,
+                )
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(crate::shell::OpenAiSettings), cx);
+                })
+                .into_any_element()
+            });
         }
         let label = match &self.checking {
             None => "Check against the codex".to_string(),

@@ -221,6 +221,10 @@ impl Render for Shell {
                 shell.close_palette(window, cx);
                 shell.open_settings(window, cx);
             }))
+            .on_action(cx.listener(|shell, _: &OpenAiSettings, window, cx| {
+                shell.close_palette(window, cx);
+                shell.open_ai_settings(window, cx);
+            }))
             .on_action(cx.listener(|shell, _: &ShowShortcuts, window, cx| {
                 shell.open_shortcuts(window, cx);
             }))

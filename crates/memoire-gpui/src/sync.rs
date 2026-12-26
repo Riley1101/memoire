@@ -217,6 +217,14 @@ impl Sync {
         self.edit_config(|c| c.dropbox_auto_push_on_exit = on, cx);
     }
 
+    pub fn set_ai_enabled(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.edit_config(|c| c.ai_enabled = on, cx);
+    }
+
+    pub fn set_openrouter_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
+        self.edit_config(|c| c.openrouter_model = model, cx);
+    }
+
     pub fn github_session(&mut self, force: bool, cx: &mut Context<Self>) {
         if self.github.checking || (self.github.checked && !force) {
             if self.target().ready {

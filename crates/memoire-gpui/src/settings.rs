@@ -2,9 +2,8 @@
 //! at a time on the paper. Every choice is saved under the key 0.3 used,
 //! so settings carry over.
 //!
-//! Ported so far: Writing, Appearance, Storage, Cloud sync and Updates. AI
-//! comes with the features it configures; until then a pane for it would
-//! hold controls that do nothing.
+//! Panes: Writing, Appearance, Storage, and on the desktop AI, Cloud sync
+//! and Updates.
 
 use std::path::PathBuf;
 
@@ -30,6 +29,8 @@ use crate::ui::{
     Chrome, group_head, inset_group, inset_row, row_label, seg_button, segmented, switch,
 };
 
+#[cfg(feature = "desktop")]
+mod ai;
 mod appearance;
 #[cfg(feature = "desktop")]
 mod sync;
@@ -43,6 +44,8 @@ enum Pane {
     Appearance,
     Storage,
     #[cfg(feature = "desktop")]
+    Ai,
+    #[cfg(feature = "desktop")]
     Sync,
     #[cfg(feature = "desktop")]
     Updates,
@@ -52,6 +55,8 @@ const PANES: &[(Pane, &str, IconName)] = &[
     (Pane::Writing, "Writing", IconName::PenLine),
     (Pane::Appearance, "Appearance", IconName::Palette),
     (Pane::Storage, "Storage", IconName::HardDrive),
+    #[cfg(feature = "desktop")]
+    (Pane::Ai, "AI", IconName::Brain),
     #[cfg(feature = "desktop")]
     (Pane::Sync, "Cloud sync", IconName::Cloud),
     #[cfg(feature = "desktop")]
@@ -81,6 +86,10 @@ pub struct SettingsScreen {
     message: Entity<TextField>,
     #[cfg(feature = "desktop")]
     folder: Entity<TextField>,
+    #[cfg(feature = "desktop")]
+    ai_key: Entity<TextField>,
+    #[cfg(feature = "desktop")]
+    ai_model: Entity<TextField>,
     daily: Entity<TextField>,
     _subscriptions: Vec<Subscription>,
 }
@@ -93,6 +102,13 @@ impl SettingsScreen {
             self.with_sync(cx, super::sync::Sync::refresh);
         }
         cx.notify();
+    }
+
+    pub fn show_ai(&mut self, cx: &mut Context<Self>) {
+        #[cfg(feature = "desktop")]
+        self.show(Pane::Ai, cx);
+        #[cfg(not(feature = "desktop"))]
+        self.show(Pane::Writing, cx);
     }
 
     pub fn show_sync(&mut self, cx: &mut Context<Self>) {
@@ -119,13 +135,20 @@ impl SettingsScreen {
         #[allow(unused_mut)]
         let mut subscriptions = vec![cx.subscribe(&daily, Self::field_event)];
         #[cfg(feature = "desktop")]
-        let (sync, repo, message, folder) = {
+        let (sync, repo, message, folder, ai_key, ai_model) = {
             let sync = crate::sync::sync(cx);
             let config = sync.as_ref().and_then(|s| s.read(cx).config.clone());
             let repo = cx.new(|cx| TextField::new("owner/repo", cx));
             let message = cx.new(|cx| TextField::multiline("Commit message", 3, cx));
             let folder = cx.new(|cx| TextField::new("/Memoire", cx));
+            let ai_key = cx.new(|cx| TextField::secret("sk-or-…", cx));
+            let ai_model =
+                cx.new(|cx| TextField::new(memoire_core::providers::DEFAULT_OPENROUTER_MODEL, cx));
             if let Some(config) = &config {
+                let model = config.openrouter_model.clone();
+                ai_model.update(cx, |field, cx| {
+                    field.set_text(model.as_deref().unwrap_or(""), cx);
+                });
                 let (r, f) = (config.github_repo.clone(), config.dropbox_folder.clone());
                 repo.update(cx, |field, cx| {
                     field.set_text(r.as_deref().unwrap_or(""), cx);
@@ -134,7 +157,7 @@ impl SettingsScreen {
                     field.set_text(f.as_deref().unwrap_or(""), cx);
                 });
             }
-            for field in [&repo, &message, &folder] {
+            for field in [&repo, &message, &folder, &ai_key, &ai_model] {
                 subscriptions.push(cx.subscribe(field, Self::field_event));
             }
             if let Some(sync) = &sync {
@@ -143,7 +166,7 @@ impl SettingsScreen {
             if let Some(updater) = crate::updater::updater(cx) {
                 subscriptions.push(cx.observe(&updater, |_, _, cx| cx.notify()));
             }
-            (sync, repo, message, folder)
+            (sync, repo, message, folder, ai_key, ai_model)
         };
         Self {
             pane: Pane::Writing,
@@ -159,6 +182,10 @@ impl SettingsScreen {
             message,
             #[cfg(feature = "desktop")]
             folder,
+            #[cfg(feature = "desktop")]
+            ai_key,
+            #[cfg(feature = "desktop")]
+            ai_model,
             daily,
             _subscriptions: subscriptions,
         }
@@ -175,6 +202,10 @@ impl SettingsScreen {
             FieldEvent::Submit if field == self.repo => self.save_repo(cx),
             #[cfg(feature = "desktop")]
             FieldEvent::Submit if field == self.folder => self.save_folder(cx),
+            #[cfg(feature = "desktop")]
+            FieldEvent::Submit if field == self.ai_key => self.save_ai_key(cx),
+            #[cfg(feature = "desktop")]
+            FieldEvent::Submit if field == self.ai_model => self.save_ai_model(cx),
             FieldEvent::Changed if field == self.daily => {
                 let words = crate::goals::parse(field.read(cx).text());
                 crate::goals::set_daily(words, cx);
@@ -368,6 +399,8 @@ impl Render for SettingsScreen {
             Pane::Writing => self.writing_pane(&theme, &store, cx),
             Pane::Appearance => Self::appearance_pane(&theme, &store, cx),
             Pane::Storage => self.storage_pane(&theme),
+            #[cfg(feature = "desktop")]
+            Pane::Ai => self.ai_pane(&theme, cx),
             #[cfg(feature = "desktop")]
             Pane::Sync => self.sync_pane(&theme, cx),
             #[cfg(feature = "desktop")]

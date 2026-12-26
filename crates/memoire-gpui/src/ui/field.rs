@@ -71,6 +71,7 @@ pub struct TextField {
     selecting: bool,
     rows: Option<usize>,
     layout: Option<TextLayout>,
+    secret: bool,
 }
 
 impl EventEmitter<FieldEvent> for TextField {}
@@ -90,6 +91,14 @@ impl TextField {
             selecting: false,
             rows: None,
             layout: None,
+            secret: false,
+        }
+    }
+
+    pub fn secret(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        Self {
+            secret: true,
+            ..Self::new(placeholder, cx)
         }
     }
 
@@ -273,14 +282,14 @@ impl TextField {
         }
     }
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected.is_empty() {
+        if !self.selected.is_empty() && !self.secret {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected.clone()].to_string(),
             ));
         }
     }
     fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected.is_empty() {
+        if !self.selected.is_empty() && !self.secret {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected.clone()].to_string(),
             ));
@@ -389,7 +398,12 @@ impl EntityInputHandler for TextField {
     ) -> Option<String> {
         let range = self.bytes_of_utf16(&range);
         actual.replace(self.utf16_of_bytes(&range));
-        Some(self.content[range].to_string())
+        let text = &self.content[range];
+        Some(if self.secret {
+            masked(text)
+        } else {
+            text.to_string()
+        })
     }
 
     fn selected_text_range(
@@ -699,6 +713,8 @@ impl Element for Line {
         let empty = field.content.is_empty();
         let (text, color): (SharedString, gpui::Hsla) = if empty {
             (field.placeholder.clone(), colors.muted_foreground.into())
+        } else if field.secret {
+            (masked(&field.content).into(), style.color)
         } else {
             (field.content.clone().into(), style.color)
         };
@@ -843,12 +859,23 @@ fn one_line(text: &str) -> String {
     text.replace("\r\n", " ").replace(['\r', '\n'], " ")
 }
 
+fn masked(text: &str) -> String {
+    text.chars().map(|c| "*".repeat(c.len_utf8())).collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::one_line;
+    use super::{masked, one_line};
 
     #[test]
     fn line_breaks_of_any_platform_become_spaces() {
         assert_eq!(one_line("a\r\nb\nc\rd"), "a b c d");
+    }
+
+    #[test]
+    fn masking_keeps_byte_offsets() {
+        for text in ["sk-or-v1-abc", "kéy", ""] {
+            assert_eq!(masked(text).len(), text.len());
+        }
     }
 }

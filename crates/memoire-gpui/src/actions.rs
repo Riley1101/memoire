@@ -24,6 +24,7 @@ actions!(
         ResetText,
         CloseWriting,
         OpenSettings,
+        OpenAiSettings,
         ShowShortcuts,
         PreviousVersion,
         NextVersion,
