@@ -14,6 +14,8 @@ mod ai;
 #[cfg(feature = "desktop")]
 mod assistant_panel;
 mod codex;
+#[cfg(feature = "desktop")]
+mod companion;
 pub mod editor;
 mod export_dialog;
 pub mod files;
@@ -30,6 +32,8 @@ mod library;
 #[cfg(feature = "desktop")]
 mod log;
 mod manuscript;
+#[cfg(feature = "desktop")]
+mod margin;
 #[cfg(feature = "desktop")]
 mod menu;
 #[cfg(feature = "desktop")]
@@ -96,6 +100,8 @@ pub fn init(
     spell::init(cx);
     theme::refresh(cx);
     cx.set_global(history(content_dir, history_dir));
+    #[cfg(feature = "desktop")]
+    margin::init(cx);
     keymap::bind(cx);
 }
 

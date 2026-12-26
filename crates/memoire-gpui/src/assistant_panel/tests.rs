@@ -144,7 +144,23 @@ fn the_snapshot_has_the_writing_and_nothing_runs_without_ai(cx: &mut TestAppCont
         assert!(context.selection.is_none());
     });
     panel.update(cx, |panel, cx| {
-        panel.read_as(Mode::Story, cx);
+        panel.ask("Who is Ilse?".into(), cx);
         assert!(panel.conversations.is_empty());
     });
+}
+
+#[gpui::test]
+fn a_reply_carries_the_note_it_is_about(cx: &mut TestAppContext) {
+    let (panel, editor, cx) = open(cx);
+    panel.update(cx, |panel, cx| {
+        panel.talk_about("a map".into(), "Whose map?".into(), cx);
+        let asked = panel.topic.as_ref().unwrap().asked("Ilse's.");
+        assert_eq!(
+            asked,
+            "You left me this note on “a map”: “Whose map?”\n\nIlse's."
+        );
+        panel.show_writing("Two.md".into(), &editor, cx);
+        assert!(panel.topic.is_none());
+    });
+    cx.run_until_parked();
 }

@@ -11,10 +11,12 @@ mod find;
 mod html_paste;
 mod input;
 mod links;
+mod marks;
 mod mentions;
 mod motion;
 mod mouse;
 pub use links::DOC_REF_PREFIX;
+pub use marks::MarkHit;
 pub use mentions::Mention;
 
 #[cfg(feature = "desktop")]
@@ -28,7 +30,7 @@ mod slash;
 pub mod text;
 mod typing;
 
-use crate::ui::text_layout::{caret_origin, closest_index, range_rects};
+use crate::ui::text_layout::{caret_origin, closest_index, line_rects, range_rects};
 use editor_core::{
     Block, BlockId, BlockKind, Change, Direction, Document, Editor, EditorCommand, EditorError,
     MarkSet, Position, ScriptElement, SelectionRange, markdown,
@@ -209,6 +211,7 @@ pub struct EditorView {
     last_saved: Option<web_time::SystemTime>,
     focus_mode: bool,
     find: Option<Find>,
+    marks: marks::Marks,
 }
 
 const AUTOSAVE_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
@@ -362,6 +365,7 @@ impl EditorView {
             last_saved: None,
             focus_mode: false,
             find: None,
+            marks: marks::Marks::default(),
         }
     }
 
@@ -417,6 +421,7 @@ impl EditorView {
             Err(EditorError::NothingToDo) => {}
             Err(error) => eprintln!("memoire-gpui: {error}"),
         }
+        self.follow_marks();
         self.reveal_caret = true;
         self.reveal_frames = 0;
         if self.editor.revision() != self.autosave_for {

@@ -304,6 +304,8 @@ impl Shell {
                 }
             });
         });
+        #[cfg(feature = "desktop")]
+        crate::margin::renamed(from, to, folder, cx);
         relink_images(&root, from, to, folder, cx);
         self.sidebar.follow(from, to, folder);
         self.save_sidebar(cx);

@@ -75,6 +75,37 @@ pub fn caret_origin(layout: &TextLayout, byte: usize) -> Option<Point<Pixels>> {
     layout.position_for_index(byte)
 }
 
+pub fn line_rects(
+    layout: &TextLayout,
+    range: Range<usize>,
+    bounds: Bounds<Pixels>,
+    line_height: Pixels,
+) -> Vec<Bounds<Pixels>> {
+    let (Some(start), Some(end)) = (
+        caret_origin(layout, range.start),
+        layout.position_for_index(range.end),
+    ) else {
+        return Vec::new();
+    };
+    let text_end = |y: Pixels| {
+        let (Ok(at) | Err(at)) =
+            layout.index_for_position(point(bounds.right(), y + line_height / 2.));
+        (0..=4)
+            .filter_map(|back| layout.position_for_index(at.checked_sub(back)?))
+            .find(|end| (end.y - y).abs() < px(1.))
+            .map_or(bounds.right(), |end| end.x)
+    };
+    let last = ((end.y - start.y) / line_height).round().max(0.) as usize;
+    (0..=last)
+        .map(|line| {
+            let y = start.y + line_height * line as f32;
+            let left = if line == 0 { start.x } else { bounds.left() };
+            let right = if line == last { end.x } else { text_end(y) };
+            Bounds::from_corners(point(left, y), point(right.max(left), y + line_height))
+        })
+        .collect()
+}
+
 pub fn range_rects(
     layout: &TextLayout,
     range: Range<usize>,

@@ -458,6 +458,12 @@ impl EditorView {
         } else {
             Vec::new()
         };
+        let marked: Vec<(u64, Range<usize>, bool)> = self
+            .marks_in(block.id)
+            .map(|(id, range, lit)| (id, to_bytes(range), lit))
+            .collect();
+        let laid_marks = self.marks.laid();
+        let mark_color = frame.caret;
         let mention_color = look.color;
         let squiggle = frame.prose.misspelled;
         let runs = runs(&display, &look, &frame.prose, selected_bytes.clone());
@@ -497,8 +503,17 @@ impl EditorView {
             .line_height(px(line_height))
             .child(
                 canvas(
-                    |_, _, _| {},
-                    move |bounds, _, window, cx| {
+                    {
+                        let marked = marked.clone();
+                        let layout = layout.clone();
+                        move |bounds, _, _| {
+                            let mut laid = laid_marks.borrow_mut();
+                            for (id, range, _) in marked {
+                                laid.insert(id, (layout.clone(), range, bounds));
+                            }
+                        }
+                    },
+                    move |bounds, (), window, cx| {
                         layouts
                             .borrow_mut()
                             .insert(id, figure::Laid::Text(layout.clone()));
@@ -517,6 +532,21 @@ impl EditorView {
                             let color = if *current { found_current } else { found_color };
                             for rect in range_rects(&layout, range.clone(), bounds, line_height) {
                                 window.paint_quad(fill(rect, color).corner_radii(px(2.)));
+                            }
+                        }
+                        for (_, range, lit) in marked.iter().filter(|(_, r, _)| !r.is_empty()) {
+                            for rect in line_rects(&layout, range.clone(), bounds, line_height) {
+                                if *lit {
+                                    window.paint_quad(fill(rect, mark_color.opacity(0.14)));
+                                }
+                                let y = rect.center().y + px(font_size * 0.6);
+                                window.paint_quad(fill(
+                                    Bounds::new(
+                                        point(rect.left(), y),
+                                        size(rect.size.width, px(2.)),
+                                    ),
+                                    mark_color.opacity(if *lit { 1. } else { 0.4 }),
+                                ));
                             }
                         }
                         for range in &misspelled {
@@ -822,6 +852,7 @@ impl Render for EditorView {
         }
         let caret_drawn = self.layouts.borrow().contains_key(&head.block);
         self.layouts.borrow_mut().clear();
+        self.marks.laid().borrow_mut().clear();
         let focused = self.focus.is_focused(window);
         self.keep_blinking(focused, head, cx);
         let popover = self.popover().filter(|p| {

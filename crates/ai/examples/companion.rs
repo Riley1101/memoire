@@ -57,7 +57,7 @@ fn main() {
             match event {
                 AgentEvent::Text { delta, .. } => print!("{delta}"),
                 AgentEvent::Done => break,
-                AgentEvent::Error { message } => {
+                AgentEvent::Error { message, .. } => {
                     eprintln!("\nerror: {message}");
                     break;
                 }

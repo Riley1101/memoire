@@ -1,7 +1,7 @@
 //! Memoire's AI, all of it in one place: the OpenRouter provider and the key
 //! in the keychain ([`provider`]), the codex's one-off jobs ([`tasks`]), the
-//! library index the companion recalls from ([`index`]), and the writing
-//! companion itself ([`Assistant`]).
+//! library index the companion recalls from ([`index`]), the notes it has
+//! left open ([`notes`]), and the writing companion itself ([`Assistant`]).
 //!
 //! The companion reads alongside the writer: it asks questions, points things
 //! out, explains why, and recalls what the writer wrote before. It never
@@ -30,6 +30,8 @@ pub mod error;
 #[cfg(feature = "desktop")]
 pub mod index;
 #[cfg(feature = "desktop")]
+pub mod notes;
+#[cfg(feature = "desktop")]
 pub mod provider;
 #[cfg(feature = "desktop")]
 pub mod runtime;
@@ -38,7 +40,7 @@ pub mod tasks;
 #[cfg(feature = "desktop")]
 mod tools;
 
-pub use event::{AgentEvent, FixKind, MarginNote, MechanicalFix, NoteKind, Passage};
+pub use event::{AgentEvent, FixKind, MarginNote, MechanicalFix, NoteKind, Passage, Problem};
 pub use mode::Mode;
 
 #[cfg(feature = "desktop")]

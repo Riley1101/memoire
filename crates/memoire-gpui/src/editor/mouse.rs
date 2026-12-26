@@ -149,6 +149,7 @@ impl EditorView {
             self.selecting = false;
             self.drag_point = None;
             self.autoscroll = None;
+            self.hit_mark(cx);
             cx.notify();
         }
     }

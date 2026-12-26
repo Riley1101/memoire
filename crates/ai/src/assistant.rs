@@ -17,7 +17,7 @@
 use crate::agents;
 use crate::context::WritingContext;
 use crate::error::AiError;
-use crate::event::AgentEvent;
+use crate::event::{AgentEvent, Problem};
 use crate::index::Index;
 use crate::mode::Mode;
 use crate::provider::Settings;
@@ -131,6 +131,7 @@ impl Assistant {
             let last = match result {
                 Ok(()) => AgentEvent::Done,
                 Err(error) => AgentEvent::Error {
+                    problem: problem(&error),
                     message: error.to_string(),
                 },
             };
@@ -240,6 +241,17 @@ impl Job {
             }
         }
         Ok(())
+    }
+}
+
+fn problem(error: &AdkError) -> Problem {
+    match error.details.upstream_status_code {
+        Some(402) => Problem::Credit,
+        Some(401) => Problem::Key,
+        Some(408 | 429 | 500..=599) => Problem::Busy,
+        Some(_) => Problem::Other,
+        None if error.code == "model.openrouter.request_failed" => Problem::Offline,
+        None => Problem::Other,
     }
 }
 
@@ -427,6 +439,18 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_is_named_by_its_status() {
+        let failed = |status| problem(&AdkError::model("no").with_upstream_status(status));
+        assert_eq!(failed(402), Problem::Credit);
+        assert_eq!(failed(401), Problem::Key);
+        assert_eq!(failed(429), Problem::Busy);
+        assert_eq!(failed(404), Problem::Other);
+        let mut unsent = AdkError::model("no");
+        unsent.code = "model.openrouter.request_failed";
+        assert_eq!(problem(&unsent), Problem::Offline);
+    }
+
+    #[test]
     fn a_failed_run_says_so_and_starts_afresh() {
         let model = Arc::new(ScriptedLlm::new(
             "scripted",
@@ -435,7 +459,7 @@ mod tests {
         let assistant = Assistant::default();
         let events = collect(assistant.start(Ok(model), settings(), request(Mode::Chat, "Hi")));
         assert!(
-            matches!(events.last(), Some(AgentEvent::Error { message }) if message.contains("rate limited"))
+            matches!(events.last(), Some(AgentEvent::Error { message, .. }) if message.contains("rate limited"))
         );
         assert!(assistant.session_ids.lock().is_empty());
     }

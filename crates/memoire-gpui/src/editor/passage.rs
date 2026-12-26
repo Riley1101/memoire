@@ -1,7 +1,7 @@
 //! What the companion reads of the open writing, and the way back from a
 //! quote of it to its place on the page.
 
-use super::{EditorView, Position, text, text_block_refs};
+use super::{BlockId, EditorView, Position, text, text_block_refs};
 
 impl EditorView {
     pub fn selected_text(&self) -> Option<String> {
@@ -15,9 +15,25 @@ impl EditorView {
         self.editor.selection().ordered(self.editor.document()).0
     }
 
+    pub fn passage_start(&self, limit: usize) -> Position {
+        if self.selection_word_count() > 0 {
+            return self.selection_start();
+        }
+        let first = self.blocks_around_caret(limit).first().map(|(id, _)| *id);
+        first.map_or(self.selection_start(), |block| Position::new(block, 0))
+    }
+
     pub fn text_around_caret(&self, limit: usize) -> String {
+        self.blocks_around_caret(limit)
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    fn blocks_around_caret(&self, limit: usize) -> Vec<(BlockId, String)> {
         let caret = self.editor.selection().head.block;
-        let blocks: Vec<_> = text_block_refs(self.editor.document())
+        let mut blocks: Vec<_> = text_block_refs(self.editor.document())
             .into_iter()
             .filter_map(|block| Some((block.id, text::engine_text(block)?)))
             .collect();
@@ -26,7 +42,7 @@ impl EditorView {
             .position(|(id, _)| *id == caret)
             .or_else(|| (!blocks.is_empty()).then_some(0))
         else {
-            return String::new();
+            return Vec::new();
         };
         let size = |i: usize| blocks[i].1.len() + 2;
         let (mut start, mut end, mut used) = (at, at + 1, size(at));
@@ -45,11 +61,7 @@ impl EditorView {
                 break;
             }
         }
-        blocks[start..end]
-            .iter()
-            .map(|(_, text)| text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n\n")
+        blocks.drain(start..end).collect()
     }
 
     pub fn find_quote(&self, quote: &str, from: Position) -> Option<Position> {
@@ -121,6 +133,8 @@ mod tests {
             );
             assert_eq!(editor.text_around_caret(13), "One.\n\nTwo.");
             assert_eq!(editor.text_around_caret(1), "One.");
+            let first = Position::new(editor.paragraphs()[0], 0);
+            assert_eq!(editor.passage_start(1_000), first);
         });
     }
 }

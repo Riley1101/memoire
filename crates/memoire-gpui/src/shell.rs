@@ -224,7 +224,11 @@ impl Shell {
             },
         )
         .detach();
+        #[cfg(feature = "desktop")]
+        let margin = self.margin_for(&name, &editor, window, cx);
         let screen = cx.new(|cx| WritingScreen::new(editor, cx));
+        #[cfg(feature = "desktop")]
+        screen.update(cx, |screen, cx| screen.set_margin(margin, cx));
         if let Some((binder, _)) = name.split_once('/') {
             let others = self
                 .library
@@ -528,7 +532,7 @@ impl Shell {
         let (history, scene) = (self.history.is_some(), self.scene.is_some());
         if let Some(screen) = &self.writing {
             screen.update(cx, |screen, cx| {
-                screen.set_panels_open(history, scene, self.assistant_open, cx);
+                screen.set_panels_open(history, scene, cx);
             });
         }
     }

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::assistant_panel::{AssistantEvent, AssistantPanel};
+use crate::margin::{Margin, MarginEvent};
 
 impl Shell {
     pub(super) fn toggle_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -38,12 +39,39 @@ impl Shell {
             return;
         }
         self.set_focus_mode(false, window, cx);
-        self.open_assistant(window, cx);
-        if let Some((panel, _)) = &self.assistant {
-            panel.update(cx, |panel, cx| panel.read_as(mode, cx));
+        if let Some(margin) = self
+            .writing
+            .as_ref()
+            .and_then(|screen| screen.read(cx).margin().cloned())
+        {
+            margin.update(cx, |margin, cx| margin.read(mode, cx));
         }
-        self.sync_toolbar(cx);
-        cx.notify();
+    }
+
+    pub(super) fn margin_for(
+        &self,
+        name: &str,
+        editor: &Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Margin> {
+        let (name, editor, dir) = (name.to_string(), editor.clone(), self.content_dir.clone());
+        let margin = cx.new(|cx| Margin::new(name, editor, dir, window, cx));
+        cx.subscribe_in(&margin, window, |shell, _, event, window, cx| {
+            shell.open_assistant(window, cx);
+            if let Some((panel, _)) = &shell.assistant {
+                panel.update(cx, |panel, cx| {
+                    if let MarginEvent::Reply { words, body } = event {
+                        panel.talk_about(words.clone(), body.clone(), cx);
+                    }
+                    panel.focus_handle(cx).focus(window, cx);
+                });
+            }
+            shell.sync_toolbar(cx);
+            cx.notify();
+        })
+        .detach();
+        margin
     }
 
     fn open_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {

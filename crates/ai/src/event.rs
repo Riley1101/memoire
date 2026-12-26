@@ -26,7 +26,18 @@ pub enum AgentEvent {
     Done,
     Error {
         message: String,
+        problem: Problem,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Problem {
+    Credit,
+    Key,
+    Busy,
+    Offline,
+    Other,
 }
 
 #[cfg_attr(feature = "desktop", derive(schemars::JsonSchema))]

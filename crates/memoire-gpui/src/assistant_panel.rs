@@ -1,8 +1,7 @@
-//! The companion, beside the page: ask it about the writing, or have it read
-//! as a proofreader, for clarity, as a story, a poem or an essay. It answers
-//! with notes, questions, mechanical fixes and passages found elsewhere in the
-//! library. A note leads back to the words it is about. Nothing here goes into
-//! the writing: the words stay the writer's.
+//! Ask: a conversation with the companion beside the page, about the open
+//! writing or about one of the notes in its margin. It answers with words,
+//! questions and passages found elsewhere in the library. Nothing here goes
+//! into the writing: the words stay the writer's.
 //!
 //! The shell keeps one panel for the whole window. Each writing has its own
 //! conversation, which carries on while another writing is open and lasts
@@ -16,15 +15,15 @@ use gpui::{
     px,
 };
 use memoire_ai::index::Index;
-use memoire_ai::provider::Settings;
 use memoire_ai::{
-    AgentEvent, AgentRequest, Assistant, CodexEntry, FixKind, MarginNote, MechanicalFix, Mode,
-    NoteKind, Passage, Selection, WritingContext,
+    AgentEvent, AgentRequest, Assistant, FixKind, MarginNote, MechanicalFix, Mode, NoteKind,
+    Passage,
 };
 use memoire_core::codex;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use crate::companion::{self, AROUND_CARET, preview, snapshot};
 use crate::editor::EditorView;
 use crate::library::head;
 use crate::scene_panel;
@@ -32,21 +31,9 @@ use crate::store::Store;
 use crate::theme::{self, Theme};
 use crate::toast::{self, Toast};
 use crate::ui::field::{FieldEvent, TextField};
-use crate::ui::{ButtonKind, Chrome, button, chip, field_well};
+use crate::ui::{ButtonKind, Chrome, button, field_well};
 
-const AROUND_CARET: usize = 9_000;
-const SELECTION_LIMIT: usize = 12_000;
 const NEAR_BOTTOM: f32 = 48.;
-const PREVIEW_CHARS: usize = 160;
-
-const READERS: [Mode; 5] = [
-    Mode::Proofread,
-    Mode::Clarity,
-    Mode::Story,
-    Mode::Poem,
-    Mode::Essay,
-];
-
 pub enum AssistantEvent {
     OpenWriting(String),
     OpenEntry(String),
@@ -66,22 +53,26 @@ enum Item {
     Error(String),
 }
 
-struct Conversation {
-    items: Vec<Item>,
-    mode: Mode,
-    from: Option<Position>,
-    running: Option<Task<()>>,
+struct Topic {
+    words: String,
+    body: String,
 }
 
-impl Default for Conversation {
-    fn default() -> Self {
-        Self {
-            items: Vec::new(),
-            mode: Mode::Chat,
-            from: None,
-            running: None,
-        }
+impl Topic {
+    fn asked(&self, message: &str) -> String {
+        let about = match self.words.as_str() {
+            "" => String::new(),
+            words => format!(" on “{words}”"),
+        };
+        format!("You left me this note{about}: “{}”\n\n{message}", self.body)
     }
+}
+
+#[derive(Default)]
+struct Conversation {
+    items: Vec<Item>,
+    from: Option<Position>,
+    running: Option<Task<()>>,
 }
 
 impl Conversation {
@@ -106,7 +97,7 @@ impl Conversation {
                         .push(Item::Status("Nothing to point out.".into()));
                 }
             }
-            AgentEvent::Error { message } => {
+            AgentEvent::Error { message, .. } => {
                 self.running = None;
                 self.items.push(Item::Error(message));
             }
@@ -119,6 +110,7 @@ pub struct AssistantPanel {
     name: String,
     editor: WeakEntity<EditorView>,
     conversations: HashMap<String, Conversation>,
+    topic: Option<Topic>,
     field: Entity<TextField>,
     scroll: ScrollHandle,
     _field_events: Subscription,
@@ -130,17 +122,6 @@ impl EventEmitter<AssistantEvent> for AssistantPanel {}
 impl Focusable for AssistantPanel {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.field.focus_handle(cx)
-    }
-}
-
-fn request_for(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Proofread => "Proofread this.",
-        Mode::Clarity => "Where is this unclear?",
-        Mode::Story => "Read this as a story.",
-        Mode::Poem => "Read this as a poem.",
-        Mode::Essay => "Read this as an essay.",
-        Mode::Notes | Mode::Chat => "Read this.",
     }
 }
 
@@ -163,36 +144,6 @@ fn fix_label(kind: FixKind) -> &'static str {
     }
 }
 
-fn preview(text: &str) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match line.char_indices().nth(PREVIEW_CHARS) {
-        Some((cut, _)) => format!("{}…", &line[..cut]),
-        None => line,
-    }
-}
-
-fn snapshot(name: &str, editor: &EditorView) -> WritingContext {
-    let entries = editor.named_entries();
-    WritingContext {
-        writing_id: name.to_string(),
-        title: memoire_core::name::title(name).to_string(),
-        binder: memoire_core::name::binder(name).map(str::to_string),
-        selection: editor.selected_text().map(|text| Selection { text }),
-        window: editor.text_around_caret(AROUND_CARET),
-        synopsis: Some(editor.meta().get("synopsis").to_string()).filter(|s| !s.is_empty()),
-        codex: entries
-            .iter()
-            .map(|(entry, _)| CodexEntry {
-                name: entry.name.clone(),
-                kind: format!("{:?}", entry.kind).to_lowercase(),
-                summary: entry.summary.clone(),
-            })
-            .collect(),
-        sheets: entries.iter().map(|(entry, _)| entry.clone()).collect(),
-        ..WritingContext::default()
-    }
-}
-
 impl AssistantPanel {
     pub fn new(content_dir: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| TextField::new("Ask about this writing", cx));
@@ -210,6 +161,7 @@ impl AssistantPanel {
             name: String::new(),
             editor: WeakEntity::new_invalid(),
             conversations: HashMap::new(),
+            topic: None,
             field,
             scroll: ScrollHandle::new(),
             _field_events: field_events,
@@ -225,6 +177,7 @@ impl AssistantPanel {
     ) {
         if self.name != name {
             self.field.update(cx, |field, cx| field.set_text("", cx));
+            self.topic = None;
         }
         self.name = name;
         self.editor = editor.downgrade();
@@ -233,8 +186,9 @@ impl AssistantPanel {
         cx.notify();
     }
 
-    pub fn read_as(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        self.ask(mode, request_for(mode).to_string(), cx);
+    pub fn talk_about(&mut self, words: String, body: String, cx: &mut Context<Self>) {
+        self.topic = Some(Topic { words, body });
+        cx.notify();
     }
 
     fn running(&self) -> bool {
@@ -243,22 +197,16 @@ impl AssistantPanel {
             .is_some_and(|c| c.running.is_some())
     }
 
-    fn mode(&self) -> Mode {
-        self.conversations
-            .get(&self.name)
-            .map_or(Mode::Chat, |c| c.mode)
-    }
-
     fn submit(&mut self, cx: &mut Context<Self>) {
         let message = self.field.read(cx).text().trim().to_string();
         if message.is_empty() || self.running() || !crate::ai::available(cx) {
             return;
         }
         self.field.update(cx, |field, cx| field.set_text("", cx));
-        self.ask(self.mode(), message, cx);
+        self.ask(message, cx);
     }
 
-    fn ask(&mut self, mode: Mode, message: String, cx: &mut Context<Self>) {
+    fn ask(&mut self, message: String, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.upgrade() else {
             return;
         };
@@ -266,26 +214,15 @@ impl AssistantPanel {
             return;
         }
         let editor = editor.read(cx);
-        let from = editor.selected_text().map(|_| editor.selection_start());
+        let from = editor.passage_start(AROUND_CARET);
         let context = snapshot(&self.name, editor);
-        let from = from.or_else(|| editor.paragraphs().first().map(|b| Position::new(*b, 0)));
-        let nothing_to_read = context.passage().trim().is_empty() && mode != Mode::Chat;
 
         let conversation = self.conversations.entry(self.name.clone()).or_default();
-        conversation.mode = mode;
-        conversation.from = from;
+        conversation.from = Some(from);
         conversation.items.push(Item::Asked(message.clone()));
         self.scroll.scroll_to_bottom();
         cx.notify();
-        if nothing_to_read {
-            conversation.items.push(Item::Status(
-                "There's nothing written here to read yet.".into(),
-            ));
-            return;
-        }
-
-        let config = crate::sync::sync(cx).and_then(|sync| sync.read(cx).config.clone());
-        let settings = match Settings::from_config(config.as_ref()) {
+        let settings = match companion::settings(cx) {
             Ok(settings) => settings,
             Err(error) => {
                 conversation.items.push(Item::Error(error.to_string()));
@@ -295,8 +232,11 @@ impl AssistantPanel {
         let mut run = self.assistant.run(
             settings,
             AgentRequest {
-                mode,
-                message,
+                mode: Mode::Chat,
+                message: match self.topic.take() {
+                    Some(topic) => topic.asked(&message),
+                    None => message,
+                },
                 context,
             },
         );
@@ -337,6 +277,7 @@ impl AssistantPanel {
 
     fn clear(&mut self, cx: &mut Context<Self>) {
         self.conversations.remove(&self.name);
+        self.topic = None;
         self.assistant.forget(&self.name);
         cx.notify();
     }
@@ -351,54 +292,6 @@ impl AssistantPanel {
         };
         editor.update(cx, |editor, cx| editor.reveal(at, window, cx));
         cx.emit(AssistantEvent::Jumped);
-    }
-
-    fn scope(&self, cx: &App) -> String {
-        let Some(editor) = self.editor.upgrade() else {
-            return String::new();
-        };
-        let editor = editor.read(cx);
-        match editor.selection_word_count() {
-            0 if editor.plain_text().len() <= AROUND_CARET => "Reads the whole writing".into(),
-            0 => "Reads the text around your caret".into(),
-            words => {
-                let long = editor
-                    .selected_text()
-                    .is_some_and(|text| text.chars().count() > SELECTION_LIMIT);
-                let unit = if words == 1 { "word" } else { "words" };
-                if long {
-                    format!("Reads the start of your selection ({words} {unit} is too long)")
-                } else {
-                    format!("Reads your selection, {words} {unit}")
-                }
-            }
-        }
-    }
-
-    fn render_chips(&self, ready: bool, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
-        let current = self.mode();
-        let ask = chip("ask", current == Mode::Chat, theme)
-            .child("Ask")
-            .on_click(cx.listener(|panel, _, window, cx| {
-                if !panel.running() {
-                    let name = panel.name.clone();
-                    panel.conversations.entry(name).or_default().mode = Mode::Chat;
-                }
-                panel.field.focus_handle(cx).focus(window, cx);
-                cx.notify();
-            }));
-        div()
-            .flex()
-            .flex_wrap()
-            .gap(px(6.))
-            .px(px(theme.layout().row_pad_x))
-            .when(!ready, |chips| chips.opacity(0.5))
-            .child(ask)
-            .children(READERS.into_iter().map(|mode| {
-                chip(mode.key(), current == mode, theme)
-                    .child(mode.label())
-                    .on_click(cx.listener(move |panel, _, _, cx| panel.read_as(mode, cx)))
-            }))
     }
 
     fn render_item(i: usize, item: &Item, theme: &Theme, cx: &Context<Self>) -> AnyElement {
@@ -549,7 +442,10 @@ impl AssistantPanel {
                             .child(if running {
                                 "Reading…".to_string()
                             } else {
-                                self.scope(cx)
+                                self.editor
+                                    .upgrade()
+                                    .map(|editor| companion::scope(editor.read(cx)))
+                                    .unwrap_or_default()
                             }),
                     )
                     .when(running, |row| {
@@ -565,6 +461,18 @@ impl AssistantPanel {
                         )
                     }),
             )
+            .children(self.topic.as_ref().map(|topic| {
+                card("assistant-topic", "About this note", theme)
+                    .child(div().text_color(muted).child(preview(&topic.body)))
+                    .child(div().flex().child(
+                        small("assistant-topic-drop", "Never mind").on_click(cx.listener(
+                            |panel, _, _, cx| {
+                                panel.topic = None;
+                                cx.notify();
+                            },
+                        )),
+                    ))
+            }))
             .child(field_well(&self.field, theme))
             .into_any_element()
     }
@@ -604,8 +512,8 @@ impl Render for AssistantPanel {
                 .px(px(theme.layout().row_pad_x))
                 .text_color(theme.colors().muted_foreground)
                 .child(
-                    "Pick a way to read, or ask a question. The companion points things out; \
-                     the writing stays yours. What it reads is sent to OpenRouter.",
+                    "Ask about this writing, or anything else in your library. It won't write \
+                     for you. What it reads is sent to OpenRouter.",
                 )
         } else {
             div().flex().flex_col().gap(px(8.)).children(
@@ -632,8 +540,7 @@ impl Render for AssistantPanel {
                     .px(px(12.))
                     .pt(px(12.))
                     .pb(px(10.))
-                    .child(head(&theme, "Companion"))
-                    .child(self.render_chips(ready, &theme, cx)),
+                    .child(head(&theme, "Ask")),
             )
             .child(
                 div()

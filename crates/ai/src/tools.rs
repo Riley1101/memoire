@@ -145,6 +145,11 @@ pub fn propose_fix(env: ToolEnv) -> Arc<dyn Tool> {
                             "the original isn't in the passage; quote it exactly as written",
                         ));
                     }
+                    if args.original.contains('\n') {
+                        return Ok(refused(
+                            "a fix stays within one line; propose each line's fix on its own",
+                        ));
+                    }
                     if args.kind != FixKind::Citation
                         && let Err(why) = guard::check_mechanical(&args.original, &args.replacement)
                     {

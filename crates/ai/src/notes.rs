@@ -1,0 +1,166 @@
+//! The notes left open on each writing, kept so they are still there after a
+//! restart.
+//!
+//! They have a file of their own, `notes.db`, beside the library index: the
+//! index can be thrown away and rebuilt from the writings, and these can't. A
+//! note is found again by the words it is about, nearest to where they were.
+//! Fixes the writer turned down are remembered too, so the next proofread
+//! doesn't bring them back.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+use crate::error::AiError;
+use crate::event::{MarginNote, MechanicalFix};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Remark {
+    Note(MarginNote),
+    Fix(MechanicalFix),
+    Question(String),
+    Overall(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedNote {
+    pub remark: Remark,
+    pub words: String,
+    pub block: usize,
+    pub offset: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SavedNotes {
+    pub open: Vec<SavedNote>,
+    pub skipped: Vec<(String, String)>,
+}
+
+pub struct NoteStore {
+    conn: Connection,
+}
+
+impl NoteStore {
+    pub fn open(path: &Path) -> Result<Self, AiError> {
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::from_millis(500))?;
+        Self::with(conn)
+    }
+
+    pub fn in_memory() -> Result<Self, AiError> {
+        Self::with(Connection::open_in_memory()?)
+    }
+
+    pub fn default_path() -> Option<PathBuf> {
+        memoire_core::paths::config_path()
+            .ok()
+            .and_then(|config| Some(config.parent()?.join("notes.db")))
+    }
+
+    fn with(conn: Connection) -> Result<Self, AiError> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS notes (
+                 writing TEXT PRIMARY KEY,
+                 notes TEXT NOT NULL
+             );",
+        )?;
+        Ok(Self { conn })
+    }
+
+    pub fn load(&self, writing: &str) -> Result<SavedNotes, AiError> {
+        let saved: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT notes FROM notes WHERE writing = ?1",
+                [writing],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match saved {
+            Some(json) => serde_json::from_str(&json).map_err(|e| AiError::Agent(e.to_string())),
+            None => Ok(SavedNotes::default()),
+        }
+    }
+
+    pub fn save(&self, writing: &str, notes: &SavedNotes) -> Result<(), AiError> {
+        if notes.open.is_empty() && notes.skipped.is_empty() {
+            self.conn
+                .execute("DELETE FROM notes WHERE writing = ?1", [writing])?;
+            return Ok(());
+        }
+        let json = serde_json::to_string(notes).map_err(|e| AiError::Agent(e.to_string()))?;
+        self.conn.execute(
+            "INSERT INTO notes (writing, notes) VALUES (?1, ?2)
+             ON CONFLICT (writing) DO UPDATE SET notes = excluded.notes",
+            params![writing, json],
+        )?;
+        Ok(())
+    }
+
+    pub fn rename(&self, from: &str, to: &str, folder: bool) -> Result<(), AiError> {
+        if folder {
+            let (from, to) = (format!("{from}/"), format!("{to}/"));
+            self.conn.execute(
+                "UPDATE OR REPLACE notes SET writing = ?2 || substr(writing, length(?1) + 1)
+                 WHERE substr(writing, 1, length(?1)) = ?1",
+                params![from, to],
+            )?;
+        } else {
+            self.conn.execute(
+                "UPDATE OR REPLACE notes SET writing = ?2 WHERE writing = ?1",
+                params![from, to],
+            )?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn notes(text: &str) -> SavedNotes {
+        SavedNotes {
+            open: vec![SavedNote {
+                remark: Remark::Question(text.into()),
+                words: String::new(),
+                block: 1,
+                offset: 0,
+            }],
+            skipped: vec![("a".into(), "b".into())],
+        }
+    }
+
+    #[test]
+    fn notes_come_back_and_an_empty_page_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.db");
+        NoteStore::open(&path)
+            .unwrap()
+            .save("One.md", &notes("Why?"))
+            .unwrap();
+        let store = NoteStore::open(&path).unwrap();
+        assert_eq!(store.load("One.md").unwrap(), notes("Why?"));
+        assert_eq!(store.load("Two.md").unwrap(), SavedNotes::default());
+        store.save("One.md", &SavedNotes::default()).unwrap();
+        assert_eq!(store.load("One.md").unwrap(), SavedNotes::default());
+    }
+
+    #[test]
+    fn notes_follow_a_rename() {
+        let store = NoteStore::in_memory().unwrap();
+        store.save("Novel/One.md", &notes("1")).unwrap();
+        store.save("Novella/One.md", &notes("2")).unwrap();
+        store.rename("Novel", "Book", true).unwrap();
+        assert_eq!(store.load("Book/One.md").unwrap(), notes("1"));
+        assert_eq!(store.load("Novella/One.md").unwrap(), notes("2"));
+        store.rename("Book/One.md", "Two.md", false).unwrap();
+        assert_eq!(store.load("Two.md").unwrap(), notes("1"));
+        assert_eq!(store.load("Book/One.md").unwrap(), SavedNotes::default());
+    }
+}
