@@ -4,7 +4,7 @@
 
 use super::sync::field_box;
 use super::*;
-use memoire_core::providers;
+use memoire_ai::provider;
 
 const KEYS_URL: &str = "https://openrouter.ai/keys";
 const MODELS_URL: &str = "https://openrouter.ai/models";
@@ -15,7 +15,7 @@ impl SettingsScreen {
         if key.is_empty() {
             return;
         }
-        match providers::save_api_key(&key) {
+        match provider::save_key(&key) {
             Ok(()) => {
                 self.ai_key.update(cx, |field, cx| field.set_text("", cx));
                 crate::toast::show(crate::toast::Toast::success("Key saved"), cx);
@@ -26,7 +26,7 @@ impl SettingsScreen {
     }
 
     fn remove_ai_key(cx: &mut Context<Self>) {
-        match providers::clear_api_key() {
+        match provider::clear_key() {
             Ok(()) => crate::toast::show(crate::toast::Toast::success("Key removed"), cx),
             Err(error) => crate::toast::error("Couldn't remove the key", error.to_string(), cx),
         }
@@ -48,7 +48,7 @@ impl SettingsScreen {
         let config = sync.read(cx).config.clone();
         let enabled = config.as_ref().is_some_and(|c| c.ai_enabled);
         let saved_model = config.and_then(|c| c.openrouter_model).unwrap_or_default();
-        let has_key = matches!(providers::load_api_key(), Ok(Some(_)));
+        let has_key = provider::has_key();
         let typed_key = !self.ai_key.read(cx).text().trim().is_empty();
         let typed_model = self.ai_model.read(cx).text().trim().to_string();
 

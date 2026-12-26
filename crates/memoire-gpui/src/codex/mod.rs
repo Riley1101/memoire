@@ -23,8 +23,7 @@ use gpui::{
     div, point, prelude::*, px,
 };
 use memoire_core::codex::{
-    self, Entity as Entry, EntityKind, MatchMode, NameCandidate, NearMiss, SheetDraft,
-    WritingMentions,
+    self, Entity as Entry, EntityKind, MatchMode, NameCandidate, NearMiss, WritingMentions,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -805,32 +804,21 @@ impl CodexScreen {
         let chapters = self.chapters();
         let task = cx.spawn(async move |screen, cx| {
             let name = entry.name.clone();
-            let message = cx
+            let (entry, passages) = cx
                 .background_executor()
-                .spawn({
-                    let keys = keys.clone();
-                    async move {
-                        let texts = read_all(chapters);
-                        let passages = codex::gather_passages(&entry, &texts, 20_000);
-                        (!passages.is_empty())
-                            .then(|| codex::draft_message(&entry, &keys, &passages))
-                    }
+                .spawn(async move {
+                    let texts = read_all(chapters);
+                    let passages = codex::gather_passages(&entry, &texts, 20_000);
+                    (entry, passages)
                 })
                 .await;
-            let reply = match message {
-                Some(message) => {
-                    crate::ai::complete(memoire_core::prompts::CODEX_DRAFT_PROMPT, message).await
-                }
-                None => Err(format!(
+            let draft = if passages.is_empty() {
+                Err(format!(
                     "No writing mentions “{name}” yet, so there's nothing to draw on."
-                )),
+                ))
+            } else {
+                crate::ai::draft_sheet(entry, keys.clone(), passages).await
             };
-            let draft = reply.and_then(|reply| {
-                memoire_core::responses::parse_json_reply::<SheetDraft>(&reply).map_err(|_| {
-                    "The model's answer couldn't be read. Try again, or use a larger model."
-                        .to_string()
-                })
-            });
             let _ = screen.update(cx, |screen, cx| {
                 match draft {
                     Ok(draft) => {

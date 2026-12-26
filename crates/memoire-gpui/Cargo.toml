@@ -23,6 +23,8 @@ required-features = ["desktop"]
 default = ["desktop"]
 desktop = [
     "memoire-core/desktop",
+    "dep:memoire-ai",
+    "memoire-ai/desktop",
     "dep:arboard",
     "dep:cargo-packager-updater",
     "dep:interprocess",
@@ -47,6 +49,7 @@ editor-core.workspace = true
 # What the file picker answers with: GPUI's own channel.
 futures-channel.workspace = true
 memoire-core.workspace = true
+memoire-ai = { workspace = true, optional = true }
 chrono.workspace = true
 gpui.workspace = true
 gpui_platform = { workspace = true, optional = true }

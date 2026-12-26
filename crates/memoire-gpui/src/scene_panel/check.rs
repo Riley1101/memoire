@@ -1,5 +1,5 @@
 use gpui::FontWeight;
-use memoire_core::codex::{Clash, Continuity};
+use memoire_core::codex::Clash;
 
 use super::entry::{labelled, title};
 use super::*;
@@ -48,21 +48,11 @@ impl ScenePanel {
             .iter()
             .map(|(entry, _)| entry.clone())
             .collect();
-        let message = codex::continuity_message(&entities, &editor.plain_text());
+        let scene = editor.plain_text().to_string();
         let paragraphs = editor.paragraphs();
         let revision = editor.revision();
         let task = cx.spawn(async move |panel, cx| {
-            let reply = crate::ai::complete(
-                memoire_core::prompts::CODEX_CONTINUITY_PROMPT,
-                message,
-            )
-            .await
-            .and_then(|reply| {
-                memoire_core::responses::parse_json_reply::<Continuity>(&reply).map_err(|_| {
-                    "The model's answer couldn't be read. Try again, or use a larger model."
-                        .to_string()
-                })
-            });
+            let reply = crate::ai::check_continuity(entities, scene).await;
             let _ = panel.update(cx, |panel, cx| {
                 match reply {
                     Ok(found) => {

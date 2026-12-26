@@ -142,8 +142,7 @@ impl SettingsScreen {
             let message = cx.new(|cx| TextField::multiline("Commit message", 3, cx));
             let folder = cx.new(|cx| TextField::new("/Memoire", cx));
             let ai_key = cx.new(|cx| TextField::secret("sk-or-…", cx));
-            let ai_model =
-                cx.new(|cx| TextField::new(memoire_core::providers::DEFAULT_OPENROUTER_MODEL, cx));
+            let ai_model = cx.new(|cx| TextField::new(memoire_ai::provider::DEFAULT_MODEL, cx));
             if let Some(config) = &config {
                 let model = config.openrouter_model.clone();
                 ai_model.update(cx, |field, cx| {

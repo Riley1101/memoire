@@ -1,8 +1,10 @@
 //! Secrets in the OS keyring: the GitHub token, the Dropbox refresh token,
-//! the OpenRouter key.
+//! and the OpenRouter key, which `memoire-ai` keeps here.
 
 use keyring::{Entry, Error};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+
+pub type SecretError = Error;
 
 const SERVICE: &str = "memoire";
 
@@ -11,13 +13,13 @@ enum Cached {
     Read(Option<String>),
 }
 
-pub(crate) struct Secret {
+pub struct Secret {
     user: &'static str,
     cache: Mutex<Cached>,
 }
 
 impl Secret {
-    pub(crate) const fn new(user: &'static str) -> Self {
+    pub const fn new(user: &'static str) -> Self {
         Self {
             user,
             cache: Mutex::new(Cached::Unread),
@@ -32,7 +34,7 @@ impl Secret {
         self.cache.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn load(&self) -> Result<Option<String>, Error> {
+    pub fn load(&self) -> Result<Option<String>, Error> {
         let mut cache = self.cache();
         if let Cached::Read(value) = &*cache {
             return Ok(value.clone());
@@ -46,13 +48,13 @@ impl Secret {
         Ok(value)
     }
 
-    pub(crate) fn save(&self, value: &str) -> Result<(), Error> {
+    pub fn save(&self, value: &str) -> Result<(), Error> {
         self.entry()?.set_password(value)?;
         *self.cache() = Cached::Read(Some(value.to_string()));
         Ok(())
     }
 
-    pub(crate) fn clear(&self) -> Result<(), Error> {
+    pub fn clear(&self) -> Result<(), Error> {
         *self.cache() = Cached::Read(None);
         match self.entry()?.delete_credential() {
             Ok(()) | Err(Error::NoEntry) => Ok(()),

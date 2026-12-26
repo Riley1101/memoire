@@ -1,15 +1,18 @@
-//! The assistant's one-off requests: a system prompt and one message to the
-//! chosen OpenRouter model, the reply as text.
-//!
-//! A browser build has no AI: the key is kept in the desktop's keychain.
+//! The app's door to `memoire-ai`: whether AI can run (switched on in
+//! Settings, with a key in the keychain) and the codex's one-off jobs, run on
+//! the AI runtime and awaited from GPUI. A browser build has no AI: the key is
+//! kept in the desktop's keychain.
 
-pub use imp::{available, complete};
+use memoire_core::codex::{Continuity, Entity, Passage, SheetDraft};
+
+pub use imp::{available, check_continuity, draft_sheet};
 
 #[cfg(feature = "desktop")]
 mod imp {
+    use super::{Continuity, Entity, Passage, SheetDraft};
     use gpui::App;
-    use memoire_core::error::ProviderError;
-    use memoire_core::providers;
+    use memoire_ai::provider::{self, Settings};
+    use memoire_ai::{runtime, tasks};
 
     use crate::sync;
 
@@ -17,33 +20,55 @@ mod imp {
         let enabled = sync::sync(cx)
             .and_then(|sync| sync.read(cx).config.as_ref().map(|c| c.ai_enabled))
             .unwrap_or(false);
-        enabled && matches!(providers::load_api_key(), Ok(Some(_)))
+        enabled && provider::has_key()
     }
 
-    pub async fn complete(system: &'static str, message: String) -> Result<String, String> {
-        sync::on_runtime(async move {
-            let config = sync::load_config().filter(|config| config.ai_enabled);
-            let config = config.ok_or(ProviderError::Disabled)?;
-            let model = config
-                .openrouter_model
-                .as_deref()
-                .unwrap_or(providers::DEFAULT_OPENROUTER_MODEL);
-            let key = providers::load_api_key()?.ok_or(ProviderError::MissingApiKey)?;
-            providers::chat_completion(&key, model, system, &message).await
+    pub async fn check_continuity(
+        entities: Vec<Entity>,
+        scene: String,
+    ) -> Result<Continuity, String> {
+        runtime::run(async move {
+            let settings = Settings::load()?;
+            tasks::check_continuity(&settings, &entities, &scene).await
         })
         .await
+        .map_err(|error| error.to_string())
+    }
+
+    pub async fn draft_sheet(
+        entity: Entity,
+        keys: Vec<String>,
+        passages: Vec<Passage>,
+    ) -> Result<SheetDraft, String> {
+        runtime::run(async move {
+            let settings = Settings::load()?;
+            tasks::draft_sheet(&settings, &entity, &keys, &passages).await
+        })
+        .await
+        .map_err(|error| error.to_string())
     }
 }
 
 #[cfg(not(feature = "desktop"))]
 mod imp {
+    use super::{Continuity, Entity, Passage, SheetDraft};
     use gpui::App;
+
+    const NO_AI: &str = "AI needs the desktop app.";
 
     pub fn available(_: &App) -> bool {
         false
     }
 
-    pub async fn complete(_: &'static str, _: String) -> Result<String, String> {
-        Err("AI needs the desktop app.".to_string())
+    pub async fn check_continuity(_: Vec<Entity>, _: String) -> Result<Continuity, String> {
+        Err(NO_AI.to_string())
+    }
+
+    pub async fn draft_sheet(
+        _: Entity,
+        _: Vec<String>,
+        _: Vec<Passage>,
+    ) -> Result<SheetDraft, String> {
+        Err(NO_AI.to_string())
     }
 }

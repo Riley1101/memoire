@@ -1,0 +1,33 @@
+//! One-off jobs the UI asks for with a button: drafting what a codex sheet
+//! leaves empty from the passages that mention it, and checking a scene
+//! against the sheets of what it names. Each answers in typed JSON. The
+//! companion's agents use the continuity check too, so the button and the
+//! story reader agree.
+
+use memoire_core::codex::{Continuity, Entity, Passage, SheetDraft};
+use memoire_core::codex::{continuity_message, draft_message};
+
+use crate::error::AiError;
+use crate::provider::{Settings, complete_json};
+
+const CONTINUITY_PROMPT: &str = include_str!("../prompts/codex_continuity.md");
+const DRAFT_PROMPT: &str = include_str!("../prompts/codex_draft.md");
+
+pub async fn check_continuity(
+    settings: &Settings,
+    entities: &[Entity],
+    scene: &str,
+) -> Result<Continuity, AiError> {
+    let message = continuity_message(entities, scene);
+    complete_json(settings, CONTINUITY_PROMPT, &message).await
+}
+
+pub async fn draft_sheet(
+    settings: &Settings,
+    entity: &Entity,
+    keys: &[String],
+    passages: &[Passage],
+) -> Result<SheetDraft, AiError> {
+    let message = draft_message(entity, keys, passages);
+    complete_json(settings, DRAFT_PROMPT, &message).await
+}
