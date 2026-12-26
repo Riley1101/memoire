@@ -116,7 +116,7 @@ GitHub; installed apps only see the update once it's published.
 
 ### Package managers
 
-Once the release is published, hand it to Homebrew, apt, dnf and the AUR:
+Once the release is published, hand it to Homebrew, apt and dnf:
 
 ```sh
 gh workflow run packages.yml --ref main
@@ -133,7 +133,8 @@ and is skipped until its secret is set:
 - **Homebrew**: create a public `homebrew-tap` repository with a first commit, add a deploy key
   with write access, and save its private half as `HOMEBREW_TAP_DEPLOY_KEY`.
 - **AUR**: add an SSH key to an AUR account and save its private half as `AUR_SSH_PRIVATE_KEY`.
-  The first push creates `memoire-bin`.
+  The first push creates `memoire-bin`. On hold: the AUR had closed new registrations in
+  December 2026. Add it to the README once the package is up.
 
 ### Update signing
 
