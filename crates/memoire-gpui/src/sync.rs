@@ -228,9 +228,16 @@ impl Sync {
         cx.notify();
         cx.spawn(async move |sync, cx| {
             let user = on_runtime(async {
-                match git::load_token()? {
-                    Some(token) => git::fetch_github_user(&token).await.map(Some),
-                    None => Ok(None),
+                let Some(token) = git::load_token()? else {
+                    return Ok((None, None));
+                };
+                match git::fetch_github_user(&token).await {
+                    Ok(user) => Ok((Some(user), None)),
+                    Err(GitError::Unauthorized) => {
+                        git::clear_token()?;
+                        Ok((None, Some(GitError::Unauthorized.to_string())))
+                    }
+                    Err(error) => Err(error),
                 }
             })
             .await;
@@ -239,7 +246,13 @@ impl Sync {
                 sync.github.checked = true;
                 sync.github.session_error = None;
                 match user {
-                    Ok(user) => sync.github.account = user,
+                    Ok((user, expired)) => {
+                        sync.github.account = user;
+                        sync.github.session_error = expired;
+                        if sync.github.account.is_none() {
+                            sync.github.status.clear();
+                        }
+                    }
                     Err(error) => sync.github.session_error = Some(error.trim().to_string()),
                 }
                 if sync.target().ready {
@@ -299,6 +312,7 @@ impl Sync {
                     Ok(DevicePollResult::Success { user }) => {
                         done(sync);
                         sync.github.account = Some(user);
+                        sync.github.session_error = None;
                         sync.github.checked = true;
                         if sync.target().ready {
                             sync.github_status(cx);
