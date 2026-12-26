@@ -206,7 +206,7 @@ files = { "packaging/linux/memoire-mime.xml" = "usr/share/mime/packages/memoire.
 [package.metadata.generate-rpm]
 name = "memoire"
 summary = "A writing app for long-form fiction"
-license.workspace = true
+license = "MIT"
 assets = [
     { source = "target/release/memoire", dest = "/usr/bin/memoire", mode = "755" },
     { source = "packaging/linux/memoire.desktop", dest = "/usr/share/applications/memoire.desktop", mode = "644" },
