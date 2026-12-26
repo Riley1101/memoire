@@ -138,12 +138,6 @@ sudo curl -fsSL https://riley1101.github.io/memoire/memoire.repo -o /etc/yum.rep
 sudo dnf install memoire
 ```
 
-**AUR** (Arch, x86-64)
-
-```sh
-yay -S memoire-bin
-```
-
 ### Opening it the first time on macOS
 
 Memoire isn't notarized by Apple yet, so macOS blocks it the first time, however you
@@ -163,7 +157,7 @@ Memoire again. You only need to do this once.
 Memoire checks for new versions in the background and downloads them quietly.
 Nothing is installed until you restart, and you'll be offered a restart when an update is ready.
 You can also check by hand in **Settings → Updates** or from the command palette.
-Installs from apt, dnf or the AUR are updated by your package manager instead. If you downloaded
+Installs from apt or dnf are updated by your package manager instead. If you downloaded
 a `.deb` or `.rpm` by hand, add the repository above to get updates.
 
 Every update is signed, and Memoire refuses any update it can't verify.
