@@ -19,7 +19,7 @@ use gpui::{
     ParentElement, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, point,
     prelude::*, px,
 };
-use memoire_core::codex::{self, Book, BookField, BookScope};
+use memoire_core::codex::{self, Book, BookField, BookGuess, BookScope};
 
 use super::{CodexScreen, read_all};
 use crate::icons::{IconName, icon};
@@ -35,6 +35,7 @@ const DRAFT_BUDGET: usize = 24_000;
 pub(super) struct BookPage {
     scope: BookScope,
     choices: Vec<BookScope>,
+    others: Vec<BookScope>,
     saved: Book,
     fields: Vec<(BookField, Entity<TextField>)>,
     drafting: Option<Task<()>>,
@@ -132,6 +133,14 @@ fn dismissal(field: BookField, value: &str) -> String {
     format!("{}: {value}", field.label())
 }
 
+fn dismiss(scope: &BookScope, field: BookField, value: &str, cx: &mut App) {
+    let mut list = dismissed(scope, cx);
+    list.push(dismissal(field, value));
+    cx.update_global::<Store, _>(|store, _| {
+        store.set_in(key::BOOK_DISMISSED, &dismissed_key(scope), list.into());
+    });
+}
+
 impl CodexScreen {
     pub(super) fn open_own_book(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(binder) = self.binder.clone().filter(|_| self.book.is_none()) else {
@@ -144,6 +153,22 @@ impl CodexScreen {
             .filter(|scope| scope.binder == binder)
             .unwrap_or_else(|| BookScope::whole(&binder));
         self.open_book(scope, window, cx);
+    }
+
+    fn other_pieces(&self, choices: &[BookScope]) -> Vec<BookScope> {
+        let mut pieces: Vec<BookScope> = Vec::new();
+        for (name, _) in self.chapters() {
+            if let Some(piece) = BookScope::piece_of(&name)
+                && !pieces.contains(&piece)
+            {
+                pieces.push(piece);
+            }
+        }
+        if pieces.len() < 2 {
+            return Vec::new();
+        }
+        pieces.retain(|piece| !choices.contains(piece));
+        pieces
     }
 
     fn book_choices(&self, scope: &BookScope) -> Vec<BookScope> {
@@ -182,6 +207,7 @@ impl CodexScreen {
             return;
         }
         let choices = self.book_choices(&scope);
+        let others = self.other_pieces(&choices);
         let saved = match Book::load(&self.content_dir, &scope) {
             Ok(book) => book,
             Err(error) => {
@@ -207,6 +233,7 @@ impl CodexScreen {
         self.book = Some(BookPage {
             scope,
             choices,
+            others,
             saved,
             fields,
             drafting: None,
@@ -264,6 +291,32 @@ impl CodexScreen {
             .collect()
     }
 
+    fn outdated(&self, page: &BookPage, cx: &App) -> Vec<BookGuess> {
+        let dismissed = dismissed(&page.scope, cx);
+        let Some(guessed) = self.study.guesses.get(&page.scope) else {
+            return Vec::new();
+        };
+        let book = page.typed(cx);
+        let guesses = guessed.guesses.iter();
+        guesses
+            .filter(|guess| guess.contradicts(book.get(guess.field)))
+            .filter(|guess| !dismissed.contains(&dismissal(guess.field, &guess.value)))
+            .cloned()
+            .collect()
+    }
+
+    fn settle_outdated(&mut self, guess: &BookGuess, change: bool, cx: &mut Context<Self>) {
+        let Some(page) = &self.book else { return };
+        if change {
+            if let Some((_, text)) = page.fields.iter().find(|(f, _)| *f == guess.field) {
+                text.update(cx, |text, cx| text.set_text(&guess.value, cx));
+            }
+        } else {
+            dismiss(&page.scope, guess.field, &guess.value, cx);
+        }
+        cx.notify();
+    }
+
     fn settle_book(&mut self, fields: &[BookField], keep: bool, cx: &mut Context<Self>) {
         let Some(page) = &self.book else { return };
         let suggested: Vec<Suggested> = self
@@ -280,11 +333,7 @@ impl CodexScreen {
                     text.update(cx, |text, cx| text.set_text(&suggestion.value, cx));
                 }
             } else if !suggestion.drafted {
-                let mut list = dismissed(&scope, cx);
-                list.push(dismissal(suggestion.field, &suggestion.value));
-                cx.update_global::<Store, _>(|store, _| {
-                    store.set_in(key::BOOK_DISMISSED, &dismissed_key(&scope), list.into());
-                });
+                dismiss(&scope, suggestion.field, &suggestion.value, cx);
             }
         }
         cx.notify();
@@ -362,6 +411,7 @@ impl CodexScreen {
     ) -> AnyElement {
         let c = theme.colors();
         let suggested = self.suggested(page, cx);
+        let outdated = self.outdated(page, cx);
         let book = page.typed(cx);
         let rows: Vec<AnyElement> = page
             .fields
@@ -381,6 +431,10 @@ impl CodexScreen {
                         .child(text.clone())
                         .into_any_element(),
                 };
+                let changed = outdated
+                    .iter()
+                    .find(|guess| guess.field == *field)
+                    .map(|guess| Self::changed(guess, theme, cx));
                 if field.is_section() {
                     Self::book_section(*field, value, &book, theme)
                 } else {
@@ -400,7 +454,7 @@ impl CodexScreen {
                                 .text_color(c.muted_foreground)
                                 .child(field.label()),
                         )
-                        .child(div().flex_1().min_w_0().child(value))
+                        .child(div().flex_1().min_w_0().child(value).children(changed))
                         .into_any_element()
                 }
             })
@@ -443,10 +497,75 @@ impl CodexScreen {
             .into_any_element()
     }
 
+    fn changed(guess: &BookGuess, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let (take, leave) = (guess.clone(), guess.clone());
+        let field = guess.field as usize;
+        div()
+            .debug_selector(|| "book-changed".into())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .pt(px(4.))
+            .child(
+                div()
+                    .meta(theme)
+                    .text_color(theme.colors().warning)
+                    .child(format!(
+                        "Your chapters now look like: {}. {}.",
+                        guess.value, guess.reason
+                    )),
+            )
+            .child(
+                button(
+                    ("book-change", field),
+                    None,
+                    "Change it",
+                    ButtonKind::Secondary,
+                    true,
+                    theme,
+                )
+                .on_click(
+                    cx.listener(move |screen, _, _, cx| screen.settle_outdated(&take, true, cx)),
+                ),
+            )
+            .child(
+                button(
+                    ("book-leave", field),
+                    None,
+                    "Keep mine",
+                    ButtonKind::Ghost,
+                    true,
+                    theme,
+                )
+                .on_click(
+                    cx.listener(move |screen, _, _, cx| screen.settle_outdated(&leave, false, cx)),
+                ),
+            )
+            .into_any_element()
+    }
+
     fn book_scopes(page: &BookPage, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if page.choices.len() < 2 {
+        if page.choices.len() < 2 && page.others.is_empty() {
             return None;
         }
+        let more = (!page.others.is_empty()).then(|| {
+            button(
+                "book-others",
+                None,
+                "Other pieces…",
+                ButtonKind::Ghost,
+                true,
+                theme,
+            )
+            .rounded_full()
+            .on_click(cx.listener(|screen, _, _, cx| {
+                if let Some(page) = &mut screen.book {
+                    page.choices.append(&mut page.others);
+                }
+                cx.notify();
+            }))
+        });
         let choices = page.choices.iter().enumerate().map(|(i, scope)| {
             let on = *scope == page.scope;
             let label = match &scope.piece {
@@ -472,6 +591,7 @@ impl CodexScreen {
                 .gap(px(6.))
                 .pb(px(16.))
                 .children(choices)
+                .children(more)
                 .into_any_element(),
         )
     }
@@ -834,6 +954,26 @@ mod tests {
             assert_eq!(book.get(BookField::Spelling), "");
             screen.open_own_book(window, cx);
             assert!(shown(screen, cx).is_empty(), "a dismissed guess stays away");
+
+            let page = screen.book.as_ref().unwrap();
+            assert!(screen.outdated(page, cx).is_empty());
+            for (field, text) in &page.fields {
+                if matches!(field, BookField::Tense | BookField::PointOfView) {
+                    text.update(cx, |text, cx| text.set_text("Present, first person", cx));
+                }
+            }
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("book-changed").is_some());
+        screen.update(cx, |screen, cx| {
+            let changed = screen.outdated(screen.book.as_ref().unwrap(), cx);
+            let fields: Vec<BookField> = changed.iter().map(|guess| guess.field).collect();
+            assert_eq!(fields, [BookField::PointOfView, BookField::Tense]);
+            screen.settle_outdated(&changed[0], false, cx);
+            screen.settle_outdated(&changed[1], true, cx);
+            let page = screen.book.as_ref().unwrap();
+            assert!(screen.outdated(page, cx).is_empty());
+            assert_eq!(page.typed(cx).get(BookField::Tense), "Past");
         });
         cx.run_until_parked();
     }
@@ -882,6 +1022,8 @@ mod tests {
             let page = screen.book.as_ref().unwrap();
             assert_eq!(page.scope, BookScope::whole("CUNY"));
             assert_eq!(page.choices, [BookScope::whole("CUNY"), report.clone()]);
+            let diary = BookScope::piece_of("CUNY/Diary.md").unwrap();
+            assert_eq!(page.others, [diary], "one click away, from Home too");
             let fields = |screen: &CodexScreen, cx: &App| {
                 let page = screen.book.as_ref().unwrap();
                 screen

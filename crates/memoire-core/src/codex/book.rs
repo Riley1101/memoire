@@ -25,7 +25,13 @@
 //! A binder can also hold pieces that have nothing to do with each other, so
 //! each one (a writing or a folder right inside the binder) may have a page of
 //! its own, `Novel/Codex/About/Piece.md`. The companion then reads that instead
-//! of the binder's; see [`BookScope::for_writing`].
+//! of the binder's; see [`BookScope::for_writing`]. The page goes along when its
+//! piece is renamed, moved, deleted or put back, unless a folder and a writing
+//! share the name and one of them stays.
+//!
+//! When the chapters stop agreeing with what's written on the page, a guess can
+//! say so ([`BookGuess::contradicts`]), but only about the words it knows:
+//! "Third, close on her" is no match for "First person", "It varies" is let be.
 //!
 //! The keys have no spaces, as front matter with spaces in its keys isn't read
 //! as front matter. What it doesn't know there is kept, and any other text in the file counts
@@ -45,6 +51,7 @@ use serde::Deserializer;
 
 pub const BOOK_FILE: &str = "About this book.md";
 const PIECES_DIR: &str = "About";
+const STASHED: &str = "about.md";
 pub const READ_LIMIT: usize = 1_200;
 
 const TYPE_KEY: &str = "type";
@@ -193,6 +200,14 @@ impl BookScope {
         })
     }
 
+    fn is_there(&self, content_dir: &Path) -> bool {
+        self.piece.as_ref().is_some_and(|piece| {
+            let path = content_dir.join(&self.binder);
+            crate::disk::exists(path.join(piece))
+                || crate::disk::exists(path.join(format!("{piece}.md")))
+        })
+    }
+
     fn is_written(&self, content_dir: &Path) -> bool {
         crate::disk::exists(content_dir.join(self.page()))
     }
@@ -203,17 +218,53 @@ impl BookScope {
     }
 }
 
-pub fn move_book(content_dir: &Path, from: &str, to: &str) -> Result<(), CodexError> {
-    let whole_piece = |name: &str| {
-        (name.matches('/').count() == 1)
-            .then(|| BookScope::piece_of(name))
-            .flatten()
+fn whole_piece(name: &str) -> Option<BookScope> {
+    (name.matches('/').count() == 1)
+        .then(|| BookScope::piece_of(name))
+        .flatten()
+}
+
+pub(crate) fn stash_book(content_dir: &Path, name: &str, entry_dir: &Path) -> std::io::Result<()> {
+    let Some(scope) = whole_piece(name) else {
+        return Ok(());
     };
+    if scope.is_there(content_dir) || !scope.is_written(content_dir) {
+        return Ok(());
+    }
+    crate::disk::rename(content_dir.join(scope.page()), entry_dir.join(STASHED))?;
+    prune_empty_dirs(content_dir, &scope.page());
+    Ok(())
+}
+
+pub(crate) fn unstash_book(
+    content_dir: &Path,
+    name: &str,
+    entry_dir: &Path,
+) -> std::io::Result<()> {
+    let stashed = entry_dir.join(STASHED);
+    let Some(scope) = whole_piece(name).filter(|_| crate::disk::exists(&stashed)) else {
+        return Ok(());
+    };
+    if scope.is_written(content_dir) {
+        return Ok(());
+    }
+    let page = content_dir.join(scope.page());
+    if let Some(parent) = page.parent() {
+        crate::disk::create_dir_all(parent)?;
+    }
+    crate::disk::rename(stashed, page)
+}
+
+pub fn move_book(content_dir: &Path, from: &str, to: &str) -> Result<(), CodexError> {
     let (Some(old), Some(new)) = (whole_piece(from), whole_piece(to)) else {
         return Ok(());
     };
     let taken = BookScope::written(content_dir, &new.binder).contains(&new);
     if old == new || taken || !old.is_written(content_dir) {
+        return Ok(());
+    }
+    let recased = old.page().to_lowercase() == new.page().to_lowercase();
+    if old.is_there(content_dir) && !recased {
         return Ok(());
     }
     new.check()?;
@@ -388,6 +439,26 @@ pub struct BookGuess {
     pub field: BookField,
     pub value: String,
     pub reason: String,
+}
+
+impl BookGuess {
+    pub fn contradicts(&self, written: &str) -> bool {
+        let rivals: &[&str] = match self.field {
+            BookField::PointOfView => &["first", "second", "third"],
+            BookField::Tense => &["past", "present"],
+            BookField::Spelling => &["british", "american"],
+            BookField::Dialogue => &["double", "single", "dash"],
+            _ => &[],
+        };
+        let (written, value) = (written.to_lowercase(), self.value.to_lowercase());
+        let says = |text: &str, rival: &str| {
+            words(text).any(|word| word == rival || word.strip_suffix("es") == Some(rival))
+        };
+        rivals.iter().any(|rival| says(&written, rival))
+            && !rivals
+                .iter()
+                .any(|rival| says(&written, rival) && says(&value, rival))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -897,6 +968,53 @@ mod tests {
         move_book(root, "Stage/ragtime", "Stage/Other.md").unwrap();
         assert_eq!(Book::load(root, &other).unwrap(), kept, "never overwritten");
         assert_eq!(Book::load(root, &cased).unwrap(), book);
+    }
+
+    #[test]
+    fn a_guess_only_contradicts_what_it_can_read() {
+        let guess = |field, value: &str| BookGuess {
+            field,
+            value: value.into(),
+            reason: String::new(),
+        };
+        let present = guess(BookField::Tense, "Present");
+        assert!(present.contradicts("Past, mostly"));
+        assert!(!present.contradicts("Past, with the letters in the present"));
+        assert!(!present.contradicts("It varies") && !present.contradicts(""));
+        let first = guess(BookField::PointOfView, "First person");
+        assert!(first.contradicts("Third, close on her"));
+        let double = guess(BookField::Dialogue, "Double quotation marks");
+        assert!(double.contradicts("Dashes instead of quotation marks"));
+        assert!(!guess(BookField::Genre, "Memoir").contradicts("Past"));
+    }
+
+    #[test]
+    fn a_page_goes_into_the_trash_with_its_piece_and_comes_back() {
+        use crate::trash::{TrashKind, purge, restore, send_to_trash};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let scope = BookScope::piece_of("Essays/Report.md").unwrap();
+        let mut book = Book::default();
+        book.set(BookField::Genre, "Theatre report");
+        std::fs::create_dir_all(root.join("Essays")).unwrap();
+        std::fs::write(root.join("Essays/Report.md"), "One.").unwrap();
+        book.save(root, &scope).unwrap();
+
+        let entry = send_to_trash(root, "Essays/Report.md", TrashKind::File).unwrap();
+        assert!(Book::load(root, &scope).unwrap().is_blank());
+        std::fs::write(root.join("Essays/Report.md"), "Another.").unwrap();
+        let back = restore(root, &entry.id).unwrap();
+        assert_eq!(back, "Essays/Report 2.md");
+        let second = BookScope::piece_of(&back).unwrap();
+        assert_eq!(Book::load(root, &second).unwrap(), book);
+        assert!(Book::load(root, &scope).unwrap().is_blank());
+
+        std::fs::create_dir_all(root.join("Essays/Report 2")).unwrap();
+        send_to_trash(root, &back, TrashKind::File).unwrap();
+        assert_eq!(Book::load(root, &second).unwrap(), book, "still in use");
+        let entry = send_to_trash(root, "Essays/Report 2", TrashKind::Folder).unwrap();
+        purge(root, &entry.id).unwrap();
+        assert!(Book::load(root, &second).unwrap().is_blank());
     }
 
     #[test]

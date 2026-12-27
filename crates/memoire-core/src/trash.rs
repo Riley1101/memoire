@@ -13,6 +13,7 @@
 //!   <id>/
 //!     meta.json      original path, kind and the time it was deleted
 //!     payload/       the file, or the folder with everything in it
+//!     about.md       its page in the codex, if it had one of its own
 //! ```
 //!
 //! The id keeps two writings of the same name, deleted at different times,
@@ -146,6 +147,9 @@ pub fn send_to_trash(
         item_count,
     };
     write_meta(&entry_dir, &entry)?;
+    if let Err(error) = crate::codex::stash_book(content_dir, relative, &entry_dir) {
+        eprintln!("The page about {relative} stayed in the codex: {error}");
+    }
     Ok(entry)
 }
 
@@ -232,6 +236,7 @@ pub fn restore(content_dir: &Path, id: &str) -> Result<String, FileError> {
     if fs::rename(&source, &target).is_err() {
         copy_recursive(&source, &target)?;
     }
+    crate::codex::unstash_book(content_dir, &restored, &entry_dir)?;
     fs::remove_dir_all(&entry_dir)?;
     Ok(restored)
 }
