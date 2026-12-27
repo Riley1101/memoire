@@ -4,6 +4,9 @@
 //! each marked on the page. Nothing here writes into the writing but a fix the
 //! writer accepts.
 //!
+//! In a binder it also reads what the writer said about the book
+//! (`codex/book.rs`), fresh from its file for each message.
+//!
 //! The shell keeps one panel for the whole window. Each writing has its own
 //! conversation, which carries on while another writing is open and lasts
 //! until the app quits. Notes that arrive while their writing is closed wait
@@ -23,6 +26,7 @@ use gpui::{
 };
 use memoire_ai::notes::Remark;
 use memoire_ai::{AgentEvent, AgentRequest, Assistant, Mode, Passage, Problem};
+use memoire_core::codex::{self, Book};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -45,6 +49,8 @@ pub enum AssistantEvent {
 
 pub struct AssistantPanel {
     assistant: Assistant,
+    content_dir: Option<PathBuf>,
+    book: Option<Book>,
     name: String,
     editor: WeakEntity<EditorView>,
     notes: WeakEntity<OpenNotes>,
@@ -99,7 +105,9 @@ impl AssistantPanel {
             .detach();
         }
         Self {
-            assistant: companion::assistant(content_dir),
+            assistant: companion::assistant(content_dir.clone()),
+            content_dir,
+            book: None,
             name: String::new(),
             editor: WeakEntity::new_invalid(),
             notes: WeakEntity::new_invalid(),
@@ -125,6 +133,7 @@ impl AssistantPanel {
         notes: &Entity<OpenNotes>,
         cx: &mut Context<Self>,
     ) {
+        self.read_book(&name);
         if self.name == name && self.notes.entity_id() == notes.entity_id() {
             return;
         }
@@ -156,6 +165,19 @@ impl AssistantPanel {
         self.scroll.scroll_to_bottom();
         self.show_lit(cx);
         cx.notify();
+    }
+
+    fn read_book(&mut self, writing: &str) {
+        self.book = self
+            .content_dir
+            .as_deref()
+            .zip(memoire_core::name::binder(writing))
+            .and_then(|(dir, binder)| Book::load(dir, binder).ok());
+    }
+
+    fn book_link(&self) -> Option<String> {
+        self.book.as_ref()?;
+        memoire_core::name::binder(&self.name).map(codex::book_path)
     }
 
     fn deliver(&mut self, cx: &mut Context<Self>) {
@@ -251,9 +273,15 @@ impl AssistantPanel {
         if self.running() || !crate::ai::available(cx) {
             return false;
         }
+        let name = self.name.clone();
+        self.read_book(&name);
         let editor = editor.read(cx);
         let from = editor.passage_start(AROUND_CARET);
         let mut context = snapshot(&self.name, editor);
+        if let Some(book) = &self.book {
+            context.style = book.style();
+            context.book = book.facts();
+        }
         if request.mode != Mode::Chat && context.passage().trim().is_empty() {
             toast::show(Toast::error("There's nothing written here to read yet"), cx);
             return false;
@@ -420,6 +448,18 @@ impl Render for AssistantPanel {
         let blocks = self.render_talk(&theme, cx);
         let empty = blocks.is_empty();
         let muted = theme.colors().muted_foreground;
+        let untold = self
+            .book
+            .as_ref()
+            .is_some_and(Book::is_blank)
+            .then(|| {
+                self.render_book_link(
+                    "Tell it about this book so it knows what's on purpose.",
+                    &theme,
+                    cx,
+                )
+            })
+            .flatten();
         let strip = self.render_strip(&theme, cx);
         let stripped = strip.is_some();
         div()
@@ -459,7 +499,8 @@ impl Render for AssistantPanel {
                                     "Ask anything about this writing or your library, or pick a \
                                      reader below. It won't write for you. What it reads is sent \
                                      to OpenRouter.",
-                                )),
+                                ))
+                                .children(untold),
                         )
                     }),
             )

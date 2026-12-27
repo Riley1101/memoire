@@ -86,7 +86,8 @@ impl Index {
     }
 
     pub fn sync_dir(&self, content_dir: &Path) -> Result<SyncStats, AiError> {
-        let files = discover_files(content_dir).map_err(|e| AiError::Agent(e.to_string()))?;
+        let mut files = discover_files(content_dir).map_err(|e| AiError::Agent(e.to_string()))?;
+        files.retain(|file| !memoire_core::codex::is_book_name(&file.name));
         let known = self.known()?;
         let mut stats = SyncStats::default();
         for file in &files {

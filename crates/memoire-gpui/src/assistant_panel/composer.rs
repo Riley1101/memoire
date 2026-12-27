@@ -62,6 +62,28 @@ impl AssistantPanel {
             })
     }
 
+    pub(super) fn render_book_link(
+        &self,
+        text: &'static str,
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let path = self.book_link()?;
+        let link = theme.colors().primary;
+        Some(
+            div()
+                .id("assistant-book")
+                .cursor_pointer()
+                .text_color(link)
+                .hover(gpui::Styled::underline)
+                .child(text)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(AssistantEvent::OpenEntry(path.clone()));
+                }))
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn render_composer(&self, theme: &Theme, cx: &Context<Self>) -> AnyElement {
         let c = theme.colors();
         let muted = c.muted_foreground;
@@ -76,6 +98,9 @@ impl AssistantPanel {
                 .map(|editor| companion::scope(editor.read(cx)))
                 .unwrap_or_default()
         };
+        let told = (!running && self.book.as_ref().is_some_and(|book| !book.is_blank()))
+            .then(|| self.render_book_link("and what you said about this book", theme, cx))
+            .flatten();
         let send = div()
             .id("assistant-send")
             .flex_none()
@@ -174,7 +199,8 @@ impl AssistantPanel {
                                     .text_size(px(12.))
                                     .line_height(px(16.))
                                     .text_color(muted)
-                                    .child(scope),
+                                    .child(scope)
+                                    .children(told),
                             )
                             .when(started && !running, |row| {
                                 row.child(

@@ -44,6 +44,7 @@ pub mod key {
     pub const SCENE_WIDTH: &str = "sceneWidth";
     pub const LAST_WRITING: &str = "lastWriting";
     pub const CODEX_IGNORED: &str = "codexIgnored";
+    pub const BOOK_DISMISSED: &str = "bookDismissed";
     pub const WRITING: &str = "writing";
 }
 

@@ -1,0 +1,710 @@
+//! The page about the whole book: a few short lines, what is done on purpose
+//! and the facts every reader needs, all of which the companion is told before
+//! each message. The file is `memoire_core`'s (`codex/book.rs`).
+//!
+//! An empty line shows a suggestion when there is one, with where it came
+//! from: a guess counted from the chapters, or, once asked for, a draft by AI,
+//! which is shown over the guess. Clicking a suggestion lets the writer type
+//! instead. Only what they keep or type goes in the file. A dismissed guess is
+//! remembered with the app's own state and stays away until the chapters
+//! suggest something else.
+
+use gpui::{
+    AnyElement, App, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, point,
+    prelude::*, px,
+};
+use memoire_core::codex::{self, Book, BookField};
+
+use super::{CodexScreen, read_all};
+use crate::icons::{IconName, icon};
+use crate::store::{Store, key};
+use crate::theme::{self, Theme};
+use crate::toast;
+use crate::trash::plural;
+use crate::ui::field::TextField;
+use crate::ui::{ButtonKind, Chrome, button, tb_btn};
+
+const DRAFT_BUDGET: usize = 24_000;
+
+pub(super) struct BookPage {
+    binder: String,
+    saved: Book,
+    fields: Vec<(BookField, Entity<TextField>)>,
+    drafting: Option<Task<()>>,
+    drafted: Vec<(BookField, String)>,
+    _subscriptions: Vec<Subscription>,
+}
+
+struct Suggested {
+    field: BookField,
+    value: String,
+    reason: String,
+    drafted: bool,
+}
+
+fn placeholder(field: BookField) -> &'static str {
+    match field {
+        BookField::Genre => "Literary mystery, memoir, fantasy…",
+        BookField::PointOfView => "Third person, close on one character",
+        BookField::Tense => "Past",
+        BookField::Spelling => "British",
+        BookField::Dialogue => "Double quotation marks",
+        BookField::OnPurpose => "Fragments are fine. The dialect stays.",
+        BookField::Facts => "Where and when it's set, what the narrator hides.",
+    }
+}
+
+fn hint(field: BookField) -> &'static str {
+    match field {
+        BookField::OnPurpose => {
+            "Choices the companion shouldn't question or correct. One on each line."
+        }
+        _ => "What every reader needs to know. People and places go in the codex.",
+    }
+}
+
+impl BookPage {
+    fn typed(&self, cx: &App) -> Book {
+        let mut book = Book::default();
+        for (field, text) in &self.fields {
+            book.set(*field, text.read(cx).text());
+        }
+        book
+    }
+
+    fn empty(&self, cx: &App) -> Vec<BookField> {
+        self.fields
+            .iter()
+            .filter(|(_, text)| text.read(cx).text().trim().is_empty())
+            .map(|(field, _)| *field)
+            .collect()
+    }
+}
+
+fn dismissed(binder: &str, cx: &App) -> Vec<String> {
+    cx.global::<Store>()
+        .object(key::BOOK_DISMISSED)
+        .remove(binder)
+        .and_then(|list| serde_json::from_value(list).ok())
+        .unwrap_or_default()
+}
+
+fn dismissal(field: BookField, value: &str) -> String {
+    format!("{}: {value}", field.label())
+}
+
+impl CodexScreen {
+    pub(super) fn open_book(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(binder) = self.binder.clone().filter(|_| self.book.is_none()) else {
+            return;
+        };
+        if !self.save(cx) {
+            return;
+        }
+        let saved = match Book::load(&self.content_dir, &binder) {
+            Ok(book) => book,
+            Err(error) => {
+                toast::error("Couldn't open the page about this book", error, cx);
+                return;
+            }
+        };
+        let mut subscriptions = Vec::new();
+        let fields = BookField::ALL
+            .into_iter()
+            .map(|field| {
+                let rows = if field.is_section() { 3 } else { 1 };
+                let (text, subscription) =
+                    Self::sheet_field(placeholder(field), saved.get(field), Some(rows), window, cx);
+                subscriptions.push(subscription);
+                (field, text)
+            })
+            .collect();
+        self.sheet = None;
+        self.mentions = None;
+        self.drafting = None;
+        self.menu = None;
+        self.book = Some(BookPage {
+            binder,
+            saved,
+            fields,
+            drafting: None,
+            drafted: Vec::new(),
+            _subscriptions: subscriptions,
+        });
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn save_book(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(page) = &mut self.book else {
+            return true;
+        };
+        let book = page.typed(cx);
+        if book == page.saved {
+            return true;
+        }
+        match book.save(&self.content_dir, &page.binder) {
+            Ok(()) => {
+                page.saved = book;
+                cx.notify();
+                true
+            }
+            Err(error) => {
+                toast::error("Couldn't save the page about this book", error, cx);
+                false
+            }
+        }
+    }
+
+    fn suggested(&self, page: &BookPage, cx: &App) -> Vec<Suggested> {
+        let dismissed = dismissed(&page.binder, cx);
+        page.empty(cx)
+            .into_iter()
+            .filter_map(|field| {
+                if let Some((_, value)) = page.drafted.iter().find(|(f, _)| *f == field) {
+                    return Some(Suggested {
+                        field,
+                        value: value.clone(),
+                        reason: "Drafted from your chapters".into(),
+                        drafted: true,
+                    });
+                }
+                let guess = self.study.guesses.iter().find(|g| g.field == field)?;
+                (!dismissed.contains(&dismissal(field, &guess.value))).then(|| Suggested {
+                    field,
+                    value: guess.value.clone(),
+                    reason: guess.reason.clone(),
+                    drafted: false,
+                })
+            })
+            .collect()
+    }
+
+    fn settle_book(&mut self, fields: &[BookField], keep: bool, cx: &mut Context<Self>) {
+        let Some(page) = &self.book else { return };
+        let suggested: Vec<Suggested> = self
+            .suggested(page, cx)
+            .into_iter()
+            .filter(|s| fields.contains(&s.field))
+            .collect();
+        let binder = page.binder.clone();
+        for suggestion in suggested {
+            let Some(page) = &mut self.book else { return };
+            page.drafted.retain(|(field, _)| *field != suggestion.field);
+            if keep {
+                if let Some((_, text)) = page.fields.iter().find(|(f, _)| *f == suggestion.field) {
+                    text.update(cx, |text, cx| text.set_text(&suggestion.value, cx));
+                }
+            } else if !suggestion.drafted {
+                let mut list = dismissed(&binder, cx);
+                list.push(dismissal(suggestion.field, &suggestion.value));
+                cx.update_global::<Store, _>(|store, _| {
+                    store.set_in(key::BOOK_DISMISSED, &binder, list.into());
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn draft_book(&mut self, cx: &mut Context<Self>) {
+        let chapters = self.chapters();
+        let Some(page) = &mut self.book else { return };
+        let (book, asked) = (page.typed(cx), page.empty(cx));
+        page.drafted.clear();
+        page.drafting = Some(cx.spawn(async move |screen, cx| {
+            let passages = cx
+                .background_executor()
+                .spawn(async move { codex::chapter_openings(&read_all(chapters), DRAFT_BUDGET) })
+                .await;
+            let draft = if passages.is_empty() {
+                Err("There's nothing written in this binder yet.".to_string())
+            } else {
+                crate::ai::draft_book(book, asked.clone(), passages).await
+            };
+            let _ = screen.update(cx, |screen, cx| {
+                let Some(page) = &mut screen.book else { return };
+                page.drafting = None;
+                match draft {
+                    Ok(draft) => {
+                        page.drafted = draft.answers(&asked);
+                        if page.drafted.is_empty() {
+                            toast::error(
+                                "Nothing to suggest",
+                                "The chapters don't say enough yet.",
+                                cx,
+                            );
+                        }
+                    }
+                    Err(error) => toast::error("Couldn't draft this page", error, cx),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn book_bar(page: &BookPage, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let l = theme.layout();
+        let save = (page.typed(cx) != page.saved).then(|| {
+            button("save-book", None, "Save", ButtonKind::Primary, true, theme).on_click(
+                cx.listener(|screen, _, _, cx| {
+                    screen.save(cx);
+                }),
+            )
+        });
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(l.toolbar_height))
+            .pl(px(l.toolbar_pad_left))
+            .pr(px(l.toolbar_pad_right))
+            .child(
+                tb_btn("book-back", IconName::ArrowLeft, "Back to Overview")
+                    .on_click(cx.listener(|screen, _, _, cx| screen.close_entry(cx))),
+            )
+            .child(div().flex_1())
+            .children(save)
+            .into_any_element()
+    }
+
+    pub(super) fn book_page(
+        &self,
+        page: &BookPage,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = theme.colors();
+        let suggested = self.suggested(page, cx);
+        let book = page.typed(cx);
+        let rows: Vec<AnyElement> = page
+            .fields
+            .iter()
+            .map(|(field, text)| {
+                let suggestion = suggested
+                    .iter()
+                    .find(|s| s.field == *field)
+                    .filter(|_| !text.focus_handle(cx).is_focused(window));
+                let value = match suggestion {
+                    Some(suggestion) => Self::suggestion(suggestion, text, theme, cx),
+                    None => div()
+                        .font_family(theme::SERIF)
+                        .text_size(px(15.))
+                        .line_height(px(23.))
+                        .text_color(c.reading_foreground)
+                        .child(text.clone())
+                        .into_any_element(),
+                };
+                if field.is_section() {
+                    Self::book_section(*field, value, &book, theme)
+                } else {
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(16.))
+                        .py(px(8.))
+                        .border_b_1()
+                        .border_color(c.border)
+                        .child(
+                            div()
+                                .w(px(120.))
+                                .flex_none()
+                                .pt(px(3.))
+                                .text_size(px(12.))
+                                .text_color(c.muted_foreground)
+                                .child(field.label()),
+                        )
+                        .child(div().flex_1().min_w_0().child(value))
+                        .into_any_element()
+                }
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .max_w(px(640.))
+            .pt(px(12.))
+            .child(
+                div()
+                    .font_family(theme::SERIF)
+                    .text_size(px(30.))
+                    .line_height(px(38.))
+                    .text_color(c.reading_foreground)
+                    .child("About this book"),
+            )
+            .child(
+                div()
+                    .pt(px(4.))
+                    .pb(px(18.))
+                    .text_color(c.muted_foreground)
+                    .child(
+                        "The companion reads this before every question. Everything here is \
+                         optional.",
+                    ),
+            )
+            .children(self.book_help(page, &suggested, theme, cx))
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn book_section(field: BookField, value: AnyElement, book: &Book, theme: &Theme) -> AnyElement {
+        let c = theme.colors();
+        let filled = !book.get(field).is_empty();
+        let warning = filled.then(|| book.stops_at(field)).flatten().map(|end| {
+            div()
+                .flex()
+                .items_start()
+                .gap(px(8.))
+                .p(px(10.))
+                .rounded(px(10.))
+                .bg(c.fill)
+                .child(
+                    icon(IconName::CircleAlert, 14., 1.8)
+                        .flex_none()
+                        .mt(px(2.))
+                        .text_color(c.warning),
+                )
+                .child(div().flex_1().min_w_0().child(format!(
+                    "Too long. The companion stops reading at “…{end}”. Put what matters most \
+                         first, or move people and places to the codex."
+                )))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .pt(px(24.))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.muted_foreground)
+                    .child(field.label()),
+            )
+            .child(div().meta(theme).child(hint(field)))
+            .child(value)
+            .children(warning)
+            .into_any_element()
+    }
+
+    fn suggestion(
+        suggestion: &Suggested,
+        text: &Entity<TextField>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = theme.colors();
+        let field = suggestion.field;
+        let text = text.clone();
+        let mark = if field.is_section() { "" } else { "?" };
+        div()
+            .flex()
+            .items_start()
+            .gap(px(6.))
+            .child(
+                div()
+                    .id(("book-suggestion", field as usize))
+                    .flex_1()
+                    .min_w_0()
+                    .cursor_text()
+                    .child(
+                        div()
+                            .font_family(theme::SERIF)
+                            .text_size(px(15.))
+                            .line_height(px(23.))
+                            .text_color(c.primary)
+                            .child(format!("{}{mark}", suggestion.value)),
+                    )
+                    .child(div().meta(theme).child(suggestion.reason.clone()))
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        text.focus_handle(cx).focus(window, cx);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                button(
+                    ("book-keep", field as usize),
+                    Some(IconName::Check),
+                    "Keep",
+                    ButtonKind::Secondary,
+                    true,
+                    theme,
+                )
+                .on_click(
+                    cx.listener(move |screen, _, _, cx| screen.settle_book(&[field], true, cx)),
+                ),
+            )
+            .child(
+                button(
+                    ("book-dismiss", field as usize),
+                    None,
+                    if suggestion.drafted {
+                        "Discard"
+                    } else {
+                        "Dismiss"
+                    },
+                    ButtonKind::Ghost,
+                    true,
+                    theme,
+                )
+                .on_click(
+                    cx.listener(move |screen, _, _, cx| screen.settle_book(&[field], false, cx)),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn book_help(
+        &self,
+        page: &BookPage,
+        suggested: &[Suggested],
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let c = theme.colors();
+        let line = |text: String| div().flex_1().min_w_0().child(text);
+        let row = || div().flex().items_center().gap(px(8.));
+        let drafted: Vec<BookField> = suggested
+            .iter()
+            .filter(|s| s.drafted)
+            .map(|s| s.field)
+            .collect();
+        let chapters = self.study.chapters.len();
+
+        let mut lines: Vec<AnyElement> = Vec::new();
+        if page.drafting.is_some() {
+            lines.push(
+                row()
+                    .child(icon(IconName::Sparkles, 14., 1.6).text_color(c.muted_foreground))
+                    .child(line("Reading your chapters…".into()).text_color(c.muted_foreground))
+                    .child(
+                        button(
+                            "book-stop",
+                            None,
+                            "Stop",
+                            ButtonKind::Secondary,
+                            true,
+                            theme,
+                        )
+                        .on_click(cx.listener(|screen, _, _, cx| {
+                            if let Some(page) = &mut screen.book {
+                                page.drafting = None;
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .into_any_element(),
+            );
+        } else if !drafted.is_empty() {
+            let n = drafted.len();
+            let all = drafted.clone();
+            lines.push(
+                row()
+                    .child(icon(IconName::Sparkles, 14., 1.6).text_color(c.primary))
+                    .child(
+                        line(format!("Drafted by AI: {}", plural(n, "suggestion")))
+                            .font_weight(FontWeight::MEDIUM),
+                    )
+                    .child(
+                        button(
+                            "book-discard-all",
+                            None,
+                            "Discard all",
+                            ButtonKind::Ghost,
+                            true,
+                            theme,
+                        )
+                        .on_click(cx.listener(move |screen, _, _, cx| {
+                            screen.settle_book(&drafted, false, cx);
+                        })),
+                    )
+                    .child(
+                        button(
+                            "book-keep-drafted",
+                            None,
+                            format!("Keep all {n}"),
+                            ButtonKind::Primary,
+                            true,
+                            theme,
+                        )
+                        .on_click(
+                            cx.listener(move |screen, _, _, cx| screen.settle_book(&all, true, cx)),
+                        ),
+                    )
+                    .into_any_element(),
+            );
+            lines.push(
+                div()
+                    .meta(theme)
+                    .child("Nothing is saved until you keep it. Click a line to write your own.")
+                    .into_any_element(),
+            );
+        } else {
+            if !suggested.is_empty() {
+                let n = suggested.len();
+                let guessed: Vec<BookField> = suggested.iter().map(|s| s.field).collect();
+                let count = if n == 1 {
+                    "1 guess".to_string()
+                } else {
+                    format!("{n} guesses")
+                };
+                lines.push(
+                    row()
+                        .child(line(format!(
+                            "{count} from your {}. Counted on this computer, nothing was sent.",
+                            plural(chapters, "chapter")
+                        )))
+                        .child(
+                            button(
+                                "book-keep-guesses",
+                                None,
+                                if n == 1 {
+                                    "Keep it".to_string()
+                                } else {
+                                    format!("Keep all {n}")
+                                },
+                                ButtonKind::Secondary,
+                                true,
+                                theme,
+                            )
+                            .on_click(cx.listener(
+                                move |screen, _, _, cx| screen.settle_book(&guessed, true, cx),
+                            )),
+                        )
+                        .into_any_element(),
+                );
+            }
+            if chapters > 0 && !page.empty(cx).is_empty() {
+                lines.push(if crate::ai::available(cx) {
+                    row()
+                        .child(
+                            line(
+                                "AI can draft what's empty. It reads the start of your chapters, \
+                                 which are sent to OpenRouter."
+                                    .into(),
+                            )
+                            .text_color(c.muted_foreground),
+                        )
+                        .child(
+                            button(
+                                "book-draft",
+                                Some(IconName::Sparkles),
+                                "Draft what's empty",
+                                ButtonKind::Secondary,
+                                true,
+                                theme,
+                            )
+                            .on_click(cx.listener(|screen, _, _, cx| screen.draft_book(cx))),
+                        )
+                        .into_any_element()
+                } else {
+                    row()
+                        .child(
+                            button(
+                                "book-turn-on",
+                                Some(IconName::Sparkles),
+                                "Turn on AI to draft what's empty",
+                                ButtonKind::Ghost,
+                                true,
+                                theme,
+                            )
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::shell::OpenAiSettings), cx);
+                            }),
+                        )
+                        .into_any_element()
+                });
+            }
+        }
+        (!lines.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .p(px(14.))
+                .mb(px(8.))
+                .rounded(px(12.))
+                .bg(c.fill)
+                .children(lines)
+                .into_any_element()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::Library;
+    use gpui::TestAppContext;
+    use std::rc::Rc;
+
+    const CHAPTER: &str = "She was cold and he knew it. She took her coat and went to him, and he \
+        looked at her. The harbour was grey.\n\nHe had her letter. She saw his hands. The neighbours \
+        were at their doors.";
+
+    #[gpui::test]
+    fn guesses_are_kept_or_dismissed_and_only_kept_ones_are_saved(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("Novel")).unwrap();
+        std::fs::write(dir.path().join("Novel/One.md"), CHAPTER).unwrap();
+        cx.update(|cx| {
+            cx.set_global(Store::default());
+            theme::refresh(cx);
+            toast::init(cx);
+        });
+        let root = dir.path().to_path_buf();
+        let library = Rc::new(Library::load(Some(&root), None, &[]));
+        let (screen, cx) = cx.add_window_view(|window, cx| {
+            CodexScreen::new(
+                root.clone(),
+                library,
+                Some("Novel".into()),
+                None,
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let shown = |screen: &CodexScreen, cx: &App| -> Vec<BookField> {
+            let page = screen.book.as_ref().unwrap();
+            screen.suggested(page, cx).iter().map(|s| s.field).collect()
+        };
+        screen.update_in(cx, |screen, window, cx| {
+            screen.show_entry("Novel/Codex/About this book.md", window, cx);
+            assert_eq!(
+                shown(screen, cx),
+                [
+                    BookField::PointOfView,
+                    BookField::Tense,
+                    BookField::Spelling
+                ]
+            );
+            screen.settle_book(&[BookField::Spelling], false, cx);
+            screen.settle_book(&[BookField::Tense], true, cx);
+            assert_eq!(shown(screen, cx), [BookField::PointOfView]);
+
+            let page = screen.book.as_mut().unwrap();
+            page.drafted = vec![
+                (BookField::PointOfView, "Third, close on her".into()),
+                (BookField::Tense, "Present".into()),
+            ];
+            assert_eq!(shown(screen, cx), [BookField::PointOfView]);
+        });
+        cx.run_until_parked();
+        screen.update_in(cx, |screen, window, cx| {
+            screen.settle_book(&BookField::ALL, true, cx);
+            screen.back(window, cx);
+            assert!(screen.book.is_none());
+            let book = Book::load(&root, "Novel").unwrap();
+            assert_eq!(book.get(BookField::PointOfView), "Third, close on her");
+            assert_eq!(book.get(BookField::Tense), "Past");
+            assert_eq!(book.get(BookField::Spelling), "");
+            screen.open_book(window, cx);
+            assert!(shown(screen, cx).is_empty(), "a dismissed guess stays away");
+        });
+        cx.run_until_parked();
+    }
+}

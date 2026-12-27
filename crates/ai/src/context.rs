@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 
 const CHARS_PER_TOKEN: usize = 4;
 
-const STYLE_BUDGET: usize = 300;
-const BOOK_BUDGET: usize = 300;
+const STYLE_BUDGET: usize = memoire_core::codex::READ_LIMIT / CHARS_PER_TOKEN;
+const BOOK_BUDGET: usize = memoire_core::codex::READ_LIMIT / CHARS_PER_TOKEN;
 const SELECTION_BUDGET: usize = 3_000;
 const WINDOW_BUDGET: usize = 2_500;
 const SYNOPSIS_BUDGET: usize = 400;
@@ -227,6 +227,22 @@ mod tests {
         assert!(text.contains("Around it"));
         assert!(text.contains("Ilse (character)"));
         assert!(text.contains("{not a placeholder}"));
+    }
+
+    #[test]
+    fn every_reader_knows_the_book_and_stops_where_the_page_says() {
+        let mut book = memoire_core::codex::Book::default();
+        let field = memoire_core::codex::BookField::Facts;
+        book.set(field, &"The keeper lies about the rope. ".repeat(60));
+        let mut context = context();
+        context.style = vec!["On purpose: Fragments".into()];
+        context.book = book.facts();
+        let end = book.stops_at(field).unwrap();
+        for mode in [Mode::Proofread, Mode::Story, Mode::Chat] {
+            let text = context.render(mode);
+            assert!(text.contains("- On purpose: Fragments"));
+            assert!(text.contains(&format!("{end}…")));
+        }
     }
 
     #[test]

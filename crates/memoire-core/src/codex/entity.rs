@@ -384,6 +384,9 @@ pub fn list_entities(content_dir: &Path, binder: Option<&str>) -> Result<Vec<Ent
         }
         for file in library::discover_files(&dir)? {
             let name = format!("{root}/{}", file.name);
+            if is_book_name(&name) {
+                continue;
+            }
             match file.read_content() {
                 Ok(content) => entities.push(parse_entity(&name, &content)),
                 Err(e) => eprintln!("Could not read codex entry {name}: {e}"),

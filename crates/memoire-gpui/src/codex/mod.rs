@@ -11,6 +11,7 @@
 //! `<binder>/Codex/`; `memoire_core::codex` reads, files and moves them, and
 //! finds them in the writing.
 
+mod book;
 mod entry;
 mod overview;
 mod sheet;
@@ -23,7 +24,8 @@ use gpui::{
     div, point, prelude::*, px,
 };
 use memoire_core::codex::{
-    self, Entity as Entry, EntityKind, MatchMode, NameCandidate, NearMiss, WritingMentions,
+    self, BookGuess, Entity as Entry, EntityKind, MatchMode, NameCandidate, NearMiss,
+    WritingMentions,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -36,6 +38,7 @@ use crate::toast::{self, Toast};
 use crate::trash::plural;
 use crate::ui::Chrome;
 use crate::ui::field::{FieldEvent, TextField};
+use book::BookPage;
 use sheet::{Draft, Sheet};
 
 pub(crate) use crate::kinds::{KINDS, kind_info};
@@ -73,6 +76,7 @@ struct Study {
     chapters: Vec<String>,
     counts: HashMap<String, Vec<usize>>,
     unknown: Vec<NameCandidate>,
+    guesses: Vec<BookGuess>,
 }
 
 impl Study {
@@ -162,6 +166,7 @@ pub struct CodexScreen {
     renamed: Option<Renamed>,
     finding_renamed: Option<Task<()>>,
     drafting: Option<Drafting>,
+    book: Option<BookPage>,
     focus: FocusHandle,
     scroll: ScrollHandle,
     _search: Subscription,
@@ -212,6 +217,7 @@ impl CodexScreen {
             renamed: None,
             finding_renamed: None,
             drafting: None,
+            book: None,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             _search: subscription,
@@ -421,6 +427,7 @@ impl CodexScreen {
         if !self.save(cx) {
             return;
         }
+        self.book = None;
         self.sheet = Some(Self::sheet_for(entry, window, cx));
         self.tab = Tab::Sheet;
         self.menu = None;
@@ -431,7 +438,9 @@ impl CodexScreen {
     }
 
     pub fn show_entry(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(entry) = self.entries.iter().find(|e| e.path == path).cloned() {
+        if codex::is_book_name(path) {
+            self.open_book(window, cx);
+        } else if let Some(entry) = self.entries.iter().find(|e| e.path == path).cloned() {
             self.open_entry(&entry, window, cx);
         }
     }
@@ -459,6 +468,7 @@ impl CodexScreen {
         }
         let sheet = Self::sheet_for(&self.blank("", kind), window, cx);
         sheet.name.focus_handle(cx).focus(window, cx);
+        self.book = None;
         self.sheet = Some(sheet);
         self.tab = Tab::Sheet;
         self.mentions = None;
@@ -486,6 +496,9 @@ impl CodexScreen {
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.book.is_some() {
+            return self.save_book(cx);
+        }
         let Some(sheet) = &self.sheet else {
             return true;
         };
@@ -699,7 +712,7 @@ impl CodexScreen {
             cx.notify();
             return;
         }
-        if self.sheet.is_some() {
+        if self.sheet.is_some() || self.book.is_some() {
             self.close_entry(cx);
         } else {
             cx.emit(CodexEvent::Close);
@@ -709,6 +722,7 @@ impl CodexScreen {
     fn close_entry(&mut self, cx: &mut Context<Self>) {
         if self.save(cx) {
             self.sheet = None;
+            self.book = None;
             self.mentions = None;
             self.drafting = None;
             self.scroll.set_offset(point(px(0.), px(0.)));
@@ -959,6 +973,7 @@ impl CodexScreen {
             return;
         }
         self.sheet = None;
+        self.book = None;
         self.mentions = None;
         self.drafting = None;
         self.binder = binder;
@@ -1227,6 +1242,7 @@ fn read_all(writings: Vec<(String, PathBuf)>) -> Vec<(String, String)> {
 fn study(entries: Vec<Entry>, texts: Vec<(String, String)>) -> Study {
     let chapters: Vec<String> = texts.iter().map(|(name, _)| name.clone()).collect();
     let unknown = codex::unknown_names(&entries, &texts, 3);
+    let guesses = codex::guess_book(&texts);
     let matrix = codex::matrix(entries, texts);
     let scenes: HashMap<&str, &HashMap<String, usize>> = matrix
         .scenes
@@ -1254,6 +1270,7 @@ fn study(entries: Vec<Entry>, texts: Vec<(String, String)>) -> Study {
         chapters,
         counts,
         unknown,
+        guesses,
     }
 }
 
@@ -1287,16 +1304,20 @@ impl Focusable for CodexScreen {
 }
 
 impl Render for CodexScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme::theme(cx);
         let c = theme.colors();
         let l = theme.layout();
-        let (bar, body) = match &self.sheet {
-            Some(sheet) => (
+        let (bar, body) = match (&self.book, &self.sheet) {
+            (Some(book), _) => (
+                Self::book_bar(book, &theme, cx),
+                self.book_page(book, &theme, window, cx),
+            ),
+            (None, Some(sheet)) => (
                 self.entry_bar(sheet, &theme, cx),
                 self.entry_page(sheet, &theme, cx),
             ),
-            None => (self.page_bar(&theme, cx), self.overview(&theme, cx)),
+            (None, None) => (self.page_bar(&theme, cx), self.overview(&theme, cx)),
         };
         let menu = self.render_menu(cx);
         div()

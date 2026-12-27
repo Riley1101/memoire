@@ -3,13 +3,13 @@
 //! the AI runtime and awaited from GPUI. A browser build has no AI: the key is
 //! kept on the desktop by `memoire_core::secret`.
 
-use memoire_core::codex::{Continuity, Entity, Passage, SheetDraft};
+use memoire_core::codex::{Book, BookDraft, BookField, Continuity, Entity, Passage, SheetDraft};
 
-pub use imp::{available, check_continuity, draft_sheet};
+pub use imp::{available, check_continuity, draft_book, draft_sheet};
 
 #[cfg(feature = "desktop")]
 mod imp {
-    use super::{Continuity, Entity, Passage, SheetDraft};
+    use super::*;
     use gpui::App;
     use memoire_ai::provider::{self, Settings};
     use memoire_ai::{runtime, tasks};
@@ -47,11 +47,24 @@ mod imp {
         .await
         .map_err(|error| error.to_string())
     }
+
+    pub async fn draft_book(
+        book: Book,
+        asked: Vec<BookField>,
+        passages: Vec<Passage>,
+    ) -> Result<BookDraft, String> {
+        runtime::run(async move {
+            let settings = Settings::load()?;
+            tasks::draft_book(&settings, &book, &asked, &passages).await
+        })
+        .await
+        .map_err(|error| error.to_string())
+    }
 }
 
 #[cfg(not(feature = "desktop"))]
 mod imp {
-    use super::{Continuity, Entity, Passage, SheetDraft};
+    use super::*;
     use gpui::App;
 
     const NO_AI: &str = "AI needs the desktop app.";
@@ -69,6 +82,14 @@ mod imp {
         _: Vec<String>,
         _: Vec<Passage>,
     ) -> Result<SheetDraft, String> {
+        Err(NO_AI.to_string())
+    }
+
+    pub async fn draft_book(
+        _: Book,
+        _: Vec<BookField>,
+        _: Vec<Passage>,
+    ) -> Result<BookDraft, String> {
         Err(NO_AI.to_string())
     }
 }

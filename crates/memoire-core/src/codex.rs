@@ -18,6 +18,9 @@
 //! Free notes...
 //! ```
 //!
+//! One file in a binder's codex isn't an entry: `About this book.md`, what the
+//! companion should know about the whole book (`codex/book.rs`).
+//!
 //! Keys the codex doesn't know are kept as they were. Being plain files, entries
 //! sync and version like any other writing; `library` keeps them out of the
 //! writing lists.
@@ -31,12 +34,14 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 mod assistant;
+mod book;
 mod entity;
 mod insights;
 mod matcher;
 mod snippets;
 
 pub use assistant::*;
+pub use book::*;
 pub use entity::*;
 pub use insights::{
     NameCandidate, NearMiss, PresenceNote, near_misses, presence_notes, unknown_names,

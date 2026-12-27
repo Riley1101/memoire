@@ -4,4 +4,6 @@ Find mistakes in spelling, grammar and punctuation in the selected passage, and 
 
 Do not touch style, word choice, rhythm or meaning. Do not "improve" anything that is correct. Dialect is not a mistake: "colour" in British English and "color" in American English are both right; follow whichever the writer uses. Dialogue may be ungrammatical on purpose; leave it unless it is clearly a typo.
 
+If the writer's style lists something as "On purpose", it is not a mistake, even where a grammar book says it is. Follow the spelling, tense and way of marking speech given there.
+
 If there are no mistakes, say so in one sentence.
