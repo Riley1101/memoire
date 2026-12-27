@@ -48,7 +48,7 @@ pub enum GitError {
     #[error("Network error: {0}")]
     Http(#[from] reqwest::Error),
 
-    #[error("Keychain error: {0}")]
+    #[error("Couldn't reach the saved sign-in: {0}")]
     Keyring(#[from] keyring::Error),
 
     #[error("GitHub device flow error: {0}")]
@@ -77,7 +77,7 @@ pub enum DropboxError {
     #[error("Network error: {0}")]
     Http(#[from] reqwest::Error),
 
-    #[error("Keychain error: {0}")]
+    #[error("Couldn't reach the saved sign-in: {0}")]
     Keyring(#[from] keyring::Error),
 
     #[error(transparent)]

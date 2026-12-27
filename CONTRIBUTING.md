@@ -36,7 +36,8 @@ DROPBOX_APP_KEY=your_app_key cargo build --release -p memoire-gpui
 Create the app at [dropbox.com/developers/apps](https://www.dropbox.com/developers/apps)
 with the `files.content.read`, `files.content.write` and `account_info.read` scopes, and
 register `http://localhost:53682/` as a redirect URI. Login uses PKCE, so there is no
-client secret to keep; the refresh token is stored in the OS keyring.
+client secret to keep; the refresh token is stored in the OS keyring, or on macOS in
+an encrypted file (see `crates/memoire-core/src/secret.rs`).
 
 ## Before you open a pull request
 

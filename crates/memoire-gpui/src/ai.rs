@@ -1,7 +1,7 @@
 //! The app's door to `memoire-ai`: whether AI can run (switched on in
-//! Settings, with a key in the keychain) and the codex's one-off jobs, run on
+//! Settings, with a key saved) and the codex's one-off jobs, run on
 //! the AI runtime and awaited from GPUI. A browser build has no AI: the key is
-//! kept in the desktop's keychain.
+//! kept on the desktop by `memoire_core::secret`.
 
 use memoire_core::codex::{Continuity, Entity, Passage, SheetDraft};
 
