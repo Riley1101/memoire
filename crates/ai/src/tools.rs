@@ -51,10 +51,12 @@ struct AddNoteArgs {
     #[schemars(description = "question, observation, continuity, craft or argument.")]
     kind: NoteKind,
     #[schemars(
-        description = "The note: an observation or a question. Never a rewrite of the text."
+        description = "The note: an observation or a question, in one or two short sentences. Never a rewrite of the text."
     )]
     body: String,
-    #[schemars(description = "Why it matters to a reader.")]
+    #[schemars(
+        description = "Why it matters to a reader, in a few words. Leave out if the note already makes it clear."
+    )]
     why: Option<String>,
 }
 
@@ -63,7 +65,7 @@ pub fn add_note(env: ToolEnv) -> Arc<dyn Tool> {
         FunctionTool::new(
             "add_note",
             "Leave a note in the margin beside the quoted words: an observation or a question \
-             for the writer, with why it matters. Never a rewrite.",
+             for the writer. Never a rewrite.",
             move |_ctx, args| {
                 let env = env.clone();
                 async move {
@@ -91,7 +93,7 @@ pub fn add_note(env: ToolEnv) -> Arc<dyn Tool> {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 struct AskArgs {
-    #[schemars(description = "A question for the writer to think about.")]
+    #[schemars(description = "One question for the writer to think about, in one sentence.")]
     question: String,
 }
 
