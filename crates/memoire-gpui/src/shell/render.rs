@@ -245,6 +245,9 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|shell, _: &ToggleScene, window, cx| shell.toggle_scene(window, cx)),
             )
+            .on_action(cx.listener(|shell, _: &ToggleSidePanel, window, cx| {
+                shell.toggle_side_panel(window, cx);
+            }))
             .on_action(cx.listener(|shell, _: &NewWriting, window, cx| {
                 shell.close_palette(window, cx);
                 let target = match &shell.open_name {

@@ -331,6 +331,15 @@ impl Shell {
         self.toggle_scene(window, cx);
     }
 
+    fn toggle_side_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "desktop")]
+        if self.assistant_open {
+            self.toggle_assistant_side(window, cx);
+            return;
+        }
+        self.toggle_scene(window, cx);
+    }
+
     fn side_panel(&self) -> Option<gpui::AnyView> {
         #[cfg(feature = "desktop")]
         if self.assistant_open {
@@ -529,10 +538,11 @@ impl Shell {
     }
 
     fn sync_toolbar(&self, cx: &mut Context<Self>) {
-        let (history, scene) = (self.history.is_some(), self.scene.is_some());
+        let history = self.history.is_some();
+        let side = self.scene.is_some() || self.assistant_open;
         if let Some(screen) = &self.writing {
             screen.update(cx, |screen, cx| {
-                screen.set_panels_open(history, scene, cx);
+                screen.set_panels_open(history, side, cx);
             });
         }
     }

@@ -29,6 +29,14 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn toggle_assistant_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let docks = !self.scene_floats(cx.global::<Store>(), window);
+        if docks && !self.focus_mode {
+            cx.update_global::<Store, _>(|store, _| store.set_flag(key::OUTLINE_OPEN, false));
+        }
+        self.toggle_assistant(window, cx);
+    }
+
     pub(super) fn read_as(
         &mut self,
         mode: memoire_ai::Mode,
@@ -129,5 +137,41 @@ impl Shell {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn the_side_panel_button_closes_whichever_panel_is_open(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("One.md");
+        std::fs::write(&path, "The map moved.").unwrap();
+        cx.update(|cx| {
+            cx.set_global(Store::default());
+            theme::refresh(cx);
+            cx.set_global(Versions::load(None));
+        });
+        let root = dir.path().to_path_buf();
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::new(Some(root), None, cx));
+        cx.simulate_resize(gpui::size(px(1800.), px(900.)));
+        shell.update_in(cx, |shell, window, cx| {
+            shell.open(path, "One.md".into(), window, cx);
+            let open = |shell: &Shell| (shell.scene.is_some(), shell.assistant_open);
+
+            shell.toggle_side_panel(window, cx);
+            assert_eq!(open(shell), (true, false));
+            shell.toggle_assistant(window, cx);
+            assert_eq!(open(shell), (false, true));
+            shell.toggle_side_panel(window, cx);
+            assert_eq!(open(shell), (false, false), "the scene panel stays shut");
+            shell.toggle_side_panel(window, cx);
+            assert_eq!(open(shell), (true, false));
+            shell.toggle_side_panel(window, cx);
+            assert_eq!(open(shell), (false, false));
+        });
     }
 }

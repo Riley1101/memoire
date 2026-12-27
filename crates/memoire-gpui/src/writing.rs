@@ -51,7 +51,7 @@ pub struct WritingScreen {
     editor: Entity<EditorView>,
     toc: Entity<crate::toc_rail::TocRail>,
     history_open: bool,
-    scene_open: bool,
+    side_open: bool,
     #[cfg(feature = "desktop")]
     margin: Option<Entity<crate::margin::Margin>>,
     _tick: gpui::Task<()>,
@@ -93,7 +93,7 @@ impl WritingScreen {
             editor,
             toc,
             history_open: false,
-            scene_open: false,
+            side_open: false,
             #[cfg(feature = "desktop")]
             margin: None,
             _tick: tick,
@@ -210,9 +210,9 @@ impl WritingScreen {
         false
     }
 
-    pub fn set_panels_open(&mut self, history: bool, scene: bool, cx: &mut Context<Self>) {
+    pub fn set_panels_open(&mut self, history: bool, side: bool, cx: &mut Context<Self>) {
         self.history_open = history;
-        self.scene_open = scene;
+        self.side_open = side;
         cx.notify();
     }
 
@@ -441,17 +441,21 @@ impl Render for WritingScreen {
                     .children(read_menu)
                     .child(
                         tb_btn(
-                            "scene",
+                            "side-panel",
                             IconName::PanelRight,
-                            crate::keymap::with_hint(
-                                "Scene panel",
-                                &crate::actions::ToggleScene,
-                                cx,
-                            ),
+                            if self.side_open {
+                                "Close side panel".into()
+                            } else {
+                                crate::keymap::with_hint(
+                                    "Scene panel",
+                                    &crate::actions::ToggleScene,
+                                    cx,
+                                )
+                            },
                         )
-                        .pressed(self.scene_open)
+                        .pressed(self.side_open)
                         .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(crate::actions::ToggleScene), cx);
+                            window.dispatch_action(Box::new(crate::actions::ToggleSidePanel), cx);
                         })
                         .render(&theme),
                     )

@@ -15,6 +15,7 @@ actions!(
         ToggleHistory,
         ToggleLibrary,
         ToggleScene,
+        ToggleSidePanel,
         ToggleAssistant,
         Escape,
         ToggleFocusMode,
