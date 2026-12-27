@@ -16,7 +16,7 @@ use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, LayoutId,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    ScrollHandle, ShapedLine, SharedString, Style, StyledText, TextLayout, TextRun, UTF16Selection,
+    ScrollHandle, ShapedLine, SharedString, Style, StyledText, TextRun, UTF16Selection,
     UnderlineStyle, Window, actions, canvas, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -77,7 +77,7 @@ pub struct TextField {
     scroll_x: Pixels,
     selecting: bool,
     rows: Option<usize>,
-    layout: Option<TextLayout>,
+    layout: Option<text_layout::Placed>,
     message: Option<ScrollHandle>,
     follow_caret: bool,
     secret: bool,
@@ -645,7 +645,7 @@ impl TextField {
             _ => vec![run(text.len(), false)],
         };
         let styled = StyledText::new(text).with_runs(runs);
-        let layout = styled.layout().clone();
+        let layout = text_layout::Placed::from(styled.layout().clone());
         self.layout = Some(layout.clone());
 
         let focus = self.focus.clone();

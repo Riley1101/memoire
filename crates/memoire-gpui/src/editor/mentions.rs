@@ -17,12 +17,12 @@ use std::time::Duration;
 use editor_core::{Block, BlockId, BlockKind};
 use gpui::{
     Anchor, AnyElement, Bounds, Context, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Point, StatefulInteractiveElement, Styled, Task, TextLayout, Window, anchored,
-    deferred, div, fill, point, prelude::*, px, size,
+    Pixels, Point, StatefulInteractiveElement, Styled, Task, Window, anchored, deferred, div, fill,
+    point, prelude::*, px, size,
 };
 use memoire_core::codex::{self, Entity, Matcher, SnippetPart};
 
-use super::{EditorView, figure, range_rects, text, text_block_refs};
+use super::{EditorView, Placed, figure, range_rects, text, text_block_refs};
 
 pub(super) struct Codex {
     entities: Vec<Entity>,
@@ -92,7 +92,7 @@ impl EditorView {
 
 pub(super) fn paint(
     window: &mut Window,
-    layout: &TextLayout,
+    layout: &Placed,
     range: Range<usize>,
     bounds: Bounds<Pixels>,
     font_size: f32,

@@ -584,8 +584,6 @@ pub struct Layout {
     pub writer_title_size: f32,
     pub writer_title_size_md: f32,
     pub writer_prose_leading: f32,
-    pub writer_serif: bool,
-    pub writer_heading_display: bool,
 }
 
 static LAYOUTS: [Layout; 8] = [
@@ -615,8 +613,6 @@ static LAYOUTS: [Layout; 8] = [
         writer_title_size: 40.50,
         writer_title_size_md: 49.50,
         writer_prose_leading: 1.800,
-        writer_serif: true,
-        writer_heading_display: true,
     },
     Layout {
         chrome_gap: 10.00,
@@ -644,8 +640,6 @@ static LAYOUTS: [Layout; 8] = [
         writer_title_size: 33.75,
         writer_title_size_md: 41.25,
         writer_prose_leading: 1.800,
-        writer_serif: true,
-        writer_heading_display: true,
     },
     Layout {
         chrome_gap: 14.00,
@@ -673,8 +667,6 @@ static LAYOUTS: [Layout; 8] = [
         writer_title_size: 40.50,
         writer_title_size_md: 54.00,
         writer_prose_leading: 1.850,
-        writer_serif: true,
-        writer_heading_display: false,
     },
     Layout {
         chrome_gap: 10.00,
@@ -702,8 +694,6 @@ static LAYOUTS: [Layout; 8] = [
         writer_title_size: 26.25,
         writer_title_size_md: 30.00,
         writer_prose_leading: 1.600,
-        writer_serif: true,
-        writer_heading_display: false,
     },
     Layout {
         chrome_gap: 14.00,
@@ -728,11 +718,9 @@ static LAYOUTS: [Layout; 8] = [
         writer_gap_title: 18.00,
         writer_padding_x: 45.00,
         writer_padding_y: 54.00,
-        writer_title_size: 40.50,
-        writer_title_size_md: 54.00,
+        writer_title_size: 32.00,
+        writer_title_size_md: 38.00,
         writer_prose_leading: 1.850,
-        writer_serif: false,
-        writer_heading_display: false,
     },
     Layout {
         chrome_gap: 10.00,
@@ -757,11 +745,9 @@ static LAYOUTS: [Layout; 8] = [
         writer_gap_title: 11.25,
         writer_padding_x: 22.50,
         writer_padding_y: 22.50,
-        writer_title_size: 26.25,
-        writer_title_size_md: 30.00,
+        writer_title_size: 26.00,
+        writer_title_size_md: 28.00,
         writer_prose_leading: 1.600,
-        writer_serif: false,
-        writer_heading_display: false,
     },
     Layout {
         chrome_gap: 14.00,
@@ -786,11 +772,9 @@ static LAYOUTS: [Layout; 8] = [
         writer_gap_title: 18.00,
         writer_padding_x: 22.50,
         writer_padding_y: 22.50,
-        writer_title_size: 40.50,
-        writer_title_size_md: 54.00,
+        writer_title_size: 34.00,
+        writer_title_size_md: 42.00,
         writer_prose_leading: 1.650,
-        writer_serif: false,
-        writer_heading_display: false,
     },
     Layout {
         chrome_gap: 10.00,
@@ -815,11 +799,9 @@ static LAYOUTS: [Layout; 8] = [
         writer_gap_title: 11.25,
         writer_padding_x: 18.75,
         writer_padding_y: 18.75,
-        writer_title_size: 26.25,
-        writer_title_size_md: 30.00,
+        writer_title_size: 25.00,
+        writer_title_size_md: 28.00,
         writer_prose_leading: 1.650,
-        writer_serif: false,
-        writer_heading_display: false,
     },
 ];
 

@@ -30,7 +30,7 @@ mod slash;
 pub mod text;
 mod typing;
 
-use crate::ui::text_layout::{caret_origin, closest_index, line_rects, range_rects};
+use crate::ui::text_layout::{Placed, caret_origin, closest_index, line_rects, range_rects};
 use editor_core::{
     Block, BlockId, BlockKind, Change, Direction, Document, Editor, EditorCommand, EditorError,
     MarkSet, Position, ScriptElement, SelectionRange, markdown,

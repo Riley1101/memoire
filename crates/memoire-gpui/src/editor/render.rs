@@ -43,7 +43,8 @@ impl EditorView {
         } else {
             layout.writer_title_size
         };
-        let family = theme.title_family();
+        let look = theme.title();
+        let rem = theme.rem();
         let (color, text) = match (name.is_empty(), paper) {
             (false, true) => (colors.paper_ink.into(), name),
             (false, false) => (colors.foreground.into(), name),
@@ -55,40 +56,51 @@ impl EditorView {
         };
         let mut title = div()
             .w_full()
-            .font_family(family)
+            .font_family(look.family)
             .text_size(px(size))
-            .line_height(px(size * 1.2))
-            .font_weight(FontWeight::SEMIBOLD)
+            .line_height(px((size * look.leading).round()))
+            .font_weight(look.weight)
             .text_color(color)
             .child(text);
-        if paper {
-            title = title.text_center();
+        if look.italic {
+            title = title.italic();
         }
-        let rem = theme.rem();
-        let mut header = div()
-            .flex()
-            .flex_col()
-            .pt(px(layout.writer_padding_y))
-            .pb(if self.focus_mode {
-                px(layout.writer_gap_title) + viewport * 0.4
-            } else {
-                px(layout.writer_gap_title + layout.writer_editor_pt)
-            })
-            .child(title);
+        let gap = px(layout.writer_gap_title);
+        let mut header =
+            div()
+                .flex()
+                .flex_col()
+                .pt(px(layout.writer_padding_y))
+                .pb(if self.focus_mode {
+                    gap + viewport * 0.4
+                } else {
+                    gap + px(layout.writer_editor_pt)
+                });
         if paper {
+            let rule = || {
+                div()
+                    .mx_auto()
+                    .w(px(4. * rem))
+                    .h(px(1.))
+                    .bg(colors.paper_ornament)
+            };
             header = header
+                .child(rule())
+                .child(title.text_center().py(px((1.75 * rem).round())))
+                .child(rule())
                 .child(
                     div()
-                        .mt(px(0.75 * rem))
+                        .mt(px(1.5 * rem))
+                        .mb(px(2. * rem))
                         .text_center()
                         .font_family(theme::SERIF)
-                        .italic()
                         .text_size(px(0.95 * rem))
                         .line_height(px(0.95 * rem * 1.4))
                         .text_color(colors.paper_meta)
                         .child(self.byline.clone()),
-                )
-                .child(ornament(theme).mt(px(2.25 * rem)).mb(px(1.5 * rem)));
+                );
+        } else {
+            header = header.child(title);
         }
         header.into_any_element()
     }
@@ -153,6 +165,8 @@ impl EditorView {
                     family: heading.family,
                     weight: heading.weight,
                     color: heading.color,
+                    italic: heading.italic,
+                    centred: heading.centred && around.centred,
                     ..around.text(0.)
                 };
                 self.editable(block, frame, look).into_any_element()
@@ -167,6 +181,7 @@ impl EditorView {
                     italic: false,
                     color: prose.pre_text,
                     code: true,
+                    centred: false,
                 };
                 div()
                     .p(px(pre * prose::PRE_PAD))
@@ -185,6 +200,7 @@ impl EditorView {
                     color: quote.color,
                     italic: quote.italic,
                     weight: FontWeight::MEDIUM,
+                    centred: around.centred,
                 };
                 let paper = prose.paper();
                 let (top, bottom, body) = self.stack(blocks, frame, inner, Nest::Quote);
@@ -236,11 +252,15 @@ impl EditorView {
                 items,
                 ..
             } => {
+                let inner = Around {
+                    centred: false,
+                    ..around
+                };
                 let first = start.unwrap_or(1);
                 let mut column = div().flex().flex_col().pl(px(em * prose::LIST_INDENT));
                 let mut previous: Option<f32> = None;
                 for (index, item) in items.iter().enumerate() {
-                    let (top, bottom, body) = self.stack(&item.blocks, frame, around, Nest::Item);
+                    let (top, bottom, body) = self.stack(&item.blocks, frame, inner, Nest::Item);
                     let top = top.max(em * prose::ITEM_GAP);
                     let gap = previous.map_or(0., |p: f32| p.max(top));
                     previous = Some(bottom.max(em * prose::ITEM_GAP));
@@ -304,6 +324,7 @@ impl EditorView {
                         } else {
                             around.weight
                         },
+                        centred: false,
                         ..around
                     };
                     let mut line = div().flex().w_full();
@@ -468,7 +489,7 @@ impl EditorView {
         let squiggle = frame.prose.misspelled;
         let runs = runs(&display, &look, &frame.prose, selected_bytes.clone());
         let styled = StyledText::new(display.text.clone()).with_runs(runs);
-        let layout = styled.layout().clone();
+        let layout = Placed::new(styled.layout().clone(), look.centred);
         let (font_size, line_height) = (look.size, look.line_height);
         let has_caret = frame.head.block == block.id;
         let caret_byte = has_caret.then(|| {
@@ -498,6 +519,7 @@ impl EditorView {
 
         div()
             .relative()
+            .when(look.centred, Styled::text_center)
             .min_h(px(line_height))
             .text_size(px(font_size))
             .line_height(px(line_height))
@@ -627,6 +649,7 @@ pub(super) struct Around {
     color: Hsla,
     italic: bool,
     weight: FontWeight,
+    centred: bool,
 }
 
 pub(super) struct Look {
@@ -637,6 +660,7 @@ pub(super) struct Look {
     italic: bool,
     color: Hsla,
     code: bool,
+    centred: bool,
 }
 
 pub(super) fn margins(block: &Block, prose: &Prose, em: f32, nest: Nest) -> (f32, f32) {
@@ -1124,6 +1148,7 @@ impl Around {
             color: prose.body,
             italic: false,
             weight: FontWeight::NORMAL,
+            centred: true,
         }
     }
 
@@ -1136,6 +1161,7 @@ impl Around {
             italic: self.italic,
             color: self.color,
             code: false,
+            centred: false,
         }
     }
 }

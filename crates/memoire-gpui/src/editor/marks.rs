@@ -7,7 +7,6 @@
 //! the mark is gone, but remembered: undoing the edit brings it back.
 
 use super::*;
-use gpui::TextLayout;
 
 const ATOM: char = '\u{FFFC}';
 
@@ -45,7 +44,7 @@ fn shifted(mark: &Mark, edits: &[Replacement]) -> Option<Range<usize>> {
     Some(start..start + mark.range.len())
 }
 
-type Laid = Rc<RefCell<HashMap<u64, (TextLayout, Range<usize>, Bounds<Pixels>)>>>;
+type Laid = Rc<RefCell<HashMap<u64, (Placed, Range<usize>, Bounds<Pixels>)>>>;
 
 #[derive(Default)]
 pub(super) struct Marks {

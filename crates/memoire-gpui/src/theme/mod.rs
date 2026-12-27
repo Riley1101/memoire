@@ -3,7 +3,7 @@
 mod page_width;
 mod tokens;
 
-use gpui::{App, Global, Rgba, WindowAppearance};
+use gpui::{App, FontWeight, Global, Rgba, WindowAppearance};
 
 use crate::store::{Store, key};
 
@@ -122,6 +122,13 @@ impl Default for Theme {
 
 impl Global for Theme {}
 
+pub struct Title {
+    pub family: &'static str,
+    pub weight: FontWeight,
+    pub italic: bool,
+    pub leading: f32,
+}
+
 impl Theme {
     pub fn from_store(store: &Store, system: WindowAppearance) -> Self {
         let appearance = match store.get(key::THEME) {
@@ -201,14 +208,18 @@ impl Theme {
         self
     }
 
-    pub fn title_family(&self) -> &'static str {
-        let layout = self.layout();
-        if layout.writer_heading_display {
-            DISPLAY
-        } else if layout.writer_serif {
-            SERIF
-        } else {
-            SANS
+    pub fn title(&self) -> Title {
+        let title = |family, weight, italic, leading| Title {
+            family,
+            weight,
+            italic,
+            leading,
+        };
+        match self.flavour {
+            Flavour::Paper => title(DISPLAY, FontWeight::NORMAL, false, 1.12),
+            Flavour::Classic => title(SERIF, FontWeight::NORMAL, true, 1.12),
+            Flavour::Minimal => title(SERIF, FontWeight::MEDIUM, false, 1.2),
+            Flavour::Technical => title(SANS, FontWeight::BOLD, false, 1.15),
         }
     }
 
