@@ -534,7 +534,7 @@ fn dialogue(marks: &HashMap<Mark, usize>) -> Option<BookGuess> {
     Some(BookGuess {
         field: BookField::Dialogue,
         value: value.to_string(),
-        reason: format!("Around {n} of {all} pieces of speech"),
+        reason: format!("In {n} of {all} lines of speech"),
     })
 }
 

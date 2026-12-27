@@ -385,8 +385,8 @@ impl CodexScreen {
                     .child(field.label()),
             )
             .child(div().meta(theme).child(hint(field)))
-            .child(value)
             .children(warning)
+            .child(value)
             .into_any_element()
     }
 
