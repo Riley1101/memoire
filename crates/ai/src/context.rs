@@ -10,6 +10,9 @@
 //! its budget is cut, the text around the selection from both ends so the
 //! selection stays in the middle. Anything else the agent wants it asks for
 //! with a tool (`recall`), rather than having it loaded up front.
+//!
+//! A follow-up question comes with the last few turns of the talk ([`recent`]),
+//! not all of it, so a long one doesn't cost more with every question.
 
 use crate::analysis;
 use crate::mode::Mode;
@@ -24,6 +27,37 @@ const WINDOW_BUDGET: usize = 2_500;
 const SYNOPSIS_BUDGET: usize = 400;
 const CODEX_BUDGET: usize = 800;
 const NOTES_BUDGET: usize = 500;
+const TURN_BUDGET: usize = 500;
+const TALK_BUDGET: usize = 2_000;
+const TALK_TURNS: usize = 8;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Turn {
+    pub asked: String,
+    pub answered: String,
+}
+
+pub fn recent(talk: &[Turn]) -> Vec<Turn> {
+    let mut left = TALK_BUDGET * CHARS_PER_TOKEN;
+    let mut turns: Vec<Turn> = talk
+        .iter()
+        .rev()
+        .filter(|turn| !turn.asked.trim().is_empty() && !turn.answered.trim().is_empty())
+        .take(TALK_TURNS)
+        .map(|turn| Turn {
+            asked: cut_end(&turn.asked, TURN_BUDGET),
+            answered: cut_end(&turn.answered, TURN_BUDGET),
+        })
+        .take_while(|turn| {
+            let size = turn.asked.len() + turn.answered.len();
+            let fits = size <= left;
+            left = left.saturating_sub(size);
+            fits
+        })
+        .collect();
+    turns.reverse();
+    turns
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -274,5 +308,22 @@ mod tests {
         assert!(c.contains("map moved"));
         assert!(!c.contains("lighthouse"));
         assert!(!c.contains(""));
+    }
+
+    #[test]
+    fn only_the_last_of_a_long_talk_is_sent() {
+        let turn = |asked: &str, answered: &str| Turn {
+            asked: asked.into(),
+            answered: answered.into(),
+        };
+        let talk: Vec<Turn> = (0..40).map(|n| turn(&n.to_string(), "Yes.")).collect();
+        let sent = recent(&talk);
+        assert_eq!(sent.len(), TALK_TURNS);
+        assert_eq!(sent.last().unwrap().asked, "39");
+        let long: Vec<Turn> = (0..8).map(|_| turn("Why?", &"é".repeat(9_000))).collect();
+        let sent = recent(&long);
+        let size: usize = sent.iter().map(|t| t.asked.len() + t.answered.len()).sum();
+        assert!(!sent.is_empty() && size <= TALK_BUDGET * CHARS_PER_TOKEN);
+        assert!(recent(&[turn("Stopped before a word", "")]).is_empty());
     }
 }

@@ -8,15 +8,21 @@
 //! doesn't bring them back. `reading` says which reading left a note, so the
 //! notes of one stay together; the ones kept before there was such a thing
 //! have none.
+//!
+//! What was said about each writing is kept here too, as the panel hands it
+//! over, and goes wherever the notes go.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::error::AiError;
 use crate::event::{MarginNote, MechanicalFix};
+
+const TABLES: [&str; 2] = ["notes", "talks"];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,6 +77,10 @@ impl NoteStore {
             "CREATE TABLE IF NOT EXISTS notes (
                  writing TEXT PRIMARY KEY,
                  notes TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS talks (
+                 writing TEXT PRIMARY KEY,
+                 talk TEXT NOT NULL
              );",
         )?;
         Ok(Self { conn })
@@ -106,31 +116,67 @@ impl NoteStore {
         Ok(())
     }
 
-    pub fn retain(&self, keep: impl Fn(&str) -> bool) -> Result<(), AiError> {
-        let mut names = self.conn.prepare("SELECT writing FROM notes")?;
-        let names = names
-            .query_map([], |row| row.get(0))?
-            .collect::<Result<Vec<String>, _>>()?;
-        for name in names.iter().filter(|name| !keep(name)) {
+    pub fn load_talk<T: DeserializeOwned>(&self, writing: &str) -> Result<Option<T>, AiError> {
+        let saved: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT talk FROM talks WHERE writing = ?1",
+                [writing],
+                |row| row.get(0),
+            )
+            .optional()?;
+        saved
+            .map(|json| serde_json::from_str(&json).map_err(|e| AiError::Agent(e.to_string())))
+            .transpose()
+    }
+
+    pub fn save_talk<T: Serialize>(&self, writing: &str, talk: Option<&T>) -> Result<(), AiError> {
+        let Some(talk) = talk else {
             self.conn
-                .execute("DELETE FROM notes WHERE writing = ?1", [name])?;
+                .execute("DELETE FROM talks WHERE writing = ?1", [writing])?;
+            return Ok(());
+        };
+        let json = serde_json::to_string(talk).map_err(|e| AiError::Agent(e.to_string()))?;
+        self.conn.execute(
+            "INSERT INTO talks (writing, talk) VALUES (?1, ?2)
+             ON CONFLICT (writing) DO UPDATE SET talk = excluded.talk",
+            params![writing, json],
+        )?;
+        Ok(())
+    }
+
+    pub fn retain(&self, keep: impl Fn(&str) -> bool) -> Result<(), AiError> {
+        for table in TABLES {
+            let mut names = self.conn.prepare(&format!("SELECT writing FROM {table}"))?;
+            let names = names
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<Vec<String>, _>>()?;
+            for name in names.iter().filter(|name| !keep(name)) {
+                self.conn
+                    .execute(&format!("DELETE FROM {table} WHERE writing = ?1"), [name])?;
+            }
         }
         Ok(())
     }
 
     pub fn rename(&self, from: &str, to: &str, folder: bool) -> Result<(), AiError> {
-        if folder {
-            let (from, to) = (format!("{from}/"), format!("{to}/"));
-            self.conn.execute(
-                "UPDATE OR REPLACE notes SET writing = ?2 || substr(writing, length(?1) + 1)
-                 WHERE substr(writing, 1, length(?1)) = ?1",
-                params![from, to],
-            )?;
-        } else {
-            self.conn.execute(
-                "UPDATE OR REPLACE notes SET writing = ?2 WHERE writing = ?1",
-                params![from, to],
-            )?;
+        for table in TABLES {
+            if folder {
+                let (from, to) = (format!("{from}/"), format!("{to}/"));
+                self.conn.execute(
+                    &format!(
+                        "UPDATE OR REPLACE {table}
+                         SET writing = ?2 || substr(writing, length(?1) + 1)
+                         WHERE substr(writing, 1, length(?1)) = ?1"
+                    ),
+                    params![from, to],
+                )?;
+            } else {
+                self.conn.execute(
+                    &format!("UPDATE OR REPLACE {table} SET writing = ?2 WHERE writing = ?1"),
+                    params![from, to],
+                )?;
+            }
         }
         Ok(())
     }
@@ -182,5 +228,18 @@ mod tests {
         store.retain(|name| name != "Two.md").unwrap();
         assert_eq!(store.load("Two.md").unwrap(), SavedNotes::default());
         assert_eq!(store.load("Novella/One.md").unwrap(), notes("2"));
+    }
+
+    #[test]
+    fn a_talk_is_kept_beside_the_notes_and_goes_where_they_go() {
+        let store = NoteStore::in_memory().unwrap();
+        let talk = |name: &str| store.load_talk::<Vec<String>>(name).unwrap();
+        assert_eq!(talk("Novel/One.md"), None);
+        let said = vec!["Why?".to_string()];
+        store.save_talk("Novel/One.md", Some(&said)).unwrap();
+        store.rename("Novel", "Book", true).unwrap();
+        assert_eq!(talk("Book/One.md"), Some(said));
+        store.save_talk::<Vec<String>>("Book/One.md", None).unwrap();
+        assert_eq!(talk("Book/One.md"), None);
     }
 }

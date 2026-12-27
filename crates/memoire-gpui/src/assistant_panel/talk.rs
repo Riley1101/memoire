@@ -1,22 +1,29 @@
 //! What has been said about one writing, and how it is drawn: questions and
 //! answers, passages found elsewhere, what went wrong, and a place for each
 //! reading's notes. Room is kept under a finished reply for what it cost, so
-//! nothing moves when that shows. The notes themselves are the writing's (`open_notes.rs`).
+//! nothing moves when that shows. The last [`KEPT_TURNS`] turns are kept after a
+//! restart ([`Saved`]), with passages cut to what is shown of them. The notes themselves are the writing's (`open_notes.rs`).
 
 use super::*;
 use crate::spent;
+use memoire_ai::Turn;
+use serde::{Deserialize, Serialize};
 
+const STOPPED: &str = "Stopped.";
 const CREDITS_URL: &str = "https://openrouter.ai/settings/credits";
+
+const KEPT_TURNS: usize = 50;
+const KEPT_PASSAGE: usize = 600;
 
 pub(super) type Left = (i64, Remark, Position);
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Topic {
     pub words: String,
     pub body: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Request {
     pub mode: Mode,
     pub typed: String,
@@ -43,7 +50,7 @@ impl Request {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Reading {
     pub id: i64,
     pub mode: Mode,
@@ -52,15 +59,22 @@ pub(super) struct Reading {
     pub finished: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) enum Item {
     Asked(Request),
     Text(String),
     Question(String),
     Reading(Reading),
     Recall(String, Vec<Passage>),
-    Status(&'static str),
+    Status(String),
     Failed(Problem, String),
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Saved {
+    items: Vec<Item>,
+    costs: Vec<(usize, Usage)>,
+    waiting: Vec<(i64, Remark)>,
 }
 
 #[derive(Default)]
@@ -77,6 +91,83 @@ pub(super) struct Conversation {
 }
 
 impl Conversation {
+    pub fn saved(&self) -> Saved {
+        let asked = self.items.iter().enumerate().rev();
+        let start = asked
+            .filter(|(_, item)| matches!(item, Item::Asked(_)))
+            .nth(KEPT_TURNS - 1)
+            .map_or(0, |(at, _)| at);
+        let mut items = self.items[start..].to_vec();
+        for item in &mut items {
+            if let Item::Recall(_, passages) = item {
+                for passage in passages {
+                    let end = passage.text.floor_char_boundary(KEPT_PASSAGE);
+                    passage.text.truncate(end);
+                }
+            }
+        }
+        let costs = self.costs.iter();
+        let waiting = self.waiting.iter();
+        Saved {
+            items,
+            costs: costs
+                .filter_map(|(end, used)| Some((end.checked_sub(start)?, *used)))
+                .collect(),
+            waiting: waiting
+                .map(|(reading, remark, _)| (*reading, remark.clone()))
+                .collect(),
+        }
+    }
+
+    pub fn from_saved(saved: Saved, from: Position) -> Self {
+        let mut items = saved.items;
+        if matches!(items.last(), Some(Item::Asked(_))) {
+            items.push(Item::Status(STOPPED.into()));
+        }
+        let last = items.iter().rev().find_map(|item| match item {
+            Item::Asked(request) => Some(request.clone()),
+            _ => None,
+        });
+        let waiting = saved.waiting.into_iter();
+        Self {
+            items,
+            costs: saved.costs,
+            last,
+            waiting: waiting
+                .map(|(reading, remark)| (reading, remark, from))
+                .collect(),
+            ..Self::default()
+        }
+    }
+
+    pub fn earlier(&self) -> Vec<Turn> {
+        let mut turns: Vec<Turn> = Vec::new();
+        let mut chatting = false;
+        for item in &self.items {
+            match item {
+                Item::Asked(request) => {
+                    chatting = request.mode == Mode::Chat;
+                    if chatting {
+                        turns.push(Turn {
+                            asked: request.message(),
+                            answered: String::new(),
+                        });
+                    }
+                }
+                Item::Text(said) | Item::Question(said) if chatting => {
+                    if let Some(turn) = turns.last_mut() {
+                        if !turn.answered.is_empty() {
+                            turn.answered.push_str("\n\n");
+                        }
+                        turn.answered.push_str(said.trim());
+                    }
+                }
+                _ => {}
+            }
+        }
+        turns
+    }
+
     pub fn ask(&mut self, request: Request, from: Position) {
         self.turn = chrono::Utc::now().timestamp_millis().max(self.turn + 1);
         self.from = Some(from);
@@ -139,7 +230,7 @@ impl Conversation {
                     reading.finished = true;
                 }
                 if matches!(self.items.last(), Some(Item::Asked(_))) {
-                    self.items.push(Item::Status("Nothing to add."));
+                    self.items.push(Item::Status("Nothing to add.".into()));
                 }
                 self.settle();
             }
@@ -190,7 +281,7 @@ impl Conversation {
 
     pub fn stop(&mut self) {
         if self.running.take().is_some() && self.reading(self.turn).is_none() {
-            self.items.push(Item::Status("Stopped."));
+            self.items.push(Item::Status(STOPPED.into()));
         }
     }
 }

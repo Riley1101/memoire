@@ -4,13 +4,15 @@
 //! again after a restart. The companion's panel draws them
 //! (`assistant_panel.rs`).
 //!
-//! The notes on a deleted writing are kept under its name in the trash, so a
-//! new writing with the old name doesn't get them, and go when it is gone for
-//! good.
+//! What was said about a writing is kept in the same place for the panel. Both
+//! stay with a deleted writing under its name in the trash, so a new one with
+//! the old name doesn't get them, and go when it is gone for good.
 
 use editor_core::Position;
 use gpui::{App, Context, Entity, EventEmitter, Global, Subscription};
 use memoire_ai::notes::{NoteStore, Remark, SavedNote, SavedNotes};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use crate::editor::{EditorView, MarkHit, Saved};
 use crate::toast::{self, Toast};
@@ -93,6 +95,29 @@ pub fn tidy(content_dir: &std::path::Path, cx: &App) {
     };
     if let Err(error) = store.retain(kept) {
         eprintln!("The companion's notes on deleted writings weren't cleared: {error}");
+    }
+}
+
+pub fn load_talk<T: DeserializeOwned>(writing: &str, cx: &App) -> Option<T> {
+    let Saves(store) = cx.try_global::<Saves>()?;
+    store.load_talk(writing).unwrap_or_else(|error| {
+        eprintln!("Couldn't read what was said about {writing}: {error}");
+        None
+    })
+}
+
+pub fn save_talk<T: Serialize>(writing: &str, talk: Option<&T>, cx: &App) {
+    if let Some(Saves(store)) = cx.try_global::<Saves>()
+        && let Err(error) = store.save_talk(writing, talk)
+    {
+        eprintln!("Couldn't keep what was said about {writing}: {error}");
+    }
+}
+
+#[cfg(test)]
+pub fn pretend_saves(cx: &mut App) {
+    if let Ok(store) = NoteStore::in_memory() {
+        cx.set_global(Saves(store));
     }
 }
 

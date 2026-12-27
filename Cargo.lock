@@ -4914,6 +4914,7 @@ dependencies = [
  "rusqlite",
  "rusty-leveldb",
  "scraper",
+ "serde",
  "serde_json",
  "spellbook",
  "tempfile",

@@ -12,11 +12,13 @@
 //!
 //! Its text has a size of its own, set in Settings or with the text size
 //! shortcuts while the cursor is in the panel; anywhere else those resize the
-//! writing.
+//! writing. A click on the talk puts the cursor in the box, but one on a note
+//! leaves it on the page, so undoing a fix still works there.
 //!
 //! The shell keeps one panel for the whole window. Each writing has its own
-//! conversation, which carries on while another writing is open and lasts
-//! until the app quits. Notes that arrive while their writing is closed wait
+//! conversation, which carries on while another writing is open and is there
+//! again after a restart. It is saved when a message goes out and when its reply
+//! ends. Notes that arrive while their writing is closed wait
 //! for it to be opened again. A message not sent yet waits for its writing too.
 //! Turning AI off or removing the key stops every
 //! run at once.
@@ -41,7 +43,7 @@ use std::path::PathBuf;
 use crate::actions::{LargerText, ResetText, SmallerText};
 use crate::companion::{self, AROUND_CARET, preview, snapshot};
 use crate::editor::{EditorView, Saved};
-use crate::open_notes::{Added, OpenNotes};
+use crate::open_notes::{self, Added, OpenNotes};
 use crate::theme::{self, Theme};
 use crate::toast::{self, Toast};
 use crate::ui::field::{FieldEvent, TextField};
@@ -187,6 +189,13 @@ impl AssistantPanel {
             }),
         ];
         self.guess = companion::craft(editor.read(cx));
+        if !self.conversations.contains_key(&self.name)
+            && let Some(saved) = open_notes::load_talk(&self.name, cx)
+        {
+            let from = editor.read(cx).passage_start(AROUND_CARET);
+            let talk = Conversation::from_saved(saved, from);
+            self.conversations.insert(self.name.clone(), talk);
+        }
         self.deliver(cx);
         self.scroll.scroll_to_bottom();
         self.show_lit(cx);
@@ -233,10 +242,21 @@ impl AssistantPanel {
         let Some(conversation) = self.conversations.get_mut(&self.name) else {
             return;
         };
-        for (reading, remark, from) in std::mem::take(&mut conversation.waiting) {
+        let waiting = std::mem::take(&mut conversation.waiting);
+        if waiting.is_empty() {
+            return;
+        }
+        for (reading, remark, from) in waiting {
             let added = notes.update(cx, |notes, cx| notes.add(remark, reading, from, cx));
             conversation.found(reading, added);
         }
+        let name = self.name.clone();
+        self.keep(&name, cx);
+    }
+
+    fn keep(&self, name: &str, cx: &App) {
+        let saved = self.conversations.get(name).map(Conversation::saved);
+        open_notes::save_talk(name, saved.as_ref(), cx);
     }
 
     fn conversation(&self) -> Option<&Conversation> {
@@ -343,6 +363,11 @@ impl AssistantPanel {
             .collect();
 
         let conversation = self.conversations.entry(self.name.clone()).or_default();
+        let earlier = if request.mode == Mode::Chat {
+            conversation.earlier()
+        } else {
+            Vec::new()
+        };
         conversation.ask(request.clone(), from);
         self.scroll.scroll_to_bottom();
         cx.notify();
@@ -350,18 +375,17 @@ impl AssistantPanel {
             Ok(settings) => settings,
             Err(error) => {
                 conversation.fail(Problem::Key, error.to_string());
+                self.keep(&name, cx);
                 return true;
             }
         };
-        if request.mode != Mode::Chat {
-            self.assistant.forget_mode(&self.name, request.mode);
-        }
         let mut run = self.assistant.run(
             settings,
             AgentRequest {
                 mode: request.mode,
                 message: request.message(),
                 context,
+                earlier,
             },
         );
         self.runs += 1;
@@ -380,6 +404,7 @@ impl AssistantPanel {
                 }
             }
         }));
+        self.keep(&name, cx);
         true
     }
 
@@ -393,6 +418,7 @@ impl AssistantPanel {
         let Some(conversation) = self.conversations.get_mut(name) else {
             return;
         };
+        let ended = matches!(event, AgentEvent::Done | AgentEvent::Error { .. });
         let left = self.scroll.max_offset().y + self.scroll.offset().y;
         if let Some((reading, remark, from)) = conversation.receive(event) {
             match self.notes.upgrade().filter(|_| name == self.name) {
@@ -402,6 +428,9 @@ impl AssistantPanel {
                 }
                 None => conversation.waiting.push((reading, remark, from)),
             }
+        }
+        if ended {
+            self.keep(name, cx);
         }
         if name == self.name {
             if left <= px(NEAR_BOTTOM) {
@@ -414,29 +443,35 @@ impl AssistantPanel {
     fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(conversation) = self.conversations.get_mut(&self.name) {
             conversation.stop();
+            self.keep(&self.name, cx);
             cx.notify();
         }
     }
 
     fn stop_all(&mut self, cx: &mut Context<Self>) {
-        self.conversations.values_mut().for_each(Conversation::stop);
+        self.stop_where(|_| true, cx);
         cx.notify();
     }
 
-    pub fn stop_inside(&mut self, path: &str, folder: bool) {
-        self.conversations
-            .iter_mut()
-            .filter(|(name, _)| followed(name, path, "", folder).is_some())
-            .for_each(|(_, conversation)| conversation.stop());
+    fn stop_where(&mut self, which: impl Fn(&str) -> bool, cx: &App) {
+        let running = |(name, talk): (&String, &Conversation)| {
+            (talk.running.is_some() && which(name)).then(|| name.clone())
+        };
+        let names: Vec<String> = self.conversations.iter().filter_map(running).collect();
+        for name in names {
+            if let Some(conversation) = self.conversations.get_mut(&name) {
+                conversation.stop();
+            }
+            self.keep(&name, cx);
+        }
+    }
+
+    pub fn stop_inside(&mut self, path: &str, folder: bool, cx: &App) {
+        self.stop_where(|name| followed(name, path, "", folder).is_some(), cx);
     }
 
     pub fn renamed(&mut self, from: &str, to: &str, folder: bool) {
         let follow = |name: &str| followed(name, from, to, folder);
-        for name in self.conversations.keys() {
-            if let Some(new) = follow(name) {
-                self.assistant.rename(name, &new);
-            }
-        }
         self.drafts = std::mem::take(&mut self.drafts)
             .into_iter()
             .map(|(name, draft)| (follow(&name).unwrap_or(name), draft))
@@ -463,7 +498,7 @@ impl AssistantPanel {
         self.conversations.remove(&self.name);
         self.hovered = None;
         self.topic = None;
-        self.assistant.forget(&self.name);
+        self.keep(&self.name, cx);
         self.placeholder(cx);
         cx.notify();
     }
@@ -560,6 +595,9 @@ impl Render for AssistantPanel {
                     .p(px(12.))
                     .pt(px(4.))
                     .when(!stripped, |talk| talk.mt(px(8.)))
+                    .on_click(cx.listener(|panel, _, window, cx| {
+                        panel.focus_handle(cx).focus(window, cx);
+                    }))
                     .children(blocks)
                     .when(empty && ready, |talk| {
                         talk.justify_end().child(

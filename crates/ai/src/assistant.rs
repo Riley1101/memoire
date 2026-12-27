@@ -11,12 +11,10 @@
 //! connection alive with comments, so a socket timeout alone isn't enough. One
 //! that uses up its turns still ends with `Done`: what it found is on the page.
 //!
-//! The conversation is kept per writing and mode, so asking the story reader a
-//! follow-up about the same chapter carries on where it left off. It's kept in
-//! memory for now: a restart starts afresh. A run that fails or is stopped
-//! part-way forgets its conversation, since it may end in a tool call nothing
-//! answered, which a provider would refuse next time. When a writing is renamed
-//! its conversation goes along, so a new writing with the old name starts clean.
+//! Nothing is remembered between runs. A question brings the last turns of its
+//! talk along (`earlier`), which the UI keeps, so what the writer sees is what
+//! the model knows: a talk that was stopped, renamed or read back after a
+//! restart just carries on. The passages looked up on the way aren't sent again.
 //!
 //! What a run used is sent once, just before it ends ([`crate::usage`]). Where
 //! that is kept is opened when a run starts, not before.
@@ -24,7 +22,7 @@
 //! A reader that can recall has the library index brought up to date first.
 
 use crate::agents;
-use crate::context::WritingContext;
+use crate::context::{Turn, WritingContext, recent};
 use crate::error::AiError;
 use crate::event::{AgentEvent, Problem};
 use crate::index::Index;
@@ -36,7 +34,7 @@ use crate::usage::{self, Meter, Metered, UsageStore};
 use adk_rust::futures::StreamExt;
 use adk_rust::model::HttpTimeouts;
 use adk_rust::prelude::*;
-use adk_rust::session::{CreateRequest, DeleteRequest, SessionService};
+use adk_rust::session::{CreateRequest, SessionService};
 use adk_rust::{EventTextDeltas, SessionId, UserId};
 use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use std::collections::HashMap;
@@ -51,81 +49,16 @@ const QUIET: Duration = Duration::from_secs(150);
 const INDEXING: Duration = Duration::from_secs(20);
 const WENT_QUIET: &str = "memoire.went_quiet";
 const USER: &str = "writer";
+const USER_ROLE: &str = "user";
 
 type OpenUsage = Box<dyn Fn() -> Option<Arc<UsageStore>> + Send + Sync>;
-type SessionKey = (String, Mode);
 
 #[derive(Debug, Clone)]
 pub struct AgentRequest {
     pub mode: Mode,
     pub message: String,
     pub context: WritingContext,
-}
-
-struct Sessions {
-    service: Arc<dyn SessionService>,
-    ids: Mutex<HashMap<SessionKey, String>>,
-}
-
-impl Default for Sessions {
-    fn default() -> Self {
-        Self {
-            service: Arc::new(InMemorySessionService::new()),
-            ids: Mutex::default(),
-        }
-    }
-}
-
-impl Sessions {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<SessionKey, String>> {
-        self.ids.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn claim(&self, key: SessionKey) -> Session {
-        let mut ids = self.lock();
-        let known = ids.get(&key).cloned();
-        let new = known.is_none();
-        let id = known.unwrap_or_else(|| SessionId::generate().to_string());
-        ids.insert(key, id.clone());
-        Session { id, new }
-    }
-
-    fn rename(&self, from: &str, to: &str) {
-        let mut ids = self.lock();
-        for mode in Mode::ALL {
-            if let Some(id) = ids.remove(&(from.to_string(), mode)) {
-                ids.insert((to.to_string(), mode), id);
-            }
-        }
-    }
-
-    fn forget(&self, gone: impl Fn(&SessionKey, &str) -> bool) {
-        let mut forgotten = Vec::new();
-        self.lock().retain(|key, id| {
-            let gone = gone(key, id);
-            if gone {
-                forgotten.push(id.clone());
-            }
-            !gone
-        });
-        for session_id in forgotten {
-            let service = self.service.clone();
-            runtime().spawn(async move {
-                let request = DeleteRequest {
-                    app_name: APP_NAME.into(),
-                    user_id: USER.into(),
-                    session_id,
-                };
-                let _ = service.delete(request).await;
-            });
-        }
-    }
-}
-
-#[derive(Clone)]
-struct Session {
-    id: String,
-    new: bool,
+    pub earlier: Vec<Turn>,
 }
 
 struct Library {
@@ -149,7 +82,6 @@ impl Library {
 }
 
 pub struct Assistant {
-    sessions: Arc<Sessions>,
     library: Option<Arc<Library>>,
     usage: OpenUsage,
     quiet: Duration,
@@ -158,7 +90,6 @@ pub struct Assistant {
 impl Default for Assistant {
     fn default() -> Self {
         Self {
-            sessions: Arc::default(),
             library: None,
             usage: Box::new(|| None),
             quiet: QUIET,
@@ -201,22 +132,15 @@ impl Assistant {
 
     fn start(&self, model: Result<Arc<dyn Llm>>, settings: Settings, request: AgentRequest) -> Run {
         let (tx, events) = mpsc::unbounded();
-        let session = self
-            .sessions
-            .claim((request.context.writing_id.clone(), request.mode));
-        let session_id = session.id.clone();
         let meter = Meter::new(usage::Job::Read(request.mode), (self.usage)());
         let job = Job {
             settings,
             meter: meter.clone(),
-            sessions: self.sessions.clone(),
-            session,
             library: self.library.clone(),
             quiet: self.quiet,
             request,
             tx: tx.clone(),
         };
-        let (sessions, id) = (self.sessions.clone(), session_id.clone());
         let task = runtime().spawn(async move {
             let result = match model {
                 Ok(model) => {
@@ -227,10 +151,7 @@ impl Assistant {
             };
             let last = match result {
                 Ok(()) => AgentEvent::Done,
-                Err(error) if out_of_turns(&error) => {
-                    sessions.forget(|_, other| other == id);
-                    AgentEvent::Done
-                }
+                Err(error) if out_of_turns(&error) => AgentEvent::Done,
                 Err(error) => AgentEvent::Error {
                     problem: problem(&error),
                     message: error.to_string(),
@@ -245,33 +166,14 @@ impl Assistant {
         Run {
             events,
             task: task.abort_handle(),
-            sessions: self.sessions.clone(),
-            session_id,
-            finished: false,
             ended: false,
         }
-    }
-
-    pub fn rename(&self, from: &str, to: &str) {
-        self.sessions.rename(from, to);
-    }
-
-    pub fn forget(&self, writing_id: &str) {
-        self.sessions.forget(|(id, _), _| id == writing_id);
-    }
-
-    pub fn forget_mode(&self, writing_id: &str, mode: Mode) {
-        self.sessions
-            .forget(|(id, other), _| id == writing_id && *other == mode);
     }
 }
 
 pub struct Run {
     events: UnboundedReceiver<AgentEvent>,
     task: tokio::task::AbortHandle,
-    sessions: Arc<Sessions>,
-    session_id: String,
-    finished: bool,
     ended: bool,
 }
 
@@ -284,26 +186,20 @@ impl Run {
             message: "It ended without an answer. Try again.".into(),
             problem: Problem::Other,
         });
-        self.finished = matches!(event, AgentEvent::Done);
-        self.ended = self.finished || matches!(event, AgentEvent::Error { .. });
+        self.ended = matches!(event, AgentEvent::Done | AgentEvent::Error { .. });
         Some(event)
     }
 }
 
 impl Drop for Run {
     fn drop(&mut self) {
-        if !self.finished {
-            self.task.abort();
-            self.sessions.forget(|_, id| id == self.session_id);
-        }
+        self.task.abort();
     }
 }
 
 struct Job {
     settings: Settings,
     meter: Meter,
-    sessions: Arc<Sessions>,
-    session: Session,
     library: Option<Arc<Library>>,
     quiet: Duration,
     request: AgentRequest,
@@ -316,6 +212,7 @@ impl Job {
             mode,
             message,
             context,
+            earlier,
         } = self.request;
         let index = match self.library.filter(|_| agents::toolbox(mode).recall) {
             Some(library) => synced(library).await,
@@ -330,27 +227,38 @@ impl Job {
         };
         let agent = agents::build(mode, model, env)?;
 
-        if self.session.new {
-            self.sessions
-                .service
-                .create(CreateRequest {
-                    app_name: APP_NAME.into(),
-                    user_id: USER.into(),
-                    session_id: Some(self.session.id.clone()),
-                    state: HashMap::new(),
-                })
-                .await?;
+        let sessions = Arc::new(InMemorySessionService::new());
+        let session_id = SessionId::generate().to_string();
+        sessions
+            .create(CreateRequest {
+                app_name: APP_NAME.into(),
+                user_id: USER.into(),
+                session_id: Some(session_id.clone()),
+                state: HashMap::new(),
+            })
+            .await?;
+        for (n, turn) in recent(&earlier).into_iter().enumerate() {
+            let turns = [
+                (USER_ROLE, "user", turn.asked),
+                (agent.name(), "model", turn.answered),
+            ];
+            for (author, role, text) in turns {
+                let mut event = Event::new(format!("earlier-{n}"));
+                event.author = author.into();
+                event.llm_response.content = Some(Content::new(role).with_text(text));
+                sessions.append_event(&session_id, event).await?;
+            }
         }
         let runner = Runner::builder()
             .app_name(APP_NAME)
             .agent(agent)
-            .session_service(self.sessions.service.clone())
+            .session_service(sessions)
             .build()?;
 
         let mut stream = runner
             .run(
                 UserId::new(USER)?,
-                SessionId::new(self.session.id)?,
+                SessionId::new(session_id)?,
                 Content::new("user").with_text(message),
             )
             .await?;
@@ -361,7 +269,7 @@ impl Job {
                 break;
             };
             let event = event?;
-            if event.author == "user" {
+            if event.author == USER_ROLE {
                 continue;
             }
             let event = deltas.push(&event);
@@ -443,6 +351,7 @@ mod tests {
                 window: "Their was a map. Nobody read it.".into(),
                 ..Default::default()
             },
+            earlier: Vec::new(),
         }
     }
 
@@ -539,56 +448,46 @@ mod tests {
     }
 
     #[test]
-    fn a_follow_up_remembers_and_forget_does_not() {
+    fn a_follow_up_brings_the_talk_and_nothing_else_is_remembered() {
         let model = Arc::new(ScriptedLlm::new(
             "scripted",
             vec![
-                ScriptedResponse::text("First."),
                 ScriptedResponse::text("Second."),
                 ScriptedResponse::text("Third."),
             ],
         ));
         let assistant = Assistant::default();
-        let ask = |message: &str| {
-            collect(assistant.start(Ok(model.clone()), settings(), request(Mode::Chat, message)));
+        let mut follow_up = request(Mode::Chat, "beta");
+        follow_up.earlier = vec![Turn {
+            asked: "alpha".into(),
+            answered: "First.".into(),
+        }];
+        collect(assistant.start(Ok(model.clone()), settings(), follow_up));
+        collect(assistant.start(Ok(model.clone()), settings(), request(Mode::Chat, "gamma")));
+        let requests = model.requests();
+        let said = |n: usize| -> Vec<(String, String)> {
+            requests[n]
+                .contents
+                .iter()
+                .filter(|content| content.role != "system")
+                .map(|content| {
+                    let text = content.parts.iter().filter_map(|part| part.text());
+                    (content.role.clone(), text.collect())
+                })
+                .collect()
         };
-        ask("alpha");
-        assistant.forget_mode("One.md", Mode::Story);
-        ask("beta");
-        assistant.forget_mode("One.md", Mode::Chat);
-        ask("gamma");
-        let seen: Vec<String> = model
-            .requests()
-            .iter()
-            .map(|r| format!("{:?}", r.contents))
-            .collect();
-        assert!(seen[1].contains("alpha") && seen[1].contains("First."));
-        assert!(!seen[2].contains("alpha"));
-    }
-
-    #[test]
-    fn a_renamed_writing_keeps_its_talk_and_a_new_one_starts_clean() {
-        let model = Arc::new(ScriptedLlm::new(
-            "scripted",
-            Vec::from(["First.", "Second.", "Third."].map(ScriptedResponse::text)),
-        ));
-        let assistant = Assistant::default();
-        let ask = |writing: &str, message: &str| {
-            let mut request = request(Mode::Chat, message);
-            request.context.writing_id = writing.into();
-            collect(assistant.start(Ok(model.clone()), settings(), request));
-        };
-        ask("Untitled.md", "alpha");
-        assistant.rename("Untitled.md", "Salt.md");
-        ask("Untitled.md", "beta");
-        ask("Salt.md", "gamma");
-        let seen: Vec<String> = model
-            .requests()
-            .iter()
-            .map(|r| format!("{:?}", r.contents))
-            .collect();
-        assert!(!seen[1].contains("alpha"));
-        assert!(seen[2].contains("alpha") && !seen[2].contains("beta"));
+        let pair = |role: &str, text: &str| (role.to_string(), text.to_string());
+        let first = said(0);
+        assert!(
+            first.ends_with(&[
+                pair("user", "alpha"),
+                pair("model", "First."),
+                pair("user", "beta")
+            ]),
+            "{first:?}"
+        );
+        let second = format!("{:?}", said(1));
+        assert!(second.contains("gamma") && !second.contains("alpha") && !second.contains("beta"));
     }
 
     #[test]
@@ -632,7 +531,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_run_says_so_and_starts_afresh() {
+    fn a_failed_run_says_so() {
         let model = Arc::new(ScriptedLlm::new(
             "scripted",
             vec![ScriptedResponse::error(AdkError::model("rate limited"))],
@@ -642,7 +541,6 @@ mod tests {
         assert!(
             matches!(events.last(), Some(AgentEvent::Error { message, .. }) if message.contains("rate limited"))
         );
-        assert!(assistant.sessions.lock().is_empty());
     }
 
     struct Crashes;
@@ -682,21 +580,6 @@ mod tests {
             collect(assistant.start(Ok(model), settings(), request(Mode::Proofread, "Read.")));
         assert!(matches!(events[0], AgentEvent::Fix(_)));
         assert_eq!(events.last(), Some(&AgentEvent::Done));
-        assert!(assistant.sessions.lock().is_empty());
-    }
-
-    #[test]
-    fn a_late_stop_leaves_the_next_conversation_alone() {
-        let assistant = Assistant::default();
-        let answer = || {
-            let said = vec![ScriptedResponse::text("Hello.")];
-            Arc::new(ScriptedLlm::new("scripted", said))
-        };
-        let old = assistant.start(Ok(answer()), settings(), request(Mode::Chat, "One"));
-        assistant.forget("One.md");
-        collect(assistant.start(Ok(answer()), settings(), request(Mode::Chat, "Two")));
-        drop(old);
-        assert_eq!(assistant.sessions.lock().len(), 1);
     }
 
     fn server(first: &'static str, then: &'static str) -> (String, std::sync::mpsc::Receiver<()>) {
@@ -731,7 +614,6 @@ mod tests {
         assert!(matches!(first, Some(AgentEvent::Text { .. })), "{first:?}");
         drop(run);
         assert!(closed.recv_timeout(Duration::from_secs(5)).is_ok());
-        assert!(assistant.sessions.lock().is_empty());
     }
 
     #[test]

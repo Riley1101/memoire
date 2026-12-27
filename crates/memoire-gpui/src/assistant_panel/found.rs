@@ -8,6 +8,7 @@ use crate::companion::{fix_label, note_label};
 use crate::icons::IconName;
 use crate::open_notes::Note;
 use crate::ui::tb_btn;
+use gpui::MouseButton;
 
 type Row = gpui::Stateful<gpui::Div>;
 
@@ -148,6 +149,7 @@ impl AssistantPanel {
         let accept_all = fixes > 1 && reading != 0;
         div()
             .id(("found", reading.unsigned_abs()))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .flex_none()
             .raised(theme)
             .rounded(RADIUS)

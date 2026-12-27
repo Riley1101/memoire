@@ -49,6 +49,7 @@ fn main() {
                 selection: Some(Selection { text }),
                 ..Default::default()
             },
+            earlier: Vec::new(),
         },
     );
 

@@ -266,7 +266,7 @@ fn stopping_and_failing_end_the_run_and_nothing_runs_without_ai(cx: &mut TestApp
     panel.update(cx, |panel, cx| {
         panel.stop(cx);
         let last = panel.conversations["One.md"].items.last();
-        assert_eq!(last, Some(&Item::Status("Stopped.")));
+        assert_eq!(last, Some(&Item::Status("Stopped.".into())));
     });
     start(&panel, &editor, Mode::Proofread, cx);
     panel.update(cx, |panel, cx| {
@@ -300,6 +300,86 @@ fn a_run_follows_its_writing_to_a_new_name_and_can_be_stopped(cx: &mut TestAppCo
         panel.stop_all(cx);
         assert!(!panel.running());
     });
+}
+
+#[gpui::test]
+fn a_talk_is_there_after_a_restart_and_goes_with_the_next_question(cx: &mut TestAppContext) {
+    cx.update(crate::open_notes::pretend_saves);
+    let (panel, editor, notes, cx) = open(cx);
+    start(&panel, &editor, Mode::Chat, cx);
+    panel.update(cx, |panel, cx| {
+        panel.receive("One.md", text("Nobody's yet."), cx);
+        panel.receive("One.md", AgentEvent::Done, cx);
+    });
+    start(&panel, &editor, Mode::Story, cx);
+    panel.update(cx, |panel, cx| {
+        panel.receive("One.md", note(), cx);
+        panel.receive("One.md", text("Mind the map."), cx);
+        panel.receive("One.md", AgentEvent::Done, cx);
+    });
+    let before = panel.read_with(cx, |panel, _| panel.conversations["One.md"].items.clone());
+    panel.update(cx, |panel, cx| {
+        panel.conversations.clear();
+        panel.name.clear();
+        panel.show_writing("One.md".into(), &editor, &notes, cx);
+        let talk = &panel.conversations["One.md"];
+        assert_eq!(talk.items, before);
+        let turn = memoire_ai::Turn {
+            asked: "What now?".into(),
+            answered: "Nobody's yet.".into(),
+        };
+        assert_eq!(talk.earlier(), [turn], "a reading isn't part of the talk");
+        assert!(!panel.has_earlier(cx), "its notes are still its own");
+
+        panel.clear(cx);
+        panel.name.clear();
+        panel.show_writing("One.md".into(), &editor, &notes, cx);
+        assert!(panel.conversations.is_empty());
+    });
+}
+
+#[gpui::test]
+fn a_long_talk_keeps_its_last_turns_and_their_costs(cx: &mut TestAppContext) {
+    let (panel, editor, _notes, cx) = open(cx);
+    let from = editor.read_with(cx, |editor, _| editor.passage_start(AROUND_CARET));
+    let mut talk = Conversation::default();
+    for n in 0..60 {
+        talk.ask(asked(Mode::Chat, &n.to_string()), from);
+        talk.receive(text("Yes."));
+        talk.receive(AgentEvent::Usage(Usage::call(Some(f64::from(n)))));
+        talk.receive(AgentEvent::Done);
+    }
+    let kept = Conversation::from_saved(talk.saved(), from);
+    assert_eq!(kept.items.len(), 100);
+    assert_eq!(kept.items[0], Item::Asked(asked(Mode::Chat, "10")));
+    assert_eq!(kept.cost_of(0), None);
+    assert_eq!(kept.cost_of(1).unwrap().1.cost, 10.);
+    talk.ask(asked(Mode::Chat, "Cut off"), from);
+    let kept = Conversation::from_saved(talk.saved(), from);
+    assert_eq!(kept.items.last(), Some(&Item::Status("Stopped.".into())));
+    drop(panel);
+}
+
+#[gpui::test]
+fn a_click_on_the_talk_moves_the_cursor_and_one_on_a_note_does_not(cx: &mut TestAppContext) {
+    let (panel, editor, notes, cx) = open(cx);
+    start(&panel, &editor, Mode::Chat, cx);
+    panel.update(cx, |panel, cx| panel.receive("One.md", note(), cx));
+    notes.update(cx, |notes, cx| {
+        let id = notes.shown(cx)[0].id;
+        notes.choose(Some(id), cx);
+    });
+    cx.update(gpui::Window::blur);
+    cx.run_until_parked();
+    let inside = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| panel.focus_handle(cx).is_focused(window))
+    };
+    let none = gpui::Modifiers::none();
+    let note = cx.debug_bounds("open-note").unwrap();
+    cx.simulate_click(note.center(), none);
+    assert!(!inside(cx));
+    cx.simulate_click(gpui::point(note.center().x, note.bottom() + px(60.)), none);
+    assert!(inside(cx));
 }
 
 #[gpui::test]

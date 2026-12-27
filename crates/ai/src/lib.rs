@@ -50,6 +50,6 @@ pub use mode::Mode;
 #[cfg(feature = "desktop")]
 pub use assistant::{AgentRequest, Assistant, Run};
 #[cfg(feature = "desktop")]
-pub use context::{CodexEntry, Selection, WritingContext};
+pub use context::{CodexEntry, Selection, Turn, WritingContext};
 #[cfg(feature = "desktop")]
 pub use error::AiError;

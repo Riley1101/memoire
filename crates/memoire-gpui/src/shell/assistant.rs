@@ -70,7 +70,7 @@ impl Shell {
     pub(super) fn companion_trashed(&self, entry: &TrashEntry, cx: &mut Context<Self>) {
         let (path, folder) = (&entry.original_path, entry.kind == TrashKind::Folder);
         if let Some((panel, _)) = &self.assistant {
-            panel.update(cx, |panel, _| panel.stop_inside(path, folder));
+            panel.update(cx, |panel, cx| panel.stop_inside(path, folder, cx));
         }
         self.companion_moved(path, &trash::history_name(entry), folder, cx);
     }
