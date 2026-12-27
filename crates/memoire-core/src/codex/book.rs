@@ -22,6 +22,11 @@
 //! Norway, 1921
 //! ```
 //!
+//! A binder can also hold pieces that have nothing to do with each other, so
+//! each one (a writing or a folder right inside the binder) may have a page of
+//! its own, `Novel/Codex/About/Piece.md`. The companion then reads that instead
+//! of the binder's; see [`BookScope::for_writing`].
+//!
 //! The keys have no spaces, as front matter with spaces in its keys isn't read
 //! as front matter. What it doesn't know there is kept, and any other text in the file counts
 //! as part of the section above it, or as facts when there is none.
@@ -39,6 +44,7 @@ use super::*;
 use serde::Deserializer;
 
 pub const BOOK_FILE: &str = "About this book.md";
+const PIECES_DIR: &str = "About";
 pub const READ_LIMIT: usize = 1_200;
 
 const TYPE_KEY: &str = "type";
@@ -103,16 +109,124 @@ pub struct Book {
     values: [String; BookField::ALL.len()],
 }
 
-pub fn book_path(binder: &str) -> String {
-    format!("{binder}/{CODEX_DIR}/{BOOK_FILE}")
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BookScope {
+    pub binder: String,
+    pub piece: Option<String>,
+}
+
+impl BookScope {
+    pub fn whole(binder: &str) -> Self {
+        Self {
+            binder: binder.to_string(),
+            piece: None,
+        }
+    }
+
+    pub fn piece_of(writing: &str) -> Option<Self> {
+        let (binder, rest) = writing.split_once('/')?;
+        if is_codex_name(writing) {
+            return None;
+        }
+        let piece = match rest.split_once('/') {
+            Some((folder, _)) => folder,
+            None => crate::name::title(rest),
+        };
+        Some(Self {
+            binder: binder.to_string(),
+            piece: Some(piece.to_string()),
+        })
+    }
+
+    pub fn of_page(page: &str) -> Option<Self> {
+        let parts: Vec<&str> = page.split('/').collect();
+        match parts[..] {
+            [binder, CODEX_DIR, file] if file.eq_ignore_ascii_case(BOOK_FILE) => {
+                Some(Self::whole(binder))
+            }
+            [binder, CODEX_DIR, PIECES_DIR, file] => Some(Self {
+                binder: binder.to_string(),
+                piece: Some(file.strip_suffix(".md")?.to_string()),
+            }),
+            _ => None,
+        }
+    }
+
+    pub fn for_writing(content_dir: &Path, writing: &str) -> Option<Self> {
+        let piece = Self::piece_of(writing)?;
+        Some(if piece.is_written(content_dir) {
+            piece
+        } else {
+            Self::whole(&piece.binder)
+        })
+    }
+
+    pub fn written(content_dir: &Path, binder: &str) -> Vec<Self> {
+        let dir = content_dir.join(format!("{binder}/{CODEX_DIR}/{PIECES_DIR}"));
+        let mut pieces: Vec<Self> = crate::disk::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                let file = entry.ok()?.file_name().to_string_lossy().into_owned();
+                Self::of_page(&format!("{binder}/{CODEX_DIR}/{PIECES_DIR}/{file}"))
+            })
+            .collect();
+        pieces.sort_by(|a, b| a.piece.cmp(&b.piece));
+        pieces
+    }
+
+    pub fn page(&self) -> String {
+        let binder = &self.binder;
+        match &self.piece {
+            Some(piece) => format!("{binder}/{CODEX_DIR}/{PIECES_DIR}/{piece}.md"),
+            None => format!("{binder}/{CODEX_DIR}/{BOOK_FILE}"),
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        self.piece.as_deref().unwrap_or(&self.binder)
+    }
+
+    pub fn covers(&self, writing: &str) -> bool {
+        Self::piece_of(writing).is_some_and(|of| {
+            of.binder == self.binder && (self.piece.is_none() || of.piece == self.piece)
+        })
+    }
+
+    fn is_written(&self, content_dir: &Path) -> bool {
+        crate::disk::exists(content_dir.join(self.page()))
+    }
+
+    fn check(&self) -> Result<(), CodexError> {
+        ensure_binder(&self.binder)?;
+        ensure_relative(&self.page())
+    }
+}
+
+pub fn move_book(content_dir: &Path, from: &str, to: &str) -> Result<(), CodexError> {
+    let whole_piece = |name: &str| {
+        (name.matches('/').count() == 1)
+            .then(|| BookScope::piece_of(name))
+            .flatten()
+    };
+    let (Some(old), Some(new)) = (whole_piece(from), whole_piece(to)) else {
+        return Ok(());
+    };
+    if old == new || !old.is_written(content_dir) || new.is_written(content_dir) {
+        return Ok(());
+    }
+    new.check()?;
+    let target = content_dir.join(new.page());
+    if let Some(parent) = target.parent() {
+        crate::disk::create_dir_all(parent)?;
+    }
+    crate::disk::rename(content_dir.join(old.page()), target)?;
+    prune_empty_dirs(content_dir, &old.page());
+    Ok(())
 }
 
 pub fn is_book_name(name: &str) -> bool {
-    let mut parts = name.split('/');
-    let (_, codex, file) = (parts.next(), parts.next(), parts.next());
-    codex == Some(CODEX_DIR)
-        && file.is_some_and(|file| file.eq_ignore_ascii_case(BOOK_FILE))
-        && parts.next().is_none()
+    BookScope::of_page(name).is_some()
 }
 
 impl Book {
@@ -176,18 +290,18 @@ impl Book {
         format!("---\n{yaml}---\n{body}")
     }
 
-    pub fn load(content_dir: &Path, binder: &str) -> Result<Self, CodexError> {
-        ensure_binder(binder)?;
-        match crate::disk::read_to_string(content_dir.join(book_path(binder))) {
+    pub fn load(content_dir: &Path, scope: &BookScope) -> Result<Self, CodexError> {
+        scope.check()?;
+        match crate::disk::read_to_string(content_dir.join(scope.page())) {
             Ok(content) => Ok(Self::parse(&content)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error.into()),
         }
     }
 
-    pub fn save(&self, content_dir: &Path, binder: &str) -> Result<(), CodexError> {
-        ensure_binder(binder)?;
-        let name = book_path(binder);
+    pub fn save(&self, content_dir: &Path, scope: &BookScope) -> Result<(), CodexError> {
+        scope.check()?;
+        let name = scope.page();
         let path = content_dir.join(&name);
         let existing = crate::disk::read_to_string(&path).ok();
         let kept = existing.as_deref().map(unknown_keys).unwrap_or_default();
@@ -719,19 +833,55 @@ mod tests {
     fn a_book_is_saved_beside_the_entries_but_is_not_one() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("Novel")).unwrap();
-        let mut book = Book::load(dir.path(), "Novel").unwrap();
+        let novel = BookScope::whole("Novel");
+        let mut book = Book::load(dir.path(), &novel).unwrap();
         assert!(book.is_blank());
         book.set(BookField::Tense, "Past");
-        book.save(dir.path(), "Novel").unwrap();
+        book.save(dir.path(), &novel).unwrap();
         let path = dir.path().join("Novel/Codex/About this book.md");
         assert!(path.exists());
-        assert_eq!(Book::load(dir.path(), "Novel").unwrap(), book);
+        assert_eq!(Book::load(dir.path(), &novel).unwrap(), book);
         assert!(list_entities(dir.path(), Some("Novel")).unwrap().is_empty());
-        Book::default().save(dir.path(), "Novel").unwrap();
+        Book::default().save(dir.path(), &novel).unwrap();
         assert!(!dir.path().join("Novel/Codex").exists());
-        assert!(book.save(dir.path(), "../Novel").is_err());
+        assert!(
+            book.save(dir.path(), &BookScope::whole("../Novel"))
+                .is_err()
+        );
         assert!(is_book_name("Novel/Codex/About this book.md"));
         assert!(!is_book_name("Novel/Codex/Characters/About this book.md"));
+    }
+
+    #[test]
+    fn a_piece_reads_its_own_page_when_it_has_one_and_takes_it_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let whole = BookScope::whole("Essays");
+        let report = BookScope::piece_of("Essays/Report/01 Opening.md").unwrap();
+        assert_eq!(report.page(), "Essays/Codex/About/Report.md");
+        assert_eq!(BookScope::of_page(&report.page()), Some(report.clone()));
+        assert!(is_book_name(&report.page()));
+        assert!(report.covers("Essays/Report/02 End.md"));
+        assert!(!report.covers("Essays/Other.md"));
+        assert!(whole.covers("Essays/Other.md") && !whole.covers("Novel/One.md"));
+        assert_eq!(BookScope::piece_of("Loose.md"), None);
+        assert_eq!(BookScope::piece_of("Essays/Codex/Items/Pen.md"), None);
+
+        let read = |writing: &str| BookScope::for_writing(root, writing).unwrap();
+        assert_eq!(read("Essays/Report/01 Opening.md"), whole);
+        let mut book = Book::default();
+        book.set(BookField::Genre, "Theatre report");
+        book.save(root, &report).unwrap();
+        assert_eq!(read("Essays/Report/01 Opening.md"), report);
+        assert_eq!(read("Essays/Other.md"), whole);
+        assert_eq!(BookScope::written(root, "Essays"), [report]);
+        assert!(list_entities(root, Some("Essays")).unwrap().is_empty());
+
+        move_book(root, "Essays/Report", "Stage/Ragtime").unwrap();
+        let moved = read("Stage/Ragtime/01 Opening.md");
+        assert_eq!(moved.label(), "Ragtime");
+        assert_eq!(Book::load(root, &moved).unwrap(), book);
+        assert!(!root.join("Essays/Codex").exists());
     }
 
     #[test]

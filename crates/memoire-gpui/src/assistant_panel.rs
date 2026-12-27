@@ -5,7 +5,7 @@
 //! writer accepts.
 //!
 //! In a binder it also reads what the writer said about the book
-//! (`codex/book.rs`), fresh from its file for each message.
+//! (`codex/book.rs`), or about this piece of it, fresh from its file for each message.
 //!
 //! Its text has a size of its own, set in Settings or with the text size
 //! shortcuts while the cursor is in the panel; anywhere else those resize the
@@ -30,7 +30,7 @@ use gpui::{
 };
 use memoire_ai::notes::Remark;
 use memoire_ai::{AgentEvent, AgentRequest, Assistant, Mode, Passage, Problem};
-use memoire_core::codex::{self, Book};
+use memoire_core::codex::{Book, BookScope};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -55,7 +55,7 @@ pub enum AssistantEvent {
 pub struct AssistantPanel {
     assistant: Assistant,
     content_dir: Option<PathBuf>,
-    book: Option<Book>,
+    book: Option<(BookScope, Book)>,
     name: String,
     editor: WeakEntity<EditorView>,
     notes: WeakEntity<OpenNotes>,
@@ -173,16 +173,15 @@ impl AssistantPanel {
     }
 
     fn read_book(&mut self, writing: &str) {
-        self.book = self
-            .content_dir
-            .as_deref()
-            .zip(memoire_core::name::binder(writing))
-            .and_then(|(dir, binder)| Book::load(dir, binder).ok());
+        self.book = self.content_dir.as_deref().and_then(|dir| {
+            let scope = BookScope::for_writing(dir, writing)?;
+            let book = Book::load(dir, &scope).ok()?;
+            Some((scope, book))
+        });
     }
 
     fn book_link(&self) -> Option<String> {
-        self.book.as_ref()?;
-        memoire_core::name::binder(&self.name).map(codex::book_path)
+        self.book.as_ref().map(|(scope, _)| scope.page())
     }
 
     fn deliver(&mut self, cx: &mut Context<Self>) {
@@ -283,7 +282,7 @@ impl AssistantPanel {
         let editor = editor.read(cx);
         let from = editor.passage_start(AROUND_CARET);
         let mut context = snapshot(&self.name, editor);
-        if let Some(book) = &self.book {
+        if let Some((_, book)) = &self.book {
             context.style = book.style();
             context.book = book.facts();
         }
@@ -397,6 +396,8 @@ impl AssistantPanel {
         if let Some(name) = follow(&self.name) {
             self.name = name;
         }
+        let name = self.name.clone();
+        self.read_book(&name);
     }
 
     fn name_of(&self, run: u64) -> Option<String> {
@@ -465,7 +466,7 @@ impl Render for AssistantPanel {
         let untold = self
             .book
             .as_ref()
-            .is_some_and(Book::is_blank)
+            .is_some_and(|(_, book)| book.is_blank())
             .then(|| {
                 self.render_book_link(
                     "Tell it about this book so it knows what's on purpose.",

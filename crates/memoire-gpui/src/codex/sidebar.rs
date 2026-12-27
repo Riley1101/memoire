@@ -103,7 +103,7 @@ impl CodexScreen {
             .when(self.book.is_some(), |row| {
                 row.raised(theme).font_weight(FontWeight::MEDIUM)
             })
-            .on_click(cx.listener(|screen, _, window, cx| screen.open_book(window, cx)))
+            .on_click(cx.listener(|screen, _, window, cx| screen.open_own_book(window, cx)))
         });
 
         let visible = self.visible(cx);

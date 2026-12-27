@@ -306,6 +306,9 @@ impl Shell {
         });
         #[cfg(feature = "desktop")]
         {
+            if let Err(error) = memoire_core::codex::move_book(&root, from, to) {
+                toast::error("Couldn't move its page in the codex", error, cx);
+            }
             crate::open_notes::renamed(from, to, folder, cx);
             if let Some((panel, _)) = &self.assistant {
                 panel.update(cx, |panel, _| panel.renamed(from, to, folder));

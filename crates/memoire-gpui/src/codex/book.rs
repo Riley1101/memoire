@@ -2,6 +2,11 @@
 //! and the facts every reader needs, all of which the companion is told before
 //! each message. The file is `memoire_core`'s (`codex/book.rs`).
 //!
+//! The page is about the whole binder or about one piece in it, for binders
+//! whose pieces have nothing to do with each other. A row of choices under the
+//! title goes from one to the other; it offers the piece the codex was opened
+//! from, and any other that already has a page.
+//!
 //! An empty line shows a suggestion when there is one, with where it came
 //! from: a guess counted from the chapters, or, once asked for, a draft by AI,
 //! which is shown over the guess. Clicking a suggestion lets the writer type
@@ -14,7 +19,7 @@ use gpui::{
     ParentElement, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, point,
     prelude::*, px,
 };
-use memoire_core::codex::{self, Book, BookField};
+use memoire_core::codex::{self, Book, BookField, BookScope};
 
 use super::{CodexScreen, read_all};
 use crate::icons::{IconName, icon};
@@ -28,7 +33,8 @@ use crate::ui::{ButtonKind, Chrome, button, tb_btn};
 const DRAFT_BUDGET: usize = 24_000;
 
 pub(super) struct BookPage {
-    binder: String,
+    scope: BookScope,
+    choices: Vec<BookScope>,
     saved: Book,
     fields: Vec<(BookField, Entity<TextField>)>,
     drafting: Option<Task<()>>,
@@ -82,10 +88,17 @@ impl BookPage {
     }
 }
 
-fn dismissed(binder: &str, cx: &App) -> Vec<String> {
+fn dismissed_key(scope: &BookScope) -> String {
+    match &scope.piece {
+        Some(piece) => format!("{}/{piece}", scope.binder),
+        None => scope.binder.clone(),
+    }
+}
+
+fn dismissed(scope: &BookScope, cx: &App) -> Vec<String> {
     cx.global::<Store>()
         .object(key::BOOK_DISMISSED)
-        .remove(binder)
+        .remove(&dismissed_key(scope))
         .and_then(|list| serde_json::from_value(list).ok())
         .unwrap_or_default()
 }
@@ -95,14 +108,56 @@ fn dismissal(field: BookField, value: &str) -> String {
 }
 
 impl CodexScreen {
-    pub(super) fn open_book(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_own_book(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(binder) = self.binder.clone().filter(|_| self.book.is_none()) else {
             return;
         };
-        if !self.save(cx) {
+        let scope = self
+            .writing
+            .as_deref()
+            .and_then(|writing| BookScope::for_writing(&self.content_dir, writing))
+            .filter(|scope| scope.binder == binder)
+            .unwrap_or_else(|| BookScope::whole(&binder));
+        self.open_book(scope, window, cx);
+    }
+
+    fn book_choices(&self, scope: &BookScope) -> Vec<BookScope> {
+        let own = self.writing.as_deref().and_then(BookScope::piece_of);
+        let mut choices = vec![BookScope::whole(&scope.binder)];
+        let pieces = own
+            .into_iter()
+            .chain(BookScope::written(&self.content_dir, &scope.binder))
+            .chain([scope.clone()]);
+        for piece in pieces {
+            if piece.binder == scope.binder && !choices.contains(&piece) {
+                choices.push(piece);
+            }
+        }
+        let alone = self
+            .chapters()
+            .iter()
+            .filter_map(|(name, _)| BookScope::piece_of(name))
+            .all(|piece| choices.get(1) == Some(&piece));
+        if alone && choices.len() == 2 && scope.piece.is_none() {
+            choices.truncate(1);
+        }
+        choices
+    }
+
+    pub(super) fn open_book(
+        &mut self,
+        scope: BookScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.binder.as_deref() != Some(scope.binder.as_str())
+            || self.book.as_ref().is_some_and(|page| page.scope == scope)
+            || !self.save(cx)
+        {
             return;
         }
-        let saved = match Book::load(&self.content_dir, &binder) {
+        let choices = self.book_choices(&scope);
+        let saved = match Book::load(&self.content_dir, &scope) {
             Ok(book) => book,
             Err(error) => {
                 toast::error("Couldn't open the page about this book", error, cx);
@@ -125,7 +180,8 @@ impl CodexScreen {
         self.drafting = None;
         self.menu = None;
         self.book = Some(BookPage {
-            binder,
+            scope,
+            choices,
             saved,
             fields,
             drafting: None,
@@ -145,7 +201,7 @@ impl CodexScreen {
         if book == page.saved {
             return true;
         }
-        match book.save(&self.content_dir, &page.binder) {
+        match book.save(&self.content_dir, &page.scope) {
             Ok(()) => {
                 page.saved = book;
                 cx.notify();
@@ -159,7 +215,8 @@ impl CodexScreen {
     }
 
     fn suggested(&self, page: &BookPage, cx: &App) -> Vec<Suggested> {
-        let dismissed = dismissed(&page.binder, cx);
+        let dismissed = dismissed(&page.scope, cx);
+        let guessed = self.study.guesses.get(&page.scope);
         page.empty(cx)
             .into_iter()
             .filter_map(|field| {
@@ -171,7 +228,7 @@ impl CodexScreen {
                         drafted: true,
                     });
                 }
-                let guess = self.study.guesses.iter().find(|g| g.field == field)?;
+                let guess = guessed?.guesses.iter().find(|g| g.field == field)?;
                 (!dismissed.contains(&dismissal(field, &guess.value))).then(|| Suggested {
                     field,
                     value: guess.value.clone(),
@@ -189,7 +246,7 @@ impl CodexScreen {
             .into_iter()
             .filter(|s| fields.contains(&s.field))
             .collect();
-        let binder = page.binder.clone();
+        let scope = page.scope.clone();
         for suggestion in suggested {
             let Some(page) = &mut self.book else { return };
             page.drafted.retain(|(field, _)| *field != suggestion.field);
@@ -198,10 +255,10 @@ impl CodexScreen {
                     text.update(cx, |text, cx| text.set_text(&suggestion.value, cx));
                 }
             } else if !suggestion.drafted {
-                let mut list = dismissed(&binder, cx);
+                let mut list = dismissed(&scope, cx);
                 list.push(dismissal(suggestion.field, &suggestion.value));
                 cx.update_global::<Store, _>(|store, _| {
-                    store.set_in(key::BOOK_DISMISSED, &binder, list.into());
+                    store.set_in(key::BOOK_DISMISSED, &dismissed_key(&scope), list.into());
                 });
             }
         }
@@ -209,8 +266,9 @@ impl CodexScreen {
     }
 
     fn draft_book(&mut self, cx: &mut Context<Self>) {
-        let chapters = self.chapters();
+        let mut chapters = self.chapters();
         let Some(page) = &mut self.book else { return };
+        chapters.retain(|(name, _)| page.scope.covers(name));
         let (book, asked) = (page.typed(cx), page.empty(cx));
         page.drafted.clear();
         page.drafting = Some(cx.spawn(async move |screen, cx| {
@@ -219,7 +277,7 @@ impl CodexScreen {
                 .spawn(async move { codex::chapter_openings(&read_all(chapters), DRAFT_BUDGET) })
                 .await;
             let draft = if passages.is_empty() {
-                Err("There's nothing written in this binder yet.".to_string())
+                Err("There's nothing written here yet.".to_string())
             } else {
                 crate::ai::draft_book(book, asked.clone(), passages).await
             };
@@ -333,21 +391,64 @@ impl CodexScreen {
                     .text_size(px(30.))
                     .line_height(px(38.))
                     .text_color(c.reading_foreground)
-                    .child("About this book"),
+                    .child(match &page.scope.piece {
+                        Some(piece) => format!("About {piece}"),
+                        None => "About this book".to_string(),
+                    }),
             )
             .child(
                 div()
                     .pt(px(4.))
                     .pb(px(18.))
                     .text_color(c.muted_foreground)
-                    .child(
-                        "The companion reads this before every question. Everything here is \
-                         optional.",
-                    ),
+                    .child(match &page.scope.piece {
+                        Some(piece) => format!(
+                            "The companion reads this for {piece}, instead of the page for all \
+                             of {}. Everything here is optional.",
+                            page.scope.binder
+                        ),
+                        None => "The companion reads this before every question. Everything here \
+                                 is optional."
+                            .to_string(),
+                    }),
             )
+            .children(Self::book_scopes(page, theme, cx))
             .children(self.book_help(page, &suggested, theme, cx))
             .children(rows)
             .into_any_element()
+    }
+
+    fn book_scopes(page: &BookPage, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if page.choices.len() < 2 {
+            return None;
+        }
+        let choices = page.choices.iter().enumerate().map(|(i, scope)| {
+            let on = *scope == page.scope;
+            let label = match &scope.piece {
+                Some(piece) => piece.clone(),
+                None => format!("All of {}", scope.binder),
+            };
+            let kind = if on {
+                ButtonKind::Primary
+            } else {
+                ButtonKind::Secondary
+            };
+            let scope = scope.clone();
+            button(("book-scope", i), None, label, kind, true, theme)
+                .rounded_full()
+                .on_click(cx.listener(move |screen, _, window, cx| {
+                    screen.open_book(scope.clone(), window, cx);
+                }))
+        });
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .pb(px(16.))
+                .children(choices)
+                .into_any_element(),
+        )
     }
 
     fn book_section(field: BookField, value: AnyElement, book: &Book, theme: &Theme) -> AnyElement {
@@ -472,7 +573,11 @@ impl CodexScreen {
             .filter(|s| s.drafted)
             .map(|s| s.field)
             .collect();
-        let chapters = self.study.chapters.len();
+        let chapters = self
+            .study
+            .guesses
+            .get(&page.scope)
+            .map_or(0, |guessed| guessed.chapters);
 
         let mut lines: Vec<AnyElement> = Vec::new();
         if page.drafting.is_some() {
@@ -698,12 +803,74 @@ mod tests {
             screen.settle_book(&BookField::ALL, true, cx);
             screen.back(window, cx);
             assert!(screen.book.is_none());
-            let book = Book::load(&root, "Novel").unwrap();
+            let book = Book::load(&root, &BookScope::whole("Novel")).unwrap();
             assert_eq!(book.get(BookField::PointOfView), "Third, close on her");
             assert_eq!(book.get(BookField::Tense), "Past");
             assert_eq!(book.get(BookField::Spelling), "");
-            screen.open_book(window, cx);
+            screen.open_own_book(window, cx);
             assert!(shown(screen, cx).is_empty(), "a dismissed guess stays away");
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn unrelated_pieces_in_a_binder_have_pages_of_their_own(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("CUNY/Report")).unwrap();
+        std::fs::write(dir.path().join("CUNY/Report/01.md"), CHAPTER).unwrap();
+        let diary = "I am here and my coat is wet. He sees me and I know it is my turn. She is \
+            late, my hand is cold, and I sit.";
+        std::fs::write(dir.path().join("CUNY/Diary.md"), diary).unwrap();
+        cx.update(|cx| {
+            cx.set_global(Store::default());
+            theme::refresh(cx);
+            toast::init(cx);
+        });
+        let root = dir.path().to_path_buf();
+        let library = Rc::new(Library::load(Some(&root), None, &[]));
+        let (screen, cx) = cx.add_window_view(|window, cx| {
+            let binder = Some("CUNY".into());
+            let mut screen = CodexScreen::new(root.clone(), library, binder, None, window, cx);
+            screen.opened_from("CUNY/Report/01.md".into());
+            screen
+        });
+        cx.run_until_parked();
+        let report = BookScope::piece_of("CUNY/Report/01.md").unwrap();
+        screen.update_in(cx, |screen, window, cx| {
+            screen.open_own_book(window, cx);
+            let page = screen.book.as_ref().unwrap();
+            assert_eq!(page.scope, BookScope::whole("CUNY"));
+            assert_eq!(page.choices, [BookScope::whole("CUNY"), report.clone()]);
+            let fields = |screen: &CodexScreen, cx: &App| {
+                let page = screen.book.as_ref().unwrap();
+                screen
+                    .suggested(page, cx)
+                    .iter()
+                    .map(|s| s.value.clone())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                fields(screen, cx),
+                ["British"],
+                "the two disagree on the rest"
+            );
+
+            screen.open_book(report.clone(), window, cx);
+            assert_eq!(fields(screen, cx), ["Third person", "Past", "British"]);
+            screen.settle_book(&BookField::ALL, true, cx);
+            screen.back(window, cx);
+            assert!(
+                Book::load(&root, &BookScope::whole("CUNY"))
+                    .unwrap()
+                    .is_blank()
+            );
+            assert_eq!(
+                BookScope::for_writing(&root, "CUNY/Report/01.md"),
+                Some(report)
+            );
+
+            screen.open_own_book(window, cx);
+            assert!(screen.book.as_ref().unwrap().scope.piece.is_some());
         });
         cx.run_until_parked();
     }

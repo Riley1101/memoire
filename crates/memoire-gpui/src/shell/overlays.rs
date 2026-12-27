@@ -386,6 +386,9 @@ impl Shell {
             .as_ref()
             .map(|(name, _)| memoire_core::name::title(name).to_string());
         let screen = cx.new(|cx| CodexScreen::new(root, library, binder, title, window, cx));
+        if let Some((name, _)) = &came_from {
+            screen.update(cx, |screen, _| screen.opened_from(name.clone()));
+        }
         let subscription =
             cx.subscribe_in(&screen, window, |shell, _, event, window, cx| match event {
                 CodexEvent::Close => shell.leave_codex(window, cx),

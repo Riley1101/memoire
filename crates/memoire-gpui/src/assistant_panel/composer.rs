@@ -98,7 +98,7 @@ impl AssistantPanel {
                 .map(|editor| companion::scope(editor.read(cx)))
                 .unwrap_or_default()
         };
-        let told = (!running && self.book.as_ref().is_some_and(|book| !book.is_blank()))
+        let told = (!running && self.book.as_ref().is_some_and(|(_, book)| !book.is_blank()))
             .then(|| self.render_book_link("and what you said about this book", theme, cx))
             .flatten();
         let send = div()

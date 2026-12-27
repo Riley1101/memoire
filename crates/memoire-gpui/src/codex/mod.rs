@@ -24,10 +24,10 @@ use gpui::{
     div, point, prelude::*, px,
 };
 use memoire_core::codex::{
-    self, BookGuess, Entity as Entry, EntityKind, MatchMode, NameCandidate, NearMiss,
+    self, BookGuess, BookScope, Entity as Entry, EntityKind, MatchMode, NameCandidate, NearMiss,
     WritingMentions,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -72,11 +72,17 @@ enum Menu {
 }
 
 #[derive(Default)]
+struct Guessed {
+    chapters: usize,
+    guesses: Vec<BookGuess>,
+}
+
+#[derive(Default)]
 struct Study {
     chapters: Vec<String>,
     counts: HashMap<String, Vec<usize>>,
     unknown: Vec<NameCandidate>,
-    guesses: Vec<BookGuess>,
+    guesses: HashMap<BookScope, Guessed>,
 }
 
 impl Study {
@@ -153,6 +159,7 @@ pub struct CodexScreen {
     library: Rc<Library>,
     binder: Option<String>,
     came_from: Option<String>,
+    writing: Option<String>,
     entries: Vec<Entry>,
     tab: Tab,
     search: Entity<TextField>,
@@ -204,6 +211,7 @@ impl CodexScreen {
             library,
             binder: binder.filter(|b| !b.is_empty()),
             came_from,
+            writing: None,
             entries: Vec::new(),
             tab: Tab::Sheet,
             search,
@@ -437,9 +445,13 @@ impl CodexScreen {
         cx.notify();
     }
 
+    pub fn opened_from(&mut self, writing: String) {
+        self.writing = Some(writing);
+    }
+
     pub fn show_entry(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if codex::is_book_name(path) {
-            self.open_book(window, cx);
+        if let Some(scope) = BookScope::of_page(path) {
+            self.open_book(scope, window, cx);
         } else if let Some(entry) = self.entries.iter().find(|e| e.path == path).cloned() {
             self.open_entry(&entry, window, cx);
         }
@@ -1239,10 +1251,33 @@ fn read_all(writings: Vec<(String, PathBuf)>) -> Vec<(String, String)> {
         .collect()
 }
 
+fn guesses(texts: &[(String, String)]) -> HashMap<BookScope, Guessed> {
+    let scopes: HashSet<BookScope> = texts
+        .iter()
+        .filter_map(|(name, _)| BookScope::piece_of(name))
+        .flat_map(|piece| [BookScope::whole(&piece.binder), piece])
+        .collect();
+    scopes
+        .into_iter()
+        .map(|scope| {
+            let texts: Vec<(String, String)> = texts
+                .iter()
+                .filter(|(name, _)| scope.covers(name))
+                .cloned()
+                .collect();
+            let guessed = Guessed {
+                chapters: texts.len(),
+                guesses: codex::guess_book(&texts),
+            };
+            (scope, guessed)
+        })
+        .collect()
+}
+
 fn study(entries: Vec<Entry>, texts: Vec<(String, String)>) -> Study {
     let chapters: Vec<String> = texts.iter().map(|(name, _)| name.clone()).collect();
     let unknown = codex::unknown_names(&entries, &texts, 3);
-    let guesses = codex::guess_book(&texts);
+    let guesses = guesses(&texts);
     let matrix = codex::matrix(entries, texts);
     let scenes: HashMap<&str, &HashMap<String, usize>> = matrix
         .scenes
