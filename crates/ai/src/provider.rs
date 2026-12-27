@@ -1,4 +1,4 @@
-//! OpenRouter, the one provider for now: the key in the system keychain, the
+//! OpenRouter, the one provider for now: the key kept as a secret, the
 //! switch and the model from `config.yaml`, and one-off requests that answer
 //! in text or JSON. The companion's agents reach the same key and model
 //! through [`Settings`].
@@ -7,6 +7,8 @@ use memoire_core::config::AppConfig;
 use memoire_core::secret::Secret;
 use serde::de::DeserializeOwned;
 use serde_json::json;
+use std::sync::LazyLock;
+use std::time::Duration;
 
 use crate::error::AiError;
 
@@ -15,6 +17,14 @@ const API_BASE: &str = "https://openrouter.ai/api/v1";
 pub const DEFAULT_MODEL: &str = "anthropic/claude-haiku-5.5";
 
 static API_KEY: Secret = Secret::new("openrouter_api_key");
+
+static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(120))
+        .build()
+        .unwrap_or_default()
+});
 
 pub fn load_key() -> Result<Option<String>, AiError> {
     Ok(API_KEY.load()?)
@@ -74,7 +84,7 @@ pub async fn complete(settings: &Settings, system: &str, message: &str) -> Resul
     }
     messages.push(json!({ "role": "user", "content": message }));
 
-    let res = reqwest::Client::new()
+    let res = CLIENT
         .post(format!("{API_BASE}/chat/completions"))
         .bearer_auth(&settings.api_key)
         .header("HTTP-Referer", "https://www.memoirewriter.app")

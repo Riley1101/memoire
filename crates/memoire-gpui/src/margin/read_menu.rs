@@ -7,12 +7,11 @@ use gpui::{
 };
 
 use super::*;
-use crate::companion::scope;
+use crate::companion::{KEYS_URL, explain, scope};
 use crate::icons::IconName;
 use crate::theme::{self, Theme};
 use crate::ui::{ButtonKind, Chrome, button, chip, field_well, tb_btn};
 
-const KEYS_URL: &str = "https://openrouter.ai/keys";
 const CREDITS_URL: &str = "https://openrouter.ai/settings/credits";
 
 fn doing(mode: Mode) -> &'static str {
@@ -30,28 +29,6 @@ fn notes(n: usize) -> String {
     match n {
         1 => "1 note".into(),
         n => format!("{n} notes"),
-    }
-}
-
-fn explain(problem: Problem, message: &str) -> (&'static str, String) {
-    match problem {
-        Problem::Credit => (
-            "Your OpenRouter credit has run out",
-            "Add some on OpenRouter, then read again.".into(),
-        ),
-        Problem::Key => (
-            "OpenRouter didn't take your key",
-            "It may have been deleted or mistyped. Paste a new one.".into(),
-        ),
-        Problem::Busy => (
-            "OpenRouter is busy",
-            "Nothing's wrong at your end. Try again in a moment.".into(),
-        ),
-        Problem::Offline => (
-            "Couldn't reach OpenRouter",
-            "Check your internet connection, then try again.".into(),
-        ),
-        Problem::Other => ("The reading stopped", message.to_string()),
     }
 }
 
@@ -193,7 +170,7 @@ impl Margin {
 
     fn choices(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let c = theme.colors();
-        let craft = self.craft(cx);
+        let craft = self.craft.unwrap_or(self.guess);
         let row = |id: &'static str, name: &'static str, about: &'static str| {
             let fill = c.fill;
             div()
@@ -283,10 +260,11 @@ impl Margin {
         sheet()
             .child(title("Turn on the companion"))
             .child("It reads what you ask it to and points things out. It never writes for you.")
-            .child(div().text_color(muted).child(
+            .child(div().text_color(muted).child(format!(
                 "That text goes to OpenRouter, and you pay them for what you use. Your key stays \
-                 on this computer.",
-            ))
+                 {}.",
+                memoire_core::secret::PLACE
+            )))
             .when(!has_key, |sheet| sheet.child(field_well(&self.key, theme)))
             .child(
                 div()

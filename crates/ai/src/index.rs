@@ -9,8 +9,10 @@
 //! is skipped. Search is by keyword for now; meaning-based search can join it
 //! later as a vector table beside this one.
 
-use std::path::Path;
-use std::sync::Mutex;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use memoire_core::library::discover_files;
 use rusqlite::{Connection, params};
@@ -33,14 +35,16 @@ pub struct SyncStats {
 
 impl Index {
     pub fn open(path: &Path) -> Result<Self, AiError> {
-        Self::with(Connection::open(path)?)
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        Self::with(conn)
     }
 
     pub fn in_memory() -> Result<Self, AiError> {
         Self::with(Connection::open_in_memory()?)
     }
 
-    pub fn default_path() -> Option<std::path::PathBuf> {
+    pub fn default_path() -> Option<PathBuf> {
         memoire_core::paths::config_path()
             .ok()
             .and_then(|config| Some(config.parent()?.join("ai.db")))
@@ -74,10 +78,8 @@ impl Index {
         })
     }
 
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.conn
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn conn(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn sync_dir(&self, content_dir: &Path) -> Result<SyncStats, AiError> {
@@ -94,22 +96,21 @@ impl Index {
             self.put(&file.name, file.last_modified, &text)?;
             stats.read += 1;
         }
-        for name in known.keys() {
-            if !files.iter().any(|f| &f.name == name) {
-                self.remove(name)?;
-                stats.removed += 1;
-            }
+        let present: HashSet<&str> = files.iter().map(|file| file.name.as_str()).collect();
+        for name in known.keys().filter(|name| !present.contains(name.as_str())) {
+            self.remove(name)?;
+            stats.removed += 1;
         }
         Ok(stats)
     }
 
-    fn known(&self) -> Result<std::collections::HashMap<String, u64>, AiError> {
+    fn known(&self) -> Result<HashMap<String, u64>, AiError> {
         let conn = self.conn();
         let mut stmt = conn.prepare("SELECT name, modified FROM writings")?;
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
         })?;
-        let mut known = std::collections::HashMap::new();
+        let mut known = HashMap::new();
         for row in rows {
             let (name, modified) = row?;
             known.insert(name, u64::try_from(modified).unwrap_or_default());
@@ -144,9 +145,11 @@ impl Index {
     }
 
     pub fn remove(&self, name: &str) -> Result<(), AiError> {
-        let conn = self.conn();
-        conn.execute("DELETE FROM passages WHERE name = ?1", params![name])?;
-        conn.execute("DELETE FROM writings WHERE name = ?1", params![name])?;
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM passages WHERE name = ?1", params![name])?;
+        tx.execute("DELETE FROM writings WHERE name = ?1", params![name])?;
+        tx.commit()?;
         Ok(())
     }
 

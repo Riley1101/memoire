@@ -1,5 +1,6 @@
 use super::*;
 use gpui::{TestAppContext, VisualTestContext};
+use memoire_ai::FixKind;
 
 const TEXT: &str = "Their was a map.\n\nNobody read the map.";
 

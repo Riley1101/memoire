@@ -39,11 +39,11 @@ pub fn place(pane: f32, width: PageWidth, padding: f32) -> Place {
 
 pub fn stack(wanted: &[(f32, f32)], lit: Option<usize>) -> Vec<f32> {
     let mut tops: Vec<f32> = wanted.iter().map(|(top, _)| *top).collect();
-    let pinned = lit.unwrap_or(0);
+    let pinned = lit.unwrap_or(0).min(tops.len().saturating_sub(1));
     for i in pinned + 1..tops.len() {
         tops[i] = tops[i].max(tops[i - 1] + wanted[i - 1].1 + GAP);
     }
-    for i in (0..pinned.min(tops.len())).rev() {
+    for i in (0..pinned).rev() {
         tops[i] = tops[i].min(tops[i + 1] - wanted[i].1 - GAP);
     }
     tops
@@ -73,5 +73,6 @@ mod tests {
         assert_eq!(stack(&wanted, None), [100., 192., 284., 500.]);
         assert_eq!(stack(&wanted, Some(2)), [-64., 28., 120., 500.]);
         assert!(stack(&[], Some(0)).is_empty());
+        assert_eq!(stack(&[(10., 80.)], Some(4)), [10.]);
     }
 }

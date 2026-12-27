@@ -14,16 +14,12 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, div, prelude::*,
     px,
 };
-use memoire_ai::index::Index;
-use memoire_ai::{
-    AgentEvent, AgentRequest, Assistant, FixKind, MarginNote, MechanicalFix, Mode, NoteKind,
-    Passage,
-};
+use memoire_ai::{AgentEvent, AgentRequest, Assistant, MarginNote, MechanicalFix, Mode, Passage};
 use memoire_core::codex;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::companion::{self, AROUND_CARET, preview, snapshot};
+use crate::companion::{self, AROUND_CARET, fix_label, note_label, preview, snapshot};
 use crate::editor::EditorView;
 use crate::library::head;
 use crate::scene_panel;
@@ -34,6 +30,7 @@ use crate::ui::field::{FieldEvent, TextField};
 use crate::ui::{ButtonKind, Chrome, button, field_well};
 
 const NEAR_BOTTOM: f32 = 48.;
+
 pub enum AssistantEvent {
     OpenWriting(String),
     OpenEntry(String),
@@ -97,9 +94,10 @@ impl Conversation {
                         .push(Item::Status("Nothing to point out.".into()));
                 }
             }
-            AgentEvent::Error { message, .. } => {
+            AgentEvent::Error { message, problem } => {
                 self.running = None;
-                self.items.push(Item::Error(message));
+                let (what, why) = companion::explain(problem, &message);
+                self.items.push(Item::Error(format!("{what}. {why}")));
             }
         }
     }
@@ -125,25 +123,6 @@ impl Focusable for AssistantPanel {
     }
 }
 
-fn note_label(kind: NoteKind) -> &'static str {
-    match kind {
-        NoteKind::Question => "Question",
-        NoteKind::Observation => "Observation",
-        NoteKind::Continuity => "Continuity",
-        NoteKind::Craft => "Craft",
-        NoteKind::Argument => "Argument",
-    }
-}
-
-fn fix_label(kind: FixKind) -> &'static str {
-    match kind {
-        FixKind::Spelling => "Spelling",
-        FixKind::Grammar => "Grammar",
-        FixKind::Punctuation => "Punctuation",
-        FixKind::Citation => "Citation",
-    }
-}
-
 impl AssistantPanel {
     pub fn new(content_dir: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| TextField::new("Ask about this writing", cx));
@@ -152,10 +131,7 @@ impl AssistantPanel {
             FieldEvent::Cancel => cx.emit(AssistantEvent::Leave),
             _ => {}
         });
-        let assistant = match (content_dir, Index::default_path()) {
-            (Some(dir), Some(index)) => Assistant::default().with_library(dir, index),
-            _ => Assistant::default(),
-        };
+        let assistant = companion::assistant(content_dir);
         Self {
             assistant,
             name: String::new(),

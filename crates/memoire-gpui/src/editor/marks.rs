@@ -100,6 +100,11 @@ impl EditorView {
             .collect()
     }
 
+    fn marked_text(&self, id: BlockId) -> Option<String> {
+        let block = self.block(id).filter(|block| block.kind.holds_text())?;
+        Some(text::engine_text(block).unwrap_or_default())
+    }
+
     fn put_mark(&mut self, words: String, block: BlockId, range: Range<usize>) -> u64 {
         self.follow_marks();
         self.marks.next += 1;
@@ -196,6 +201,26 @@ impl EditorView {
         Some((rank, mark.range.start))
     }
 
+    pub fn marks_in_order(&self) -> Vec<u64> {
+        if self.marks.marks.is_empty() {
+            return Vec::new();
+        }
+        let rank: HashMap<BlockId, usize> = text_blocks(self.editor.document())
+            .into_iter()
+            .enumerate()
+            .map(|(rank, block)| (block, rank))
+            .collect();
+        let mut placed: Vec<_> = self
+            .marks
+            .marks
+            .iter()
+            .filter(|mark| !mark.gone)
+            .filter_map(|mark| Some((*rank.get(&mark.block)?, mark.range.start, mark.id)))
+            .collect();
+        placed.sort_unstable();
+        placed.into_iter().map(|(.., id)| id).collect()
+    }
+
     pub fn mark_bounds(&self, id: u64) -> Option<Bounds<Pixels>> {
         let laid = self.marks.laid.borrow();
         let (layout, range, bounds) = laid.get(&id)?;
@@ -268,15 +293,22 @@ impl EditorView {
             self.marks.texts.clear();
             return;
         }
-        let now = self.marked_texts();
-        let text_of: HashMap<BlockId, &str> =
-            now.iter().map(|(id, text)| (*id, text.as_str())).collect();
+        let mut marks = std::mem::take(&mut self.marks.marks);
         let before = std::mem::take(&mut self.marks.texts);
-        for mark in &mut self.marks.marks {
-            let here = text_of.get(&mark.block).copied();
+        let mut now: HashMap<BlockId, String> = HashMap::new();
+        for mark in &marks {
+            if !now.contains_key(&mark.block)
+                && let Some(text) = self.marked_text(mark.block)
+            {
+                now.insert(mark.block, text);
+            }
+        }
+        let mut everywhere: Option<Vec<(BlockId, String)>> = None;
+        for mark in &mut marks {
+            let here = now.get(&mark.block);
             if mark.words.is_empty() {
                 if here.is_none()
-                    && let Some((first, _)) = now.first()
+                    && let Some(first) = text_blocks(self.editor.document()).first()
                 {
                     mark.block = *first;
                 }
@@ -292,7 +324,8 @@ impl EditorView {
                     continue;
                 }
             }
-            let found = now
+            let found = everywhere
+                .get_or_insert_with(|| self.marked_texts())
                 .iter()
                 .find_map(|(block, text)| Some((*block, occurrences(text, &mark.words).pop()?)));
             mark.gone = found.is_none();
@@ -301,12 +334,21 @@ impl EditorView {
                 mark.range = range;
             }
         }
-        self.marks.texts = self
-            .marks
-            .marks
+        let texts = marks
             .iter()
-            .filter_map(|mark| Some((mark.block, (*text_of.get(&mark.block)?).to_string())))
+            .filter_map(|mark| {
+                let text = now.get(&mark.block).cloned().or_else(|| {
+                    let (_, text) = everywhere
+                        .as_ref()?
+                        .iter()
+                        .find(|(block, _)| *block == mark.block)?;
+                    Some(text.clone())
+                })?;
+                Some((mark.block, text))
+            })
             .collect();
+        self.marks.texts = texts;
+        self.marks.marks = marks;
     }
 
     pub(super) fn marks_in(

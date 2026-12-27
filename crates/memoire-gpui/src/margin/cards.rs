@@ -6,10 +6,10 @@ use gpui::{
     AnyElement, AvailableSpace, Bounds, FontWeight, IntoElement, MouseButton, SharedString, Window,
     canvas, div, point, px, size,
 };
-use memoire_ai::{FixKind, NoteKind};
 
 use super::place::{CARD, EDGE, Place, place, stack};
 use super::*;
+use crate::companion::{fix_label, note_label};
 use crate::theme::{self, Theme};
 use crate::ui::{ButtonKind, Chrome, button};
 
@@ -17,19 +17,8 @@ const DOT: f32 = 24.;
 
 fn label(remark: &Remark) -> &'static str {
     match remark {
-        Remark::Note(note) => match note.kind {
-            NoteKind::Question => "Question",
-            NoteKind::Observation => "Observation",
-            NoteKind::Continuity => "Continuity",
-            NoteKind::Craft => "Craft",
-            NoteKind::Argument => "Argument",
-        },
-        Remark::Fix(fix) => match fix.kind {
-            FixKind::Spelling => "Spelling",
-            FixKind::Grammar => "Grammar",
-            FixKind::Punctuation => "Punctuation",
-            FixKind::Citation => "Citation",
-        },
+        Remark::Note(note) => note_label(note.kind),
+        Remark::Fix(fix) => fix_label(fix.kind),
         Remark::Question(_) => "Question",
         Remark::Overall(_) => "Overall",
     }

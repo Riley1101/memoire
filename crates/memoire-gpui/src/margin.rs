@@ -17,12 +17,12 @@ use gpui::{
     App, AppContext, Context, Entity, EventEmitter, Focusable, Global, Pixels, Point, Subscription,
     Task, Window, prelude::*,
 };
-use memoire_ai::index::Index;
 use memoire_ai::notes::{NoteStore, Remark, SavedNote, SavedNotes};
 use memoire_ai::{AgentEvent, AgentRequest, Assistant, Mode, Problem};
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
-use crate::companion::{settings, snapshot};
+use crate::companion::{self, settings, snapshot};
 use crate::editor::{EditorView, MarkHit, Saved};
 use crate::toast::{self, Toast};
 use crate::ui::field::{FieldEvent, TextField};
@@ -88,6 +88,7 @@ pub struct Margin {
     popup: Option<Popup>,
     popup_closed_at: Option<Point<Pixels>>,
     craft: Option<Mode>,
+    guess: Mode,
     last_mode: Mode,
     key: Entity<TextField>,
     hidden: bool,
@@ -141,8 +142,11 @@ fn craft_for(text: &str, screenplay: bool) -> Mode {
     if screenplay {
         return Mode::Story;
     }
-    let cites = regex::Regex::new(r"\([^()]*\b(1[5-9]|20)\d\d[a-z]?\)|\[\d{1,3}\]")
-        .is_ok_and(|cite| cite.find_iter(text).count() >= 2);
+    static CITE: LazyLock<Option<regex::Regex>> =
+        LazyLock::new(|| regex::Regex::new(r"\([^()]*\b(1[5-9]|20)\d\d[a-z]?\)|\[\d{1,3}\]").ok());
+    let cites = CITE
+        .as_ref()
+        .is_some_and(|cite| cite.find_iter(text).count() >= 2);
     if cites {
         return Mode::Essay;
     }
@@ -187,10 +191,7 @@ impl Margin {
                 _ => cx.notify(),
             }),
         ];
-        let assistant = match (content_dir, Index::default_path()) {
-            (Some(dir), Some(index)) => Assistant::default().with_library(dir, index),
-            _ => Assistant::default(),
-        };
+        let assistant = companion::assistant(content_dir);
         let mut margin = Self {
             name,
             editor,
@@ -203,6 +204,7 @@ impl Margin {
             popup: None,
             popup_closed_at: None,
             craft: None,
+            guess: Mode::Story,
             last_mode: Mode::Proofread,
             key,
             hidden: false,
@@ -272,14 +274,12 @@ impl Margin {
     }
 
     fn shown(&self, cx: &App) -> Vec<u64> {
-        let editor = self.editor.read(cx);
-        let mut placed: Vec<_> = self
-            .notes
-            .iter()
-            .filter_map(|note| Some((editor.mark_place(note.id)?, note.id)))
-            .collect();
-        placed.sort_unstable();
-        placed.into_iter().map(|(_, id)| id).collect()
+        if self.notes.is_empty() {
+            return Vec::new();
+        }
+        let mut shown = self.editor.read(cx).marks_in_order();
+        shown.retain(|id| self.notes.iter().any(|note| note.id == *id));
+        shown
     }
 
     fn choose(&mut self, id: Option<u64>, cx: &mut Context<Self>) {
@@ -392,11 +392,10 @@ impl Margin {
             .map(|note| &note.remark)
     }
 
-    fn craft(&self, cx: &App) -> Mode {
-        self.craft.unwrap_or_else(|| {
-            let editor = self.editor.read(cx);
-            craft_for(&editor.plain_text(), editor.is_screenplay())
-        })
+    fn offer_readings(&mut self, cx: &App) {
+        let editor = self.editor.read(cx);
+        self.guess = craft_for(&editor.plain_text(), editor.is_screenplay());
+        self.popup = Some(Popup::Choose);
     }
 
     pub fn read(&mut self, mode: Mode, cx: &mut Context<Self>) {
@@ -551,14 +550,14 @@ impl Margin {
         if let Some(sync) = crate::sync::sync(cx) {
             sync.update(cx, |sync, cx| sync.set_ai_enabled(true, cx));
         }
-        self.popup = Some(Popup::Choose);
+        self.offer_readings(cx);
         self.editor.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
     fn open_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if crate::ai::available(cx) {
-            self.popup = Some(Popup::Choose);
+            self.offer_readings(cx);
         } else {
             self.set_up(window, cx);
         }

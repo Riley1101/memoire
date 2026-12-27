@@ -10,6 +10,7 @@ license = "MIT"
 [features]
 default = ["desktop"]
 desktop = [
+    "dep:memoire-core",
     "memoire-core/desktop",
     "dep:adk-rust",
     "dep:tokio",
@@ -26,7 +27,7 @@ workspace = true
 
 [dependencies]
 serde.workspace = true
-memoire-core.workspace = true
+memoire-core = { workspace = true, optional = true }
 
 adk-rust = { version = "3.1.0", default-features = false, features = ["agents", "models", "openrouter", "runner", "sessions", "tools"], optional = true }
 tokio = { version = "1.47.1", features = ["rt-multi-thread", "sync"], optional = true }

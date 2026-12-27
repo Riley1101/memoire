@@ -11,7 +11,7 @@ pub enum AiError {
     #[error("No OpenRouter API key is set.")]
     MissingKey,
 
-    #[error("Keychain error: {0}")]
+    #[error("Couldn't reach the saved key: {0}")]
     Keyring(#[from] memoire_core::secret::SecretError),
 
     #[error("Network error: {0}")]

@@ -1,12 +1,13 @@
 //! The AI pane: turning the assistant on, the OpenRouter key and the model.
-//! The key goes to the system keychain, never to a file; the switch and the
-//! model are saved in `config.yaml` under the names 0.3 used.
+//! The key is kept by `memoire_core::secret`, never in `config.yaml`;
+//! the switch and the model are saved there under the names 0.3 used.
 
 use super::sync::field_box;
 use super::*;
+use crate::companion::KEYS_URL;
 use memoire_ai::provider;
+use memoire_core::secret::PLACE;
 
-const KEYS_URL: &str = "https://openrouter.ai/keys";
 const MODELS_URL: &str = "https://openrouter.ai/models";
 
 impl SettingsScreen {
@@ -58,10 +59,9 @@ impl SettingsScreen {
             }));
 
         let status = if has_key {
-            "A key is saved in your system keychain. Paste a new one to replace it."
+            format!("A key is saved {PLACE}. Paste a new one to replace it.")
         } else {
-            "Memoire sends requests to OpenRouter with your own key. It's kept in your \
-             system keychain, never in a file."
+            format!("Memoire sends requests to OpenRouter with your own key. It's kept {PLACE}.")
         };
         let mut key_buttons = div().flex().items_center().gap(px(8.)).child(
             button(
@@ -91,7 +91,7 @@ impl SettingsScreen {
         let model_changed = typed_model != saved_model;
 
         let mut out = vec![
-            group_head(theme, "Assistant").into_any_element(),
+            group_head(theme, "Companion").into_any_element(),
             inset_group(
                 theme,
                 [inset_row(theme)
@@ -99,9 +99,10 @@ impl SettingsScreen {
                         theme,
                         "Use AI",
                         Some(
-                            "The codex can fill in a sheet from what you've written, and the \
-                             scene panel can check a scene against your codex. Nothing is sent \
-                             anywhere while this is off.",
+                            "The companion reads what you ask it to and leaves notes in the \
+                             margin. The codex can fill in a sheet from what you've written and \
+                             check a scene against it. Nothing is sent anywhere while this is \
+                             off.",
                         ),
                     ))
                     .child(toggle)
@@ -118,7 +119,7 @@ impl SettingsScreen {
                         .flex_col()
                         .items_stretch()
                         .gap(px(8.))
-                        .child(row_label(theme, "API key", Some(status)))
+                        .child(row_label(theme, "API key", Some(&status)))
                         .child(
                             div()
                                 .flex()
@@ -154,8 +155,8 @@ impl SettingsScreen {
                             theme,
                             "Model",
                             Some(
-                                "Any model id from openrouter.ai/models, such as \
-                                 openai/gpt-4o-mini. Leave it empty for the default.",
+                                "Any model id from openrouter.ai/models. Leave it empty for \
+                                 the default.",
                             ),
                         ))
                         .child(
