@@ -439,7 +439,8 @@ impl Render for AssistantPanel {
                     .flex_col()
                     .gap(px(8.))
                     .p(px(12.))
-                    .when(stripped, |talk| talk.pt(px(4.)))
+                    .pt(px(4.))
+                    .when(!stripped, |talk| talk.mt(px(8.)))
                     .children(blocks)
                     .when(empty && ready, |talk| {
                         talk.justify_end().child(
