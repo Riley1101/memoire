@@ -1,20 +1,30 @@
 //! The AI pane: turning the assistant on, who answers (OpenRouter with a key,
-//! or the writer's own Claude Code) and the settings of the one chosen. Claude
-//! Code has no "Sign out" here: that would sign the writer out of it everywhere.
+//! or a program the writer already has: Claude Code or OpenAI Codex) and the
+//! settings of the one chosen. Those programs have no "Sign out" here: that
+//! would sign the writer out of them everywhere. Which models there are is what
+//! the program says, and OpenAI Codex can be left to choose for itself.
 //! The key is kept by `memoire_core::secret`, never in `config.yaml`;
 //! the switch and the model are saved there under the names 0.3 used. What it
 //! has cost so far comes last (`usage.rs`).
 
 use super::sync::field_box;
 use super::*;
-use crate::claude::{INSTALL_URL, plan_name};
 use crate::companion::KEYS_URL;
-use memoire_ai::claude::{self, Status};
-use memoire_ai::provider;
+use crate::local_ai::{LocalAi, plan_name};
+use crate::ui::{menu, menu_item, menu_rule};
+use gpui::{MouseButton, MouseDownEvent, Pixels, Point, anchored, deferred};
+use memoire_ai::local::{Model, Status};
+use memoire_ai::{Local, claude, provider};
 use memoire_core::config::AiProvider;
 use memoire_core::secret::PLACE;
 
 const MODELS_URL: &str = "https://openrouter.ai/models";
+
+#[derive(Default)]
+pub(super) struct ModelMenu {
+    open: bool,
+    closed_at: Option<Point<Pixels>>,
+}
 
 impl SettingsScreen {
     pub(super) fn save_ai_key(&mut self, cx: &mut Context<Self>) {
@@ -53,24 +63,21 @@ impl SettingsScreen {
             return self.usage_section(theme, cx);
         };
         let config = sync.read(cx).config.clone();
-        let enabled = config.as_ref().is_some_and(|c| c.ai_enabled);
+        let enabled = config.is_some_and(|c| c.ai_enabled);
         let answers = crate::ai::answers(cx);
-        let claude_model = config
-            .and_then(|c| c.claude_model)
-            .unwrap_or_else(|| claude::DEFAULT_MODEL.to_string());
         let engine = |label: &'static str, engine: AiProvider| {
             seg_button(label, answers == engine, theme)
                 .child(label)
                 .on_click(cx.listener(move |screen, _, _, cx| {
                     screen.with_sync(cx, |sync, cx| sync.set_ai_provider(engine, cx));
-                    if engine == AiProvider::Claude {
-                        crate::claude::look(cx);
-                    }
+                    screen.models = ModelMenu::default();
+                    crate::local_ai::look(engine, cx);
                 }))
         };
         let engines = segmented(theme)
             .child(engine("OpenRouter", AiProvider::OpenRouter))
-            .child(engine("Claude Code", AiProvider::Claude));
+            .child(engine("Claude Code", AiProvider::Claude))
+            .child(engine("OpenAI Codex", AiProvider::Codex));
 
         let toggle =
             switch("switch-ai", enabled, theme).on_click(cx.listener(move |screen, _, _, cx| {
@@ -124,7 +131,7 @@ impl SettingsScreen {
                         .child(row_label(
                             theme,
                             "Runs on",
-                            Some("Pay as you go, or use your own Claude plan."),
+                            Some("Pay as you go, or use the Claude or ChatGPT plan you have."),
                         ))
                         .child(engines)
                         .into_any_element(),
@@ -143,9 +150,9 @@ impl SettingsScreen {
             )
             .into_any_element(),
         ];
-        match answers {
-            AiProvider::OpenRouter => out.extend(self.open_router_rows(enabled, theme, cx)),
-            AiProvider::Claude => out.extend(Self::claude_rows(enabled, &claude_model, theme, cx)),
+        match Local::of(answers) {
+            None => out.extend(self.open_router_rows(enabled, theme, cx)),
+            Some(which) => out.extend(self.local_rows(which, enabled, theme, cx)),
         }
         out.extend(self.usage_section(theme, cx));
         out
@@ -290,16 +297,16 @@ impl SettingsScreen {
         out
     }
 
-    fn not_ready(why: &'static str, theme: &Theme) -> AnyElement {
+    fn not_ready(why: impl Into<gpui::SharedString>, theme: &Theme) -> AnyElement {
         div()
             .mt(px(8.))
             .meta(theme)
             .text_color(theme.colors().muted_foreground)
-            .child(why)
+            .child(why.into())
             .into_any_element()
     }
 
-    fn claude_state(theme: &Theme, cx: &Context<Self>) -> AnyElement {
+    fn local_state(which: Local, theme: &Theme, cx: &Context<Self>) -> AnyElement {
         let c = theme.colors();
         let row = |dot: gpui::Rgba, title: &str, hint: &str| {
             inset_row(theme).child(
@@ -323,17 +330,18 @@ impl SettingsScreen {
                     ),
             )
         };
-        let Some(claude) = crate::claude::claude(cx) else {
-            return row(c.placeholder, "Claude Code can't be used now", "").into_any_element();
+        let Some(ai) = crate::local_ai::get(which, cx) else {
+            return row(c.placeholder, &format!("{which} can't be used now"), "")
+                .into_any_element();
         };
         let again = |kind: ButtonKind| {
-            let claude = claude.clone();
-            button("claude-check", None, "Check again", kind, true, theme)
-                .on_click(move |_, _, cx| claude.update(cx, crate::claude::Claude::check))
+            let ai = ai.clone();
+            button("local-check", None, "Check again", kind, true, theme)
+                .on_click(move |_, _, cx| ai.update(cx, LocalAi::check))
         };
-        let state = claude.read(cx);
+        let state = ai.read(cx);
         if state.is_signing_in() {
-            let (page, stop) = (state.page.clone(), claude.clone());
+            let (page, stop) = (state.page.clone(), ai.clone());
             return row(
                 c.warning,
                 "Waiting for your browser…",
@@ -341,7 +349,7 @@ impl SettingsScreen {
             )
             .child(
                 button(
-                    "claude-page",
+                    "local-page",
                     None,
                     "Open again",
                     ButtonKind::Secondary,
@@ -354,21 +362,21 @@ impl SettingsScreen {
             )
             .child(
                 button(
-                    "claude-cancel",
+                    "local-cancel",
                     None,
                     "Cancel",
                     ButtonKind::Ghost,
                     true,
                     theme,
                 )
-                .on_click(move |_, _, cx| stop.update(cx, crate::claude::Claude::cancel)),
+                .on_click(move |_, _, cx| stop.update(cx, LocalAi::cancel)),
             )
             .into_any_element();
         }
         if state.is_checking() {
             return row(
                 c.placeholder,
-                "Looking for Claude Code…",
+                &format!("Looking for {which}…"),
                 "This takes a moment.",
             )
             .into_any_element();
@@ -377,55 +385,54 @@ impl SettingsScreen {
             None => row(
                 c.placeholder,
                 "Not checked yet",
-                "Memoire hasn't looked for Claude Code.",
+                &format!("Memoire hasn't looked for {which}."),
             )
             .child(again(ButtonKind::Secondary)),
-            Some(Err(error)) => row(c.warning, "Couldn't check Claude Code", error)
+            Some(Err(error)) => row(c.warning, &format!("Couldn't check {which}"), error)
                 .child(again(ButtonKind::Secondary)),
             Some(Ok(Status::Missing)) => row(
                 c.placeholder,
-                "Claude Code isn't installed",
-                "Install it from Anthropic, then come back and check again.",
+                &format!("{which} isn't installed"),
+                &format!("Install it from {}, then come back and check again.", which.maker()),
             )
             .child(
                 button(
-                    "claude-install",
+                    "local-install",
                     Some(IconName::ExternalLink),
                     "How to install",
                     ButtonKind::Secondary,
                     true,
                     theme,
                 )
-                .on_click(|_, _, cx| cx.open_url(INSTALL_URL)),
+                .on_click(move |_, _, cx| cx.open_url(which.install_url())),
             )
             .child(again(ButtonKind::Ghost)),
             Some(Ok(Status::Old)) => row(
                 c.warning,
-                "Claude Code needs an update",
-                "Run “claude update” in a terminal, then check again.",
+                &format!("{which} needs an update"),
+                &format!("Run “{}” in a terminal, then check again.", which.update_command()),
             )
             .child(again(ButtonKind::Secondary)),
             Some(Ok(Status::SignedOut)) => {
-                let claude = claude.clone();
+                let ai = ai.clone();
                 row(
                     c.warning,
                     "Not signed in",
-                    "Opens your browser to sign in with Anthropic. Memoire never sees your \
-                     password or login.",
+                    &format!("Opens your browser to sign in with {}. Memoire never sees your password or login.", which.maker()),
                 )
                 .child(
                     button(
-                        "claude-sign-in",
+                        "local-sign-in",
                         None,
                         "Sign in",
                         ButtonKind::Primary,
                         true,
                         theme,
                     )
-                    .on_click(move |_, _, cx| claude.update(cx, crate::claude::Claude::sign_in)),
+                    .on_click(move |_, _, cx| ai.update(cx, LocalAi::sign_in)),
                 )
             }
-            Some(Ok(Status::Ready { email, plan })) => {
+            Some(Ok(Status::Ready { email, plan, .. })) => {
                 let plan = plan.as_deref().map(plan_name);
                 let who: Vec<String> = email.clone().into_iter().chain(plan).collect();
                 row(c.success, "Signed in", &who.join(" · ")).child(again(ButtonKind::Ghost))
@@ -434,52 +441,138 @@ impl SettingsScreen {
         .into_any_element()
     }
 
-    fn claude_rows(
+    fn chosen_model(&self, which: Local, cx: &Context<Self>) -> String {
+        let config = self.sync.as_ref().and_then(|s| s.read(cx).config.clone());
+        let chosen = config.and_then(|c| match which {
+            Local::Claude => c.claude_model,
+            Local::Codex => c.codex_model,
+        });
+        chosen.unwrap_or_else(|| match which {
+            Local::Claude => claude::DEFAULT_MODEL.to_string(),
+            Local::Codex => String::new(),
+        })
+    }
+
+    fn choose_model(&mut self, which: Local, model: &str, cx: &mut Context<Self>) {
+        self.models.open = false;
+        self.with_sync(cx, |sync, cx| match which {
+            Local::Claude => sync.set_claude_model(model, cx),
+            Local::Codex => {
+                sync.set_codex_model((!model.is_empty()).then(|| model.to_string()), cx);
+            }
+        });
+        cx.notify();
+    }
+
+    fn model_row(
+        &self,
+        which: Local,
+        models: &[Model],
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let chosen = self.chosen_model(which, cx);
+        let listed = models.iter().find(|model| model.id == chosen);
+        let (name, about) = match listed {
+            Some(model) => (model.name.clone(), model.about.clone()),
+            None if chosen.is_empty() => (
+                "Codex decides".to_string(),
+                "The model you use in OpenAI Codex, or its default.".to_string(),
+            ),
+            None => (
+                chosen.clone(),
+                format!("{which} doesn't list this one. It may not answer."),
+            ),
+        };
+        let button = button(
+            "local-model",
+            Some(IconName::ChevronDown),
+            name,
+            ButtonKind::Secondary,
+            true,
+            theme,
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|screen, event: &MouseDownEvent, _, cx| {
+                if screen.models.closed_at.take() != Some(event.position) {
+                    screen.models.open = !screen.models.open;
+                    cx.notify();
+                }
+            }),
+        );
+        let list = self.models.open.then(|| {
+            let item = |id: String, name: String| {
+                let tick = if id == chosen { "✓" } else { "" };
+                let key = gpui::SharedString::from(format!("model-{id}"));
+                menu_item(key, name, tick, false, theme).on_click(
+                    cx.listener(move |screen, _, _, cx| screen.choose_model(which, &id, cx)),
+                )
+            };
+            let own = (which == Local::Codex).then(|| {
+                div()
+                    .child(item(String::new(), "Codex decides".into()))
+                    .child(menu_rule(theme))
+            });
+            let list = menu(theme)
+                .id("model-menu")
+                .occlude()
+                .max_h(px(320.))
+                .overflow_y_scroll()
+                .on_mouse_down_out(cx.listener(|screen, event: &MouseDownEvent, _, cx| {
+                    screen.models = ModelMenu {
+                        open: false,
+                        closed_at: Some(event.position),
+                    };
+                    cx.notify();
+                }))
+                .children(own)
+                .children(
+                    models
+                        .iter()
+                        .map(|model| item(model.id.clone(), model.name.clone())),
+                );
+            div().absolute().top(px(34.)).left_0().child(
+                deferred(anchored().snap_to_window_with_margin(px(8.)).child(list))
+                    .with_priority(1),
+            )
+        });
+        inset_row(theme)
+            .child(row_label(theme, "Model", Some(&about)))
+            .child(div().flex_none().relative().child(button).children(list))
+            .into_any_element()
+    }
+
+    fn local_rows(
+        &self,
+        which: Local,
         enabled: bool,
-        model: &str,
         theme: &Theme,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
-        let mut models = segmented(theme);
-        for (id, name) in claude::MODELS {
-            models = models.child(seg_button(id, model == id, theme).child(name).on_click(
-                cx.listener(move |screen, _, _, cx| {
-                    screen.with_sync(cx, |sync, cx| sync.set_claude_model(id, cx));
-                }),
-            ));
+        let mut rows = vec![Self::local_state(which, theme, cx)];
+        let status = crate::local_ai::get(which, cx).and_then(|ai| ai.read(cx).status.clone());
+        if let Some(Ok(Status::Ready { models, .. })) = status {
+            rows.push(self.model_row(which, &models, theme, cx));
         }
-        let mut rows = vec![Self::claude_state(theme, cx)];
-        if crate::ai::ready(AiProvider::Claude, cx) {
-            rows.push(
-                inset_row(theme)
-                    .child(row_label(
-                        theme,
-                        "Model",
-                        Some("Haiku is quick and light on your plan. Opus reads most closely."),
-                    ))
-                    .child(models)
-                    .into_any_element(),
-            );
-        }
+        let used = format!(
+            "What you send goes to {} through {which} on this computer, and counts toward your {} \
+             plan's limits.",
+            which.maker(),
+            which.account(),
+        );
         rows.push(
             inset_row(theme)
-                .child(row_label(
-                    theme,
-                    "What's used",
-                    Some(
-                        "What you send goes to Anthropic through Claude Code on this computer, \
-                         and counts toward your Claude plan's limits.",
-                    ),
-                ))
+                .child(row_label(theme, "What's used", Some(&used)))
                 .into_any_element(),
         );
         let mut out = vec![
-            group_head(theme, "Claude Code").into_any_element(),
+            group_head(theme, which.name()).into_any_element(),
             inset_group(theme, rows).into_any_element(),
         ];
-        if enabled && !crate::ai::ready(AiProvider::Claude, cx) {
+        if enabled && !crate::local_ai::ready(which, cx) {
             out.push(Self::not_ready(
-                "AI is on, but Claude Code isn't ready yet: see above.",
+                format!("AI is on, but {which} isn't ready yet: see above."),
                 theme,
             ));
         }
@@ -490,7 +583,7 @@ impl SettingsScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::claude::Claude;
+    use crate::local_ai::{self, signed_in};
     use gpui::TestAppContext;
     use memoire_core::config::AppConfig;
 
@@ -501,40 +594,63 @@ mod tests {
             theme::refresh(cx);
             crate::toast::init(cx);
         });
-        let ready = Status::Ready {
-            email: None,
-            plan: Some("max".into()),
-        };
-        let states = [
-            Claude::default(),
-            Claude::waiting(),
-            Claude::found(Status::Missing),
-            Claude::found(Status::Old),
-            Claude::found(Status::SignedOut),
-            Claude::found(ready),
-        ];
-        for (i, state) in states.into_iter().enumerate() {
-            cx.update(|cx| {
-                let mut config = AppConfig::in_dir(std::path::Path::new("/none"));
-                let claude = i > 0;
-                config.ai_provider = claude.then_some(AiProvider::Claude);
-                crate::sync::pretend(config, cx);
-                crate::claude::pretend(state, cx);
-            });
-            let (screen, cx) = cx.add_window_view(|_, cx| {
-                let mut screen = SettingsScreen::new(None, None, WeakEntity::new_invalid(), cx);
-                screen.pane = Pane::Ai;
-                screen
-            });
-            cx.run_until_parked();
-            let parts = screen.update(cx, |s, cx| s.ai_pane(&theme::theme(cx), cx).len());
-            assert_eq!(parts, 6);
-            let on = screen.update(cx, |_, cx| {
-                let theme = theme::theme(cx);
-                SettingsScreen::claude_rows(true, "haiku", &theme, cx).len()
-            });
-            let ready = i == 5 || (i == 0 && memoire_ai::claude::program().is_some());
-            assert_eq!(on, if ready { 2 } else { 3 }, "it says when it can't run");
+        for (provider, which) in [
+            (AiProvider::Claude, Local::Claude),
+            (AiProvider::Codex, Local::Codex),
+        ] {
+            let states = [
+                (LocalAi::unknown(which), false),
+                (LocalAi::waiting(which), false),
+                (LocalAi::found(which, Status::Missing), false),
+                (LocalAi::found(which, Status::Old), false),
+                (LocalAi::found(which, Status::SignedOut), false),
+                (LocalAi::found(which, signed_in(Some("max"))), true),
+            ];
+            for (state, ready) in states {
+                let known = state.status.is_some();
+                cx.update(|cx| {
+                    let mut config = AppConfig::in_dir(std::path::Path::new("/none"));
+                    config.ai_provider = Some(provider);
+                    crate::sync::pretend(config, cx);
+                    local_ai::pretend(state, cx);
+                });
+                let (screen, cx) = cx.add_window_view(|_, cx| {
+                    let mut screen = SettingsScreen::new(None, None, WeakEntity::new_invalid(), cx);
+                    screen.pane = Pane::Ai;
+                    screen.models.open = true;
+                    screen
+                });
+                cx.run_until_parked();
+                screen.update(cx, |screen, cx| {
+                    let theme = theme::theme(cx);
+                    assert_eq!(screen.ai_pane(&theme, cx).len(), 6);
+                    let on = screen.local_rows(which, true, &theme, cx).len();
+                    if known {
+                        assert_eq!(on, if ready { 2 } else { 3 }, "it says when it can't run");
+                    }
+                });
+            }
         }
+    }
+
+    #[gpui::test]
+    fn codex_picks_its_own_model_until_told(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Store::default());
+            theme::refresh(cx);
+            crate::toast::init(cx);
+            crate::sync::pretend(AppConfig::in_dir(dir.path()), cx);
+        });
+        let (screen, cx) = cx.add_window_view(|_, cx| {
+            SettingsScreen::new(None, None, WeakEntity::new_invalid(), cx)
+        });
+        screen.update(cx, |screen, cx| {
+            assert_eq!(
+                screen.chosen_model(Local::Claude, cx),
+                claude::DEFAULT_MODEL
+            );
+            assert_eq!(screen.chosen_model(Local::Codex, cx), "");
+        });
     }
 }

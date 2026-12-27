@@ -16,8 +16,8 @@
 //! the model knows: a talk that was stopped, renamed or read back after a
 //! restart just carries on. The passages looked up on the way aren't sent again.
 //!
-//! Claude Code runs its turns itself ([`crate::claude::talk`]); it is given the
-//! same page, tools and earlier turns, so the talk goes on when the writer
+//! Claude Code and OpenAI Codex run their turns themselves ([`crate::local`]);
+//! they are given the same page, tools and earlier turns, so the talk goes on when the writer
 //! changes who answers.
 //!
 //! What a run used is sent once, just before it ends ([`crate::usage`]). Where
@@ -26,16 +26,17 @@
 //! A reader that can recall has the library index brought up to date first.
 
 use crate::agents;
-use crate::claude::talk::{self, Failure, Message};
 use crate::context::{Turn, WritingContext, recent};
 use crate::error::AiError;
 use crate::event::{AgentEvent, Problem};
 use crate::index::Index;
+use crate::local::{Failure, Local, Message};
 use crate::mode::Mode;
 use crate::provider::{Engine, Settings};
 use crate::runtime::runtime;
 use crate::tools::ToolEnv;
 use crate::usage::{self, Meter, Metered, UsageStore};
+use crate::{claude, codex_cli};
 use adk_rust::futures::StreamExt;
 use adk_rust::model::HttpTimeouts;
 use adk_rust::prelude::*;
@@ -138,7 +139,10 @@ impl Assistant {
                 self.start(model, settings, request)
             }
             Engine::Claude { program } => self.launch(settings, request, |job| async move {
-                job.run_claude(&program).await
+                job.run_local(Local::Claude, &program).await
+            }),
+            Engine::Codex { program } => self.launch(settings, request, |job| async move {
+                job.run_local(Local::Codex, &program).await
             }),
         }
     }
@@ -234,7 +238,7 @@ struct Job {
 }
 
 impl Job {
-    async fn run_claude(self, program: &Path) -> std::result::Result<(), Failure> {
+    async fn run_local(self, local: Local, program: &Path) -> std::result::Result<(), Failure> {
         let AgentRequest {
             mode,
             message,
@@ -263,13 +267,17 @@ impl Job {
             meter: self.meter.clone(),
         };
         let author = agents::author(mode);
-        talk::say(message, agents::tools(mode, env), &self.meter, |text| {
+        let tools = agents::tools(mode, env);
+        let heard = |text: &str| {
             let _ = self.tx.unbounded_send(AgentEvent::Text {
                 author: author.clone(),
                 delta: text.to_string(),
             });
-        })
-        .await?;
+        };
+        match local {
+            Local::Claude => claude::talk::say(message, tools, &self.meter, heard).await?,
+            Local::Codex => codex_cli::talk::say(message, tools, &self.meter, heard).await?,
+        };
         Ok(())
     }
 

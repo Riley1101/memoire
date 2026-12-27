@@ -6,14 +6,10 @@
 //! or `CLAUDE.md`, in an empty folder, and keeps no transcript. What it says it
 //! can use is checked before its answer is: anything but the companion's tools
 //! ends the talk.
-//!
-//! What it is told waits in a private folder that goes when the message is
-//! done. Quitting the app part-way leaves one behind, so those older than
-//! [`LEFT_BEHIND`] are cleared before the first message.
 
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 use std::time::Duration;
 
 use adk_rust::prelude::Tool;
@@ -25,34 +21,13 @@ use tokio::process::{Child, ChildStdin, ChildStdout};
 use super::command;
 use super::desk::{Desk, NAME};
 use crate::agents::MAX_TURNS;
-use crate::context::Turn;
 use crate::error::AiError;
 use crate::event::{Problem, Usage};
+use crate::local::{self, ASKED, Ending, Failure, Local, Message};
 use crate::usage::{Call, Meter, PLAN};
 
-const ASKED: Duration = Duration::from_secs(150);
-const LEFT_BEHIND: Duration = Duration::from_secs(24 * 60 * 60);
-const ROOM: &str = "memoire-claude-";
-
-#[derive(Debug)]
-pub struct Failure {
-    pub problem: Problem,
-    pub message: String,
-}
-
-impl Failure {
-    fn other(what: impl std::fmt::Display) -> Self {
-        Self {
-            problem: Problem::Other,
-            message: format!("Claude Code stopped: {what}"),
-        }
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum Ending {
-    Answered(String),
-    OutOfTurns,
+fn stopped(what: impl std::fmt::Display) -> Failure {
+    Failure::stopped(Local::Claude, what)
 }
 
 struct Live {
@@ -64,26 +39,8 @@ struct Live {
     model: String,
 }
 
-fn sweep(dir: &Path, older: Duration) {
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let ours = entry.file_name().to_string_lossy().starts_with(ROOM);
-        let old = entry.metadata().is_ok_and(|found| {
-            found.is_dir()
-                && found
-                    .modified()
-                    .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= older))
-        });
-        if ours && old {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
-    }
-}
-
 fn furnish(desk: &Desk, system: &str) -> std::io::Result<TempDir> {
-    static SWEPT: Once = Once::new();
-    SWEPT.call_once(|| sweep(&std::env::temp_dir(), LEFT_BEHIND));
-    let room = tempfile::Builder::new().prefix(ROOM).tempdir()?;
-    std::fs::create_dir(room.path().join("empty"))?;
+    let room = local::room()?;
     std::fs::write(room.path().join("system.md"), system)?;
     std::fs::write(room.path().join("tools.json"), desk.config().to_string())?;
     Ok(room)
@@ -96,10 +53,9 @@ impl Live {
         system: &str,
         tools: Vec<Arc<dyn Tool>>,
     ) -> Result<Self, Failure> {
-        let desk = Desk::open(tools).await.map_err(Failure::other)?;
-        let room = furnish(&desk, system).map_err(Failure::other)?;
-        let errors =
-            std::fs::File::create(room.path().join("errors.txt")).map_err(Failure::other)?;
+        let desk = Desk::open(tools).await.map_err(stopped)?;
+        let room = furnish(&desk, system).map_err(stopped)?;
+        let errors = std::fs::File::create(room.path().join("errors.txt")).map_err(stopped)?;
         let mut command = command(program);
         command
             .args(["-p", "--verbose", "--include-partial-messages"])
@@ -123,9 +79,9 @@ impl Live {
             .stdin(Stdio::piped())
             .stderr(errors)
             .spawn()
-            .map_err(Failure::other)?;
+            .map_err(stopped)?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            return Err(Failure::other("it can't be spoken to"));
+            return Err(stopped("it can't be spoken to"));
         };
         Ok(Self {
             _child: child,
@@ -135,12 +91,6 @@ impl Live {
             room,
             model: model.to_string(),
         })
-    }
-
-    fn last_words(&self) -> String {
-        let said = std::fs::read_to_string(self.room.path().join("errors.txt")).unwrap_or_default();
-        let last = said.lines().rev().find(|line| !line.trim().is_empty());
-        last.unwrap_or("it closed without a word").to_string()
     }
 
     async fn say(
@@ -159,7 +109,7 @@ impl Live {
         };
         match tokio::time::timeout(quiet, sent).await {
             Ok(Ok(())) => {}
-            Ok(Err(_)) => return Err(Failure::other(self.last_words())),
+            Ok(Err(_)) => return Err(stopped(local::last_words(&self.room))),
             Err(_) => return Err(went_quiet()),
         }
         let mut reply = Reply::new(&self.model);
@@ -172,8 +122,8 @@ impl Live {
             };
             let line = match next {
                 Ok(Some(line)) => line,
-                Ok(None) => return Err(Failure::other(self.last_words())),
-                Err(error) => return Err(Failure::other(error)),
+                Ok(None) => return Err(stopped(local::last_words(&self.room))),
+                Err(error) => return Err(stopped(error)),
             };
             let Ok(event) = serde_json::from_str::<Value>(&line) else {
                 continue;
@@ -239,16 +189,16 @@ impl Reply {
     fn look_over(&mut self, init: &Value) -> Result<(), Failure> {
         let own = format!("mcp__{NAME}__");
         let tools = init["tools"].as_array().ok_or_else(|| {
-            Failure::other("it didn't say what it can use. Update Claude Code, then try again")
+            stopped("it didn't say what it can use. Update Claude Code, then try again")
         })?;
         let ours = |tool: &Value| tool.as_str().is_some_and(|tool| tool.starts_with(&own));
         if !tools.iter().all(ours) {
-            return Err(Failure::other("it has tools Memoire doesn't allow"));
+            return Err(stopped("it has tools Memoire doesn't allow"));
         }
         let servers = init["mcp_servers"].as_array();
         let lost = |server: &Value| server["name"] == NAME && server["status"] == "failed";
         if servers.is_some_and(|servers| servers.iter().any(lost)) {
-            return Err(Failure::other("it couldn't reach Memoire's tools"));
+            return Err(stopped("it couldn't reach Memoire's tools"));
         }
         self.planned = init["apiKeySource"] == "none";
         if self.planned {
@@ -327,36 +277,13 @@ fn failure(fault: &str, text: &str) -> Failure {
     Failure { problem, message }
 }
 
-pub struct Message<'a> {
-    pub program: &'a Path,
-    pub model: &'a str,
-    pub system: &'a str,
-    pub context: String,
-    pub earlier: Vec<Turn>,
-    pub text: String,
-    pub quiet: Duration,
-}
-
-fn whole(context: &str, earlier: &[Turn], text: &str) -> String {
-    let mut whole = format!("{context}\n\n");
-    if !earlier.is_empty() {
-        whole.push_str("What you and the writer have said so far:\n\n");
-    }
-    for Turn { asked, answered } in earlier {
-        whole.push_str(&format!("Writer: {asked}\nYou: {answered}\n\n"));
-    }
-    whole.push_str("The writer says now:\n\n");
-    whole.push_str(text);
-    whole
-}
-
-pub async fn say(
+pub(crate) async fn say(
     message: Message<'_>,
     tools: Vec<Arc<dyn Tool>>,
     meter: &Meter,
     heard: impl FnMut(&str),
 ) -> Result<Ending, Failure> {
-    let text = whole(&message.context, &message.earlier, &message.text);
+    let text = message.whole();
     let mut live = Live::open(message.program, message.model, message.system, tools).await?;
     live.say(&text, message.quiet, meter, heard).await
 }
@@ -369,8 +296,8 @@ pub async fn ask(
     message: &str,
 ) -> Result<String, AiError> {
     let failed = |failure: Failure| match failure.problem {
-        Problem::SignIn => AiError::SignedOut,
-        _ => AiError::Claude(failure.message),
+        Problem::SignIn => AiError::SignedOut(Local::Claude),
+        _ => AiError::Local(failure.message),
     };
     let mut live = Live::open(program, model, system, Vec::new())
         .await

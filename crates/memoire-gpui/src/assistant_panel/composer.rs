@@ -2,11 +2,12 @@
 //! message is written in, or, while AI is off, the card that turns it on.
 
 use super::*;
-use crate::claude::{Claude, INSTALL_URL, plan_name};
 use crate::icons::{IconName, icon};
+use crate::local_ai::{LocalAi, plan_name};
 use crate::ui::{seg_button, segmented};
 use gpui::Div;
-use memoire_ai::claude::Status;
+use memoire_ai::Local;
+use memoire_ai::local::Status;
 
 fn pill(
     id: &'static str,
@@ -230,12 +231,11 @@ impl AssistantPanel {
         let engine = |label: &'static str, engine: AiProvider| {
             seg_button(label, answers == engine, theme)
                 .flex_1()
+                .px(px(4.))
                 .child(label)
                 .on_click(cx.listener(move |panel, _, _, cx| {
                     panel.engine = Some(engine);
-                    if engine == AiProvider::Claude {
-                        crate::claude::look(cx);
-                    }
+                    crate::local_ai::look(engine, cx);
                     cx.notify();
                 }))
         };
@@ -251,11 +251,12 @@ impl AssistantPanel {
             .child(
                 segmented(theme)
                     .child(engine("OpenRouter", AiProvider::OpenRouter))
-                    .child(engine("Claude Code", AiProvider::Claude)),
+                    .child(engine("Claude Code", AiProvider::Claude))
+                    .child(engine("OpenAI Codex", AiProvider::Codex)),
             );
-        match answers {
-            AiProvider::OpenRouter => self.set_up_open_router(head, theme, cx),
-            AiProvider::Claude => Self::set_up_claude(head, theme, cx),
+        match Local::of(answers) {
+            None => self.set_up_open_router(head, theme, cx),
+            Some(which) => Self::set_up_local(which, head, theme, cx),
         }
     }
 
@@ -271,35 +272,40 @@ impl AssistantPanel {
         .on_click(cx.listener(|panel, _, window, cx| panel.turn_on(window, cx)))
     }
 
-    fn set_up_claude(head: gpui::Stateful<Div>, theme: &Theme, cx: &Context<Self>) -> AnyElement {
+    fn set_up_local(
+        which: Local,
+        head: gpui::Stateful<Div>,
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let muted = theme.colors().muted_foreground;
-        let Some(claude) = crate::claude::claude(cx) else {
+        let Some(ai) = crate::local_ai::get(which, cx) else {
             return head.into_any_element();
         };
-        let act = |id: &'static str, label: &'static str, kind: ButtonKind| {
-            button(id, None, label, kind, true, theme)
+        let act = |id: &'static str, label: &str, kind: ButtonKind| {
+            button(id, None, label.to_string(), kind, true, theme)
         };
         let again = |kind: ButtonKind| {
-            let claude = claude.clone();
+            let ai = ai.clone();
             act("set-up-check", "Check again", kind)
-                .on_click(move |_, _, cx| claude.update(cx, Claude::check))
+                .on_click(move |_, _, cx| ai.update(cx, LocalAi::check))
         };
         let row = div().flex().flex_wrap().gap(px(6.));
-        let state = claude.read(cx);
+        let state = ai.read(cx);
         let (said, buttons) = if state.is_signing_in() {
-            let (page, stop) = (state.page.clone(), claude.clone());
+            let (page, stop) = (state.page.clone(), ai.clone());
             let open = page.map(|page| {
                 act("set-up-page", "Open again", ButtonKind::Secondary)
                     .on_click(move |_, _, cx| cx.open_url(&page))
             });
             let cancel = act("set-up-cancel", "Cancel", ButtonKind::Ghost)
-                .on_click(move |_, _, cx| stop.update(cx, Claude::cancel));
+                .on_click(move |_, _, cx| stop.update(cx, LocalAi::cancel));
             (
                 "Waiting for your browser. Finish signing in there, then come back.".to_string(),
                 row.children(open).child(cancel),
             )
         } else if state.is_checking() {
-            ("Looking for Claude Code…".to_string(), row)
+            (format!("Looking for {which}…"), row)
         } else {
             match &state.status {
                 Some(Ok(Status::Ready { plan, .. })) => (
@@ -309,21 +315,28 @@ impl AssistantPanel {
                     row.child(Self::turn_on_button(true, theme, cx)),
                 ),
                 Some(Ok(Status::SignedOut)) => {
-                    let claude = claude.clone();
-                    let sign_in = act("set-up-sign-in", "Sign in to Claude", ButtonKind::Primary)
-                        .on_click(move |_, _, cx| claude.update(cx, Claude::sign_in));
+                    let ai = ai.clone();
+                    let sign_in = act(
+                        "set-up-sign-in",
+                        &format!("Sign in to {}", which.account()),
+                        ButtonKind::Primary,
+                    )
+                    .on_click(move |_, _, cx| ai.update(cx, LocalAi::sign_in));
                     ("Not signed in".to_string(), row.child(sign_in))
                 }
                 Some(Ok(Status::Missing)) => (
-                    "Claude Code isn't installed on this computer.".to_string(),
+                    format!("{which} isn't installed on this computer."),
                     row.child(
                         act("set-up-install", "How to install", ButtonKind::Secondary)
-                            .on_click(|_, _, cx| cx.open_url(INSTALL_URL)),
+                            .on_click(move |_, _, cx| cx.open_url(which.install_url())),
                     )
                     .child(again(ButtonKind::Ghost)),
                 ),
                 Some(Ok(Status::Old)) => (
-                    "Claude Code needs an update: run “claude update” in a terminal.".to_string(),
+                    format!(
+                        "{which} needs an update: run “{}” in a terminal.",
+                        which.update_command()
+                    ),
                     row.child(again(ButtonKind::Secondary)),
                 ),
                 Some(Err(error)) => (error.clone(), row.child(again(ButtonKind::Secondary))),
@@ -331,10 +344,11 @@ impl AssistantPanel {
             }
         };
         head.when(!said.is_empty(), |card| card.child(said))
-            .child(div().text_color(muted).child(
-                "That text goes to Anthropic through Claude Code, and counts toward your Claude \
-                 plan.",
-            ))
+            .child(div().text_color(muted).child(format!(
+                "That text goes to {} through {which}, and counts toward your {} plan.",
+                which.maker(),
+                which.account()
+            )))
             .child(buttons)
             .into_any_element()
     }

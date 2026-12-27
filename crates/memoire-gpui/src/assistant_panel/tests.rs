@@ -1,10 +1,10 @@
 use super::found::progress;
 use super::talk::Reading;
 use super::*;
-use crate::claude::Claude;
+use crate::local_ai::{self, LocalAi};
 use crate::store::Store;
 use gpui::{TestAppContext, VisualTestContext};
-use memoire_ai::claude::Status;
+use memoire_ai::local::Status;
 use memoire_ai::{FixKind, MarginNote, MechanicalFix, NoteKind};
 
 const TEXT: &str = "Their was a map.\n\nNobody read the map.";
@@ -364,26 +364,28 @@ fn a_part_that_cannot_be_read_back_does_not_lose_the_rest(cx: &mut TestAppContex
 #[gpui::test]
 fn being_signed_out_elsewhere_is_noticed(cx: &mut TestAppContext) {
     let (panel, editor, _notes, cx) = open(cx);
-    cx.update(|_, cx| {
-        let ready = Status::Ready {
-            email: None,
-            plan: None,
-        };
-        crate::claude::pretend(Claude::found(ready), cx);
-    });
-    start(&panel, &editor, Mode::Chat, cx);
-    panel.update(cx, |panel, cx| {
-        let error = |problem| AgentEvent::Error {
-            message: "no".into(),
-            problem,
-        };
-        let claude = crate::claude::claude(cx).unwrap();
-        panel.receive("One.md", error(Problem::ClaudeBusy), cx);
-        assert!(!claude.read(cx).is_checking());
-        panel.receive("One.md", error(Problem::SignIn), cx);
-        assert!(claude.read(cx).is_checking());
-        claude.update(cx, |claude, _| claude.stop_checking());
-    });
+    for (which, busy, signed_out) in [
+        (Local::Claude, Problem::ClaudeBusy, Problem::SignIn),
+        (Local::Codex, Problem::CodexBusy, Problem::CodexSignIn),
+    ] {
+        cx.update(|_, cx| {
+            let ready = LocalAi::found(which, local_ai::signed_in(None));
+            local_ai::pretend(ready, cx);
+        });
+        start(&panel, &editor, Mode::Chat, cx);
+        panel.update(cx, |panel, cx| {
+            let error = |problem| AgentEvent::Error {
+                message: "no".into(),
+                problem,
+            };
+            let ai = local_ai::get(which, cx).unwrap();
+            panel.receive("One.md", error(busy), cx);
+            assert!(!ai.read(cx).is_checking());
+            panel.receive("One.md", error(signed_out), cx);
+            assert!(ai.read(cx).is_checking());
+            ai.update(cx, |ai, _| ai.stop_checking());
+        });
+    }
 }
 
 #[gpui::test]
@@ -525,11 +527,14 @@ impl AssistantPanel {
 
 #[gpui::test]
 fn the_set_up_card_keeps_the_choice_until_it_is_turned_on(cx: &mut TestAppContext) {
-    use crate::claude::Claude;
-    use memoire_ai::claude::Status;
-    cx.update(|cx| crate::claude::pretend(Claude::found(Status::SignedOut), cx));
+    let signed_out = LocalAi::found(Local::Codex, Status::SignedOut);
+    cx.update(|cx| local_ai::pretend(signed_out, cx));
     let (panel, _, _, cx) = open(cx);
-    for engine in [AiProvider::Claude, AiProvider::OpenRouter] {
+    for engine in [
+        AiProvider::Claude,
+        AiProvider::Codex,
+        AiProvider::OpenRouter,
+    ] {
         panel.update(cx, |panel, cx| {
             panel.engine = Some(engine);
             cx.notify();
@@ -538,8 +543,8 @@ fn the_set_up_card_keeps_the_choice_until_it_is_turned_on(cx: &mut TestAppContex
         panel.read_with(cx, |panel, cx| assert_eq!(panel.engine(cx), engine));
     }
     panel.update_in(cx, |panel, window, cx| {
-        panel.engine = Some(AiProvider::Claude);
+        panel.engine = Some(AiProvider::Codex);
         panel.turn_on(window, cx);
-        assert_eq!(panel.engine, Some(AiProvider::Claude), "not signed in yet");
+        assert_eq!(panel.engine, Some(AiProvider::Codex), "not signed in yet");
     });
 }

@@ -18,6 +18,7 @@ pub enum AiProvider {
     #[default]
     OpenRouter,
     Claude,
+    Codex,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -39,6 +40,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub claude_model: Option<String>,
     #[serde(default)]
+    pub codex_model: Option<String>,
+    #[serde(default)]
     pub dropbox_folder: Option<String>,
     #[serde(default)]
     pub dropbox_auto_push_on_exit: bool,
@@ -58,6 +61,7 @@ impl AppConfig {
             openrouter_model: None,
             ai_provider: None,
             claude_model: None,
+            codex_model: None,
             dropbox_folder: None,
             dropbox_auto_push_on_exit: false,
             sync_provider: SyncProvider::None,

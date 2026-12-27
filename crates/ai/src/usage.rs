@@ -9,9 +9,10 @@
 //! charge is added to OpenRouter's fee; on other calls it is the same money
 //! said twice.
 //!
-//! Claude Code gives no charge: under a Claude plan there is none, so its calls
-//! are kept by a model name starting [`PLAN`] and counted as `planned`. With an
-//! API key of the writer's own the charge is Anthropic's to say, and is unknown.
+//! Claude Code and OpenAI Codex give no charge: under a plan there is none, so
+//! those calls are kept by a model name starting [`PLAN`] or [`CODEX_PLAN`] and
+//! counted as `planned`. With an API key of the writer's own the charge is
+//! Anthropic's or OpenAI's to say, and is unknown.
 //!
 //! A [`Call`] is opened before a request goes out. If it is dropped before
 //! anything was reported (the writer stopped it, or the connection broke) it
@@ -34,9 +35,11 @@ use crate::mode::Mode;
 const SUMS: &str = "COUNT(*), COALESCE(SUM(input), 0), COALESCE(SUM(output), 0), \
                     COALESCE(SUM(cached), 0), COALESCE(SUM(reasoning), 0), TOTAL(cost), \
                     COALESCE(SUM(cost IS NULL), 0), \
-                    COALESCE(SUM(model LIKE 'claude-plan/%'), 0)";
+                    COALESCE(SUM(model LIKE 'claude-plan/%' \
+                    OR model LIKE 'codex-plan/%'), 0)";
 
 pub const PLAN: &str = "claude-plan/";
+pub const CODEX_PLAN: &str = "codex-plan/";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Job {
@@ -290,11 +293,16 @@ impl Call {
 
 impl Drop for Call {
     fn drop(&mut self) {
-        self.report(if self.model.starts_with(PLAN) {
-            Usage::planned_call()
-        } else {
-            Usage::call(None)
-        });
+        self.report(
+            if [PLAN, CODEX_PLAN]
+                .iter()
+                .any(|plan| self.model.starts_with(plan))
+            {
+                Usage::planned_call()
+            } else {
+                Usage::call(None)
+            },
+        );
     }
 }
 

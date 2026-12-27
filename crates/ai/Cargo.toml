@@ -2,7 +2,7 @@
 name = "memoire-ai"
 version.workspace = true
 edition = "2024"
-description = "Memoire's AI: the OpenRouter and Claude Code providers, codex tasks, the library index and the writing companion, which reads alongside the writer and never writes for them."
+description = "Memoire's AI: the OpenRouter, Claude Code and OpenAI Codex providers, codex tasks, the library index and the writing companion, which reads alongside the writer and never writes for them."
 license = "MIT"
 
 # Without `desktop` the crate is what a browser build can use: the event
@@ -24,6 +24,7 @@ desktop = [
     "dep:hyper",
     "dep:hyper-util",
     "dep:http-body-util",
+    "dep:rustix",
 ]
 
 [lints]
@@ -46,6 +47,10 @@ tempfile = { workspace = true, optional = true }
 hyper = { version = "1", features = ["http1", "server"], optional = true }
 hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 http-body-util = { version = "0.1", optional = true }
+
+# Ends OpenAI Codex together with the programs it started.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"], optional = true }
 
 [dev-dependencies]
 futures-executor = "0.3"

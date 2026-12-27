@@ -245,6 +245,10 @@ impl Sync {
         self.edit_config(|c| c.claude_model = Some(model.to_string()), cx);
     }
 
+    pub fn set_codex_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
+        self.edit_config(|c| c.codex_model = model, cx);
+    }
+
     pub fn github_session(&mut self, force: bool, cx: &mut Context<Self>) {
         if self.github.checking || (self.github.checked && !force) {
             if self.target().ready {

@@ -1,7 +1,9 @@
 //! Memoire's AI, all of it in one place: who answers, OpenRouter with a key
-//! kept by `memoire_core::secret` or the writer's own Claude Code ([`provider`], [`claude`]), the codex's one-off jobs ([`tasks`]), the
-//! library index the companion recalls from ([`index`]), the notes it has left
-//! open ([`notes`]), what it all costs ([`usage`]), and the writing companion itself ([`Assistant`]).
+//! kept by `memoire_core::secret` ([`provider`]) or a program the writer already
+//! has ([`local`]: Claude Code or OpenAI Codex), the story codex's one-off jobs
+//! ([`tasks`]), the library index the companion recalls from ([`index`]), the
+//! notes it has left open ([`notes`]), what it all costs ([`usage`]), and the
+//! writing companion itself ([`Assistant`]).
 //!
 //! The companion reads alongside the writer: it asks questions, points things
 //! out, explains why, and recalls what the writer wrote before. It never
@@ -26,11 +28,15 @@ mod assistant;
 #[cfg(feature = "desktop")]
 pub mod claude;
 #[cfg(feature = "desktop")]
+mod codex_cli;
+#[cfg(feature = "desktop")]
 pub mod context;
 #[cfg(feature = "desktop")]
 pub mod error;
 #[cfg(feature = "desktop")]
 pub mod index;
+#[cfg(feature = "desktop")]
+pub mod local;
 #[cfg(feature = "desktop")]
 pub mod notes;
 #[cfg(feature = "desktop")]
@@ -55,3 +61,5 @@ pub use assistant::{AgentRequest, Assistant, Run};
 pub use context::{CodexEntry, Selection, Turn, WritingContext};
 #[cfg(feature = "desktop")]
 pub use error::AiError;
+#[cfg(feature = "desktop")]
+pub use local::Local;

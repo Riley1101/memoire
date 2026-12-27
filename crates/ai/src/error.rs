@@ -2,6 +2,8 @@
 
 use thiserror::Error;
 
+use crate::local::Local;
+
 #[derive(Error, Debug)]
 #[non_exhaustive]
 pub enum AiError {
@@ -11,14 +13,14 @@ pub enum AiError {
     #[error("No OpenRouter API key is set.")]
     MissingKey,
 
-    #[error("Claude Code isn't installed on this computer.")]
-    MissingClaude,
+    #[error("{0} isn't installed on this computer.")]
+    Missing(Local),
 
-    #[error("Claude Code isn't signed in. Sign in from AI settings, then try again.")]
-    SignedOut,
+    #[error("{0} isn't signed in. Sign in from AI settings, then try again.")]
+    SignedOut(Local),
 
     #[error("{0}")]
-    Claude(String),
+    Local(String),
 
     #[error("Couldn't reach the saved key: {0}")]
     Keyring(#[from] memoire_core::secret::SecretError),

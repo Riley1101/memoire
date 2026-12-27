@@ -2,6 +2,7 @@
 //! started and what it was told, and answers with lines like the real one's.
 
 use super::*;
+use crate::context::Turn;
 use crate::runtime::runtime;
 use crate::usage::Job;
 use std::os::unix::fs::PermissionsExt;
@@ -182,17 +183,4 @@ cat "$(dirname "$0")/answers"
     let said = say(message, vec![slow], &meter, |_| {});
     let ending = runtime().block_on(said);
     assert_eq!(ending.unwrap(), Ending::Answered("Hello.".into()));
-}
-
-#[test]
-fn only_old_rooms_of_its_own_are_cleared() {
-    let dir = tempfile::tempdir().unwrap();
-    for name in ["memoire-claude-1", "memoire-mocks"] {
-        std::fs::create_dir(dir.path().join(name)).unwrap();
-    }
-    sweep(dir.path(), LEFT_BEHIND);
-    assert!(dir.path().join("memoire-claude-1").exists());
-    sweep(dir.path(), Duration::ZERO);
-    assert!(!dir.path().join("memoire-claude-1").exists());
-    assert!(dir.path().join("memoire-mocks").exists());
 }

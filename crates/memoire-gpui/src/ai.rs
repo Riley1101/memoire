@@ -1,6 +1,7 @@
 //! The app's door to `memoire-ai`: whether AI can run (switched on in
-//! Settings, with an OpenRouter key saved or Claude Code signed in), where what it reads goes, and the codex's one-off jobs, run on
-//! the AI runtime and awaited from GPUI. A browser build has no AI: the key is
+//! Settings, with an OpenRouter key saved or the writer's own program signed
+//! in), where what it reads goes, and the codex's one-off jobs, run on the AI
+//! runtime and awaited from GPUI. A browser build has no AI: the key is
 //! kept on the desktop by `memoire_core::secret`.
 
 use memoire_core::codex::{Book, BookDraft, BookField, Continuity, Entity, Passage, SheetDraft};
@@ -15,7 +16,7 @@ mod imp {
     use gpui::App;
     use memoire_ai::provider::{self, Settings};
     use memoire_ai::usage::{Job, Meter, UsageStore};
-    use memoire_ai::{runtime, tasks};
+    use memoire_ai::{Local, runtime, tasks};
 
     use crate::sync;
     use memoire_core::config::AiProvider;
@@ -37,8 +38,13 @@ mod imp {
 
     pub fn suggested(cx: &App) -> AiProvider {
         chosen(cx).unwrap_or_else(|| {
-            if !provider::has_key() && memoire_ai::claude::program().is_some() {
+            let has = |which: Local| which.program().is_some();
+            if provider::has_key() {
+                AiProvider::OpenRouter
+            } else if has(Local::Claude) {
                 AiProvider::Claude
+            } else if has(Local::Codex) {
+                AiProvider::Codex
             } else {
                 AiProvider::OpenRouter
             }
@@ -46,17 +52,14 @@ mod imp {
     }
 
     pub fn ready(provider: AiProvider, cx: &App) -> bool {
-        match provider {
-            AiProvider::OpenRouter => provider::has_key(),
-            AiProvider::Claude => crate::claude::ready(cx),
+        match Local::of(provider) {
+            None => provider::has_key(),
+            Some(which) => crate::local_ai::ready(which, cx),
         }
     }
 
     pub fn goes_to(cx: &App) -> &'static str {
-        match answers(cx) {
-            AiProvider::OpenRouter => "OpenRouter",
-            AiProvider::Claude => "Anthropic",
-        }
+        Local::of(answers(cx)).map_or("OpenRouter", Local::maker)
     }
 
     fn meter(job: Job) -> Meter {

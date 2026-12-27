@@ -1,6 +1,6 @@
 //! Tokens and money as the writer reads them: the line under a reply, and the
 //! figures in Settings. A cost OpenRouter didn't give is said to be unknown,
-//! never shown as nothing; what a Claude plan covers has none.
+//! never shown as nothing; what a Claude or ChatGPT plan covers has none.
 
 use memoire_ai::Usage;
 

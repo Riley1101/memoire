@@ -1,6 +1,6 @@
 //! Which AI answers, and with which model: OpenRouter with a key kept as a
-//! secret, or the writer's own Claude Code ([`crate::claude`]), as chosen in
-//! `config.yaml`. One-off requests that answer in text or JSON go through
+//! secret, or a program the writer already has ([`crate::local`]), as chosen in
+//! `config.yaml`. An empty model leaves the choice to OpenAI Codex. One-off requests that answer in text or JSON go through
 //! here; the companion reads the same [`Settings`].
 
 use memoire_core::config::{AiProvider, AppConfig};
@@ -11,9 +11,10 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use crate::claude;
 use crate::error::AiError;
+use crate::local::Local;
 use crate::usage::{Meter, from_answer};
+use crate::{claude, codex_cli};
 
 const API_BASE: &str = "https://openrouter.ai/api/v1";
 
@@ -51,6 +52,7 @@ pub fn has_key() -> bool {
 pub enum Engine {
     OpenRouter { api_key: String },
     Claude { program: PathBuf },
+    Codex { program: PathBuf },
 }
 
 #[derive(Clone)]
@@ -64,6 +66,7 @@ impl std::fmt::Debug for Settings {
         let engine = match &self.engine {
             Engine::OpenRouter { .. } => "OpenRouter, key hidden".to_string(),
             Engine::Claude { program } => format!("Claude Code, {}", program.display()),
+            Engine::Codex { program } => format!("OpenAI Codex, {}", program.display()),
         };
         f.debug_struct("Settings")
             .field("engine", &engine)
@@ -89,12 +92,20 @@ impl Settings {
         }
     }
 
+    pub fn codex(program: PathBuf, model: impl Into<String>) -> Self {
+        Self {
+            engine: Engine::Codex { program },
+            model: model.into(),
+        }
+    }
+
     pub fn from_config(config: Option<&AppConfig>) -> Result<Self, AiError> {
         let config = config.filter(|c| c.ai_enabled).ok_or(AiError::Disabled)?;
         let model = |chosen: &Option<String>, default: &str| {
             let chosen = chosen.clone().filter(|m| !m.trim().is_empty());
             chosen.unwrap_or_else(|| default.to_string())
         };
+        let program = |local: Local| local.program().ok_or(AiError::Missing(local));
         match config.ai_provider.unwrap_or_default() {
             AiProvider::OpenRouter => {
                 let api_key = load_key()?.ok_or(AiError::MissingKey)?;
@@ -102,9 +113,12 @@ impl Settings {
                 Ok(Self::open_router(api_key, model))
             }
             AiProvider::Claude => {
-                let program = claude::program().ok_or(AiError::MissingClaude)?;
                 let model = model(&config.claude_model, claude::DEFAULT_MODEL);
-                Ok(Self::claude(program, model))
+                Ok(Self::claude(program(Local::Claude)?, model))
+            }
+            AiProvider::Codex => {
+                let model = model(&config.codex_model, "");
+                Ok(Self::codex(program(Local::Codex)?, model))
             }
         }
     }
@@ -130,6 +144,9 @@ pub async fn complete(
         }
         Engine::Claude { program } => {
             claude::ask(program, &settings.model, meter, system, message).await
+        }
+        Engine::Codex { program } => {
+            codex_cli::ask(program, &settings.model, meter, system, message).await
         }
     }
 }

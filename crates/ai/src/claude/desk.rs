@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use adk_rust::prelude::Tool;
-use adk_rust::tool::SimpleToolContext;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::service::service_fn;
@@ -19,6 +18,8 @@ use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
+
+use crate::local;
 
 const LARGEST: usize = 1 << 20;
 const LANGUAGE: &str = "2025-06-18";
@@ -171,42 +172,13 @@ async fn answer(message: &Value, tools: &Tools) -> Option<Value> {
         })),
         "ping" => Some(json!({})),
         "tools/list" => {
-            let tools: Vec<Value> = tools
-                .iter()
-                .map(|tool| {
-                    let mut said = tool.declaration();
-                    let schema = match said["parameters"].take() {
-                        Value::Null => json!({ "type": "object" }),
-                        schema => schema,
-                    };
-                    json!({
-                        "name": tool.name(),
-                        "description": said["description"],
-                        "inputSchema": schema,
-                    })
-                })
-                .collect();
+            let tools: Vec<Value> = tools.iter().map(local::described).collect();
             Some(json!({ "tools": tools }))
         }
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or_default();
-            let result = match tools.iter().find(|tool| tool.name() == name) {
-                Some(tool) => {
-                    let args = match &params["arguments"] {
-                        Value::Null => json!({}),
-                        args => args.clone(),
-                    };
-                    tool.execute(Arc::new(SimpleToolContext::new(NAME)), args)
-                        .await
-                        .map_err(|error| error.to_string())
-                }
-                None => Err("that tool can't be used now".to_string()),
-            };
-            let (text, failed) = match result {
-                Ok(value) => (value.to_string(), false),
-                Err(error) => (error, true),
-            };
-            Some(json!({ "content": [{ "type": "text", "text": text }], "isError": failed }))
+            let (text, worked) = local::use_tool(tools, name, &params["arguments"]).await;
+            Some(json!({ "content": [{ "type": "text", "text": text }], "isError": !worked }))
         }
         _ => None,
     }

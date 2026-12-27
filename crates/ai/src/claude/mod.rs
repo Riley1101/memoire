@@ -2,11 +2,9 @@
 //! asking whether it's signed in, and starting its own sign-in. Memoire never
 //! reads or keeps the login; the program does its own, in the browser.
 //!
-//! A Mac app is started with almost nothing on its `PATH`, so the usual places
-//! are looked in too and, when [`check`] finds nothing there, the login shell
-//! is asked. [`program`] is asked on every frame, so a miss is remembered for a
-//! few seconds. Versions before [`OLDEST`] had gaps in the switches that keep it
-//! from the writer's files and settings, so they aren't run.
+//! Versions before [`OLDEST`] had gaps in the switches that keep it from the
+//! writer's files and settings, so they aren't run. What it shares with other
+//! programs, such as being found, is in [`crate::local`].
 //!
 //! [`talk`] holds the conversations and [`desk`] serves them the companion's
 //! tools.
@@ -14,123 +12,38 @@
 mod desk;
 pub(crate) mod talk;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 
 use crate::error::AiError;
+use crate::local::{self, ANSWERS, Finder, Model, SIGN_IN, Status};
 pub use talk::ask;
 
-pub const MODELS: [(&str, &str); 3] = [("haiku", "Haiku"), ("sonnet", "Sonnet"), ("opus", "Opus")];
 pub const DEFAULT_MODEL: &str = "haiku";
 
+const MODELS: [(&str, &str, &str); 3] = [
+    ("haiku", "Haiku", "Quick, and light on your plan."),
+    ("sonnet", "Sonnet", "Between the two."),
+    ("opus", "Opus", "Reads most closely."),
+];
 const OLDEST: [u32; 3] = [2, 1, 300];
-const ANSWERS: Duration = Duration::from_secs(20);
-const SHELL: Duration = Duration::from_secs(8);
-const SIGN_IN: Duration = Duration::from_secs(600);
-const NAMES: &[&str] = if cfg!(windows) {
-    &["claude.exe", "claude.cmd"]
-} else {
-    &["claude"]
-};
 
-const LOOK_AGAIN: Duration = Duration::from_secs(5);
-
-struct Lookup {
-    path: Option<PathBuf>,
-    missed: Option<Instant>,
-}
-
-static FOUND: Mutex<Lookup> = Mutex::new(Lookup {
-    path: None,
-    missed: None,
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Status {
-    Missing,
-    Old,
-    SignedOut,
-    Ready {
-        email: Option<String>,
-        plan: Option<String>,
-    },
-}
-
-fn places() -> Vec<PathBuf> {
-    let mut places: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|path| std::env::split_paths(&path).collect())
-        .unwrap_or_default();
-    if let Some(home) = std::env::home_dir() {
-        for dir in [
-            ".local/bin",
-            ".claude/local",
-            ".npm-global/bin",
-            ".bun/bin",
-            ".volta/bin",
-            "AppData/Roaming/npm",
-        ] {
-            places.push(home.join(dir));
-        }
-    }
-    places.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
-    places
-}
-
-fn find_in(places: &[PathBuf]) -> Option<PathBuf> {
-    places
-        .iter()
-        .filter(|dir| dir.is_absolute())
-        .flat_map(|dir| NAMES.iter().map(|name| dir.join(name)))
-        .find(|path| path.is_file())
-}
-
-pub fn program() -> Option<PathBuf> {
-    let mut found = FOUND.lock().unwrap_or_else(PoisonError::into_inner);
-    if found.path.as_ref().is_some_and(|path| path.is_file()) {
-        return found.path.clone();
-    }
-    if found.missed.is_some_and(|at| at.elapsed() < LOOK_AGAIN) {
-        return None;
-    }
-    found.path = find_in(&places());
-    found.missed = found.path.is_none().then(Instant::now);
-    found.path.clone()
-}
-
-fn look_afresh() -> Option<PathBuf> {
-    FOUND.lock().unwrap_or_else(PoisonError::into_inner).missed = None;
-    program()
-}
-
-async fn from_shell() -> Option<PathBuf> {
+pub(crate) static FINDER: Finder = Finder::new(
     if cfg!(windows) {
-        return None;
-    }
-    let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
-    let asked = Command::new(shell)
-        .args(["-lic", "command -v claude"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let answer = tokio::time::timeout(SHELL, asked).await.ok()?.ok()?;
-    let path = String::from_utf8_lossy(&answer.stdout)
-        .lines()
-        .rev()
-        .map(|line| PathBuf::from(line.trim()))
-        .find(|path| path.is_absolute() && path.is_file())?;
-    FOUND.lock().unwrap_or_else(PoisonError::into_inner).path = Some(path.clone());
-    Some(path)
-}
+        &["claude.exe", "claude.cmd"]
+    } else {
+        &["claude"]
+    },
+    "claude",
+    &[],
+);
 
 fn command(program: &Path) -> Command {
-    let mut command = Command::new(program);
+    let mut command = local::command(program);
     for inherited in [
         "CLAUDECODE",
         "CLAUDE_CODE_ENTRYPOINT",
@@ -138,22 +51,11 @@ fn command(program: &Path) -> Command {
     ] {
         command.env_remove(inherited);
     }
-    let beside = program.parent().map(Path::to_path_buf);
-    if let Ok(path) = std::env::join_paths(beside.into_iter().chain(places())) {
-        command.env("PATH", path);
-    }
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000);
     command
 }
 
 fn failed(what: impl std::fmt::Display) -> AiError {
-    AiError::Claude(format!("Claude Code didn't answer: {what}"))
+    AiError::Local(format!("Claude Code didn't answer: {what}"))
 }
 
 async fn answer(program: &Path, args: &[&str]) -> Result<String, AiError> {
@@ -191,23 +93,23 @@ fn login(answer: &str) -> Option<Status> {
     Some(Status::Ready {
         email: text("email"),
         plan: text("subscriptionType"),
+        models: MODELS
+            .map(|(id, name, about)| Model {
+                id: id.into(),
+                name: name.into(),
+                about: about.into(),
+            })
+            .into(),
     })
 }
 
-pub async fn check() -> Result<Status, AiError> {
-    let program = match look_afresh() {
-        Some(program) => program,
-        None => match from_shell().await {
-            Some(program) => program,
-            None => return Ok(Status::Missing),
-        },
-    };
-    let said = answer(&program, &["--version"]).await?;
+pub(crate) async fn check(program: &Path) -> Result<Status, AiError> {
+    let said = answer(program, &["--version"]).await?;
     let version = version(&said).ok_or_else(|| failed("it didn't say its version"))?;
     if version < OLDEST {
         return Ok(Status::Old);
     }
-    let said = answer(&program, &["auth", "status", "--json"]).await?;
+    let said = answer(program, &["auth", "status", "--json"]).await?;
     login(&said).ok_or_else(|| failed("it didn't say whether it's signed in"))
 }
 
@@ -215,17 +117,15 @@ fn sign_in_page(line: &str) -> Option<String> {
     let link = line
         .split_whitespace()
         .find(|w| w.starts_with("https://"))?;
-    let url = reqwest::Url::parse(link).ok()?;
-    let host = url.host_str()?;
-    ["claude.ai", "claude.com", "anthropic.com"]
-        .iter()
-        .any(|own| host == *own || host.strip_suffix(own).is_some_and(|h| h.ends_with('.')))
+    local::on_own_page(link, &["claude.ai", "claude.com", "anthropic.com"])
         .then(|| link.to_string())
 }
 
-pub async fn sign_in(mut page: impl FnMut(String) + Send) -> Result<(), AiError> {
-    let program = program().ok_or(AiError::MissingClaude)?;
-    let mut child = command(&program)
+pub(crate) async fn sign_in(
+    program: &Path,
+    mut page: impl FnMut(String) + Send,
+) -> Result<(), AiError> {
+    let mut child = command(program)
         .args(["auth", "login"])
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())
@@ -246,7 +146,7 @@ pub async fn sign_in(mut page: impl FnMut(String) + Send) -> Result<(), AiError>
     };
     let status = tokio::time::timeout(SIGN_IN, finished)
         .await
-        .map_err(|_| AiError::Claude("Signing in took too long. Try again.".into()))?
+        .map_err(|_| AiError::Local("Signing in took too long. Try again.".into()))?
         .map_err(failed)?;
     if status.success() {
         return Ok(());
@@ -256,7 +156,7 @@ pub async fn sign_in(mut page: impl FnMut(String) + Send) -> Result<(), AiError>
         let _ = errors.read_to_string(&mut said).await;
     }
     let said = said.lines().rev().find(|line| !line.trim().is_empty());
-    Err(AiError::Claude(
+    Err(AiError::Local(
         said.unwrap_or("Signing in didn't finish. Try again.")
             .trim()
             .to_string(),
@@ -280,13 +180,19 @@ mod tests {
     fn the_login_is_read_from_its_answer() {
         assert_eq!(login(r#"{"loggedIn":false}"#), Some(Status::SignedOut));
         let ready = r#"{"loggedIn":true,"email":"a@b.c","subscriptionType":"pro"}"#;
+        let Some(Status::Ready {
+            email,
+            plan,
+            models,
+        }) = login(ready)
+        else {
+            panic!("it is signed in");
+        };
         assert_eq!(
-            login(ready),
-            Some(Status::Ready {
-                email: Some("a@b.c".into()),
-                plan: Some("pro".into())
-            })
+            (email.as_deref(), plan.as_deref()),
+            (Some("a@b.c"), Some("pro"))
         );
+        assert!(models.iter().any(|model| model.id == DEFAULT_MODEL));
         assert_eq!(login("error"), None);
     }
 
@@ -298,14 +204,5 @@ mod tests {
         assert_eq!(sign_in_page("https://notclaude.ai/a"), None);
         assert_eq!(sign_in_page("https://claude.ai.example.com/a"), None);
         assert_eq!(sign_in_page("Opening browser to sign in…"), None);
-    }
-
-    #[test]
-    fn it_is_found_only_in_full_paths() {
-        let dir = tempfile::tempdir().unwrap();
-        let there = dir.path().join(NAMES[0]);
-        assert_eq!(find_in(&[dir.path().into()]), None);
-        std::fs::write(&there, "").unwrap();
-        assert_eq!(find_in(&[".".into(), dir.path().into()]), Some(there));
     }
 }

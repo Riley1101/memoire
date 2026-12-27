@@ -13,8 +13,6 @@ pub mod actions;
 mod ai;
 #[cfg(feature = "desktop")]
 mod assistant_panel;
-#[cfg(feature = "desktop")]
-mod claude;
 mod codex;
 #[cfg(feature = "desktop")]
 mod companion;
@@ -31,6 +29,8 @@ mod import_dialog;
 pub mod keymap;
 pub mod kinds;
 mod library;
+#[cfg(feature = "desktop")]
+mod local_ai;
 #[cfg(feature = "desktop")]
 mod log;
 mod manuscript;

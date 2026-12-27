@@ -35,7 +35,7 @@ use gpui::{
     px,
 };
 use memoire_ai::notes::Remark;
-use memoire_ai::{AgentEvent, AgentRequest, Assistant, Mode, Passage, Problem, Usage};
+use memoire_ai::{AgentEvent, AgentRequest, Assistant, Local, Mode, Passage, Problem, Usage};
 use memoire_core::codex::{Book, BookScope};
 use memoire_core::config::AiProvider;
 use std::collections::HashMap;
@@ -133,8 +133,8 @@ impl AssistantPanel {
             })
             .detach();
         }
-        if let Some(claude) = crate::claude::claude(cx) {
-            cx.observe(&claude, |_, _, cx| cx.notify()).detach();
+        for ai in crate::local_ai::all(cx) {
+            cx.observe(&ai, |_, _, cx| cx.notify()).detach();
         }
         Self {
             assistant: companion::assistant(content_dir.clone()),
@@ -169,8 +169,8 @@ impl AssistantPanel {
         cx: &mut Context<Self>,
     ) {
         self.read_book(&name);
-        if !crate::ai::available(cx) && self.engine(cx) == AiProvider::Claude {
-            crate::claude::look(cx);
+        if !crate::ai::available(cx) {
+            crate::local_ai::look(self.engine(cx), cx);
         }
         if self.name == name && self.notes.entity_id() == notes.entity_id() {
             return;
@@ -383,14 +383,12 @@ impl AssistantPanel {
         let settings = match companion::settings(cx) {
             Ok(settings) => settings,
             Err(error) => {
-                let problem = match crate::ai::answers(cx) {
-                    AiProvider::OpenRouter => Problem::Key,
-                    AiProvider::Claude => Problem::Other,
-                };
+                let local = Local::of(crate::ai::answers(cx));
+                let problem = local.map_or(Problem::Key, |_| Problem::Other);
                 conversation.fail(problem, error.to_string());
                 self.keep(&name, cx);
-                if problem == Problem::Other {
-                    crate::claude::check(cx);
+                if let Some(which) = local {
+                    crate::local_ai::check(which, cx);
                 }
                 return true;
             }
@@ -434,13 +432,14 @@ impl AssistantPanel {
         let Some(conversation) = self.conversations.get_mut(name) else {
             return;
         };
-        let signed_out = matches!(
-            event,
-            AgentEvent::Error {
-                problem: Problem::SignIn,
-                ..
-            }
-        );
+        let signed_out = match event {
+            AgentEvent::Error { problem, .. } => match problem {
+                Problem::SignIn => Some(Local::Claude),
+                Problem::CodexSignIn => Some(Local::Codex),
+                _ => None,
+            },
+            _ => None,
+        };
         let ended = matches!(event, AgentEvent::Done | AgentEvent::Error { .. });
         let left = self.scroll.max_offset().y + self.scroll.offset().y;
         if let Some((reading, remark, from)) = conversation.receive(event) {
@@ -455,8 +454,8 @@ impl AssistantPanel {
         if ended {
             self.keep(name, cx);
         }
-        if signed_out {
-            crate::claude::check(cx);
+        if let Some(which) = signed_out {
+            crate::local_ai::check(which, cx);
         }
         if name == self.name {
             if left <= px(NEAR_BOTTOM) {

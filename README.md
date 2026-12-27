@@ -109,8 +109,8 @@ Coming in the next release, on the desktop. It's off until you turn it on in
   fixes can change the text, and only when you accept them.
 - **Tell it about your book:** the tense, the spelling, and what you do on purpose,
   so it leaves those alone.
-- **Runs on OpenRouter** with your own key, or on **Claude Code** with the Claude
-  plan you already have.
+- **Runs on OpenRouter** with your own key, or on **Claude Code** or **OpenAI
+  Codex** with the Claude or ChatGPT plan you already have.
 
 ### Share and sync
 
@@ -183,8 +183,8 @@ Your writing is plain Markdown on your own disk. Nothing leaves your machine unl
 turn on GitHub or Dropbox sync, or the companion.
 
 With the companion on, what you ask it to read, the text around it and what it
-looks up in your library go to OpenRouter, or to Anthropic if it runs on Claude
-Code. Your conversations and its notes are kept on your computer, unencrypted, in
+looks up in your library go to OpenRouter, to Anthropic if it runs on Claude
+Code, or to OpenAI if it runs on OpenAI Codex. Your conversations and its notes are kept on your computer, unencrypted, in
 `~/.memorie/notes.db`; they aren't synced.
 
 ## Feedback

@@ -6,13 +6,14 @@
 //!
 //! The mode is one of proofread, clarity, story, poem, essay, chat; the
 //! text is read as the selection. `MEMOIRE_MODEL` picks the model. With
-//! `MEMOIRE_CLAUDE=1` the Claude Code on this computer answers instead, and no
-//! key is needed. More messages after the first carry the conversation on.
+//! `MEMOIRE_CLAUDE=1` or `MEMOIRE_CODEX=1` the Claude Code or OpenAI Codex on
+//! this computer answers instead, and no key is needed. More messages after the first carry the conversation on.
 
-use memoire_ai::claude;
 use memoire_ai::context::Turn;
 use memoire_ai::provider::{DEFAULT_MODEL, Settings};
-use memoire_ai::{AgentEvent, AgentRequest, Assistant, Mode, Selection, WritingContext};
+use memoire_ai::{
+    AgentEvent, AgentRequest, Assistant, Local, Mode, Selection, WritingContext, claude,
+};
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -34,10 +35,15 @@ fn main() {
     }
     let model = |default: &str| std::env::var("MEMOIRE_MODEL").unwrap_or_else(|_| default.into());
     let settings = if std::env::var_os("MEMOIRE_CLAUDE").is_some() {
-        let Some(program) = claude::program() else {
+        let Some(program) = Local::Claude.program() else {
             return eprintln!("Claude Code isn't installed");
         };
         Settings::claude(program, model(claude::DEFAULT_MODEL))
+    } else if std::env::var_os("MEMOIRE_CODEX").is_some() {
+        let Some(program) = Local::Codex.program() else {
+            return eprintln!("OpenAI Codex isn't installed");
+        };
+        Settings::codex(program, model(""))
     } else {
         let Ok(api_key) = std::env::var("OPENROUTER_API_KEY") else {
             return eprintln!("set OPENROUTER_API_KEY");

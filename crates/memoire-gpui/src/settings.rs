@@ -94,6 +94,8 @@ pub struct SettingsScreen {
     ai_model: Entity<TextField>,
     #[cfg(feature = "desktop")]
     used: usage::Used,
+    #[cfg(feature = "desktop")]
+    models: ai::ModelMenu,
     daily: Entity<TextField>,
     _subscriptions: Vec<Subscription>,
 }
@@ -108,9 +110,7 @@ impl SettingsScreen {
         #[cfg(feature = "desktop")]
         if pane == Pane::Ai {
             self.read_usage();
-            if crate::ai::answers(cx) == memoire_core::config::AiProvider::Claude {
-                crate::claude::look(cx);
-            }
+            crate::local_ai::look(crate::ai::answers(cx), cx);
         }
         cx.notify();
     }
@@ -173,8 +173,8 @@ impl SettingsScreen {
             if let Some(sync) = &sync {
                 subscriptions.push(cx.observe(sync, |_, _, cx| cx.notify()));
             }
-            if let Some(claude) = crate::claude::claude(cx) {
-                subscriptions.push(cx.observe(&claude, |_, _, cx| cx.notify()));
+            for ai in crate::local_ai::all(cx) {
+                subscriptions.push(cx.observe(&ai, |_, _, cx| cx.notify()));
             }
             if let Some(updater) = crate::updater::updater(cx) {
                 subscriptions.push(cx.observe(&updater, |_, _, cx| cx.notify()));
@@ -201,6 +201,8 @@ impl SettingsScreen {
             ai_model,
             #[cfg(feature = "desktop")]
             used: usage::Used::default(),
+            #[cfg(feature = "desktop")]
+            models: ai::ModelMenu::default(),
             daily,
             _subscriptions: subscriptions,
         }

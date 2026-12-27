@@ -8,7 +8,7 @@
 //! [`Usage`] comes once, just before the end: the whole run's tokens and what
 //! OpenRouter charged. `cached` is part of `input` and `reasoning` of `output`;
 //! `unpriced` counts the calls whose charge isn't known, which `cost` leaves out,
-//! and `planned` those a Claude plan covers, which have no charge of their own.
+//! and `planned` those a Claude or ChatGPT plan covers, which have no charge of their own.
 
 use serde::{Deserialize, Serialize};
 
@@ -96,6 +96,10 @@ pub enum Problem {
     SignIn,
     ClaudeBusy,
     ClaudeOffline,
+    CodexLimit,
+    CodexSignIn,
+    CodexBusy,
+    CodexOffline,
     Other,
 }
 

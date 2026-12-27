@@ -79,6 +79,19 @@ pub fn explain(problem: Problem, message: &str) -> (&'static str, String) {
             "Couldn't reach Anthropic",
             "Check your internet connection, then try again.".into(),
         ),
+        Problem::CodexLimit => ("You've reached your OpenAI limit", preview(message)),
+        Problem::CodexSignIn => (
+            "OpenAI Codex isn't signed in",
+            "Sign in from AI settings, then try again.".into(),
+        ),
+        Problem::CodexBusy => (
+            "OpenAI is busy",
+            "Nothing's wrong at your end. Try again in a moment.".into(),
+        ),
+        Problem::CodexOffline => (
+            "Couldn't reach OpenAI",
+            "Check your internet connection, then try again.".into(),
+        ),
         Problem::Other => ("The reading stopped", preview(message)),
     }
 }

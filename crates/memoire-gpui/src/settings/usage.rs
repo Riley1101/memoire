@@ -46,9 +46,13 @@ fn job_name(job: Job) -> &'static str {
 }
 
 fn model_name(model: &str) -> String {
-    match model.strip_prefix(memoire_ai::usage::PLAN) {
-        Some(model) => format!("Claude Code, {model}"),
-        None => model.to_string(),
+    use memoire_ai::usage::{CODEX_PLAN, PLAN};
+    if let Some(model) = model.strip_prefix(PLAN) {
+        format!("Claude Code, {model}")
+    } else if let Some(model) = model.strip_prefix(CODEX_PLAN) {
+        format!("OpenAI Codex, {model}")
+    } else {
+        model.to_string()
     }
 }
 
@@ -128,10 +132,12 @@ impl SettingsScreen {
         let mut note = String::from(match (paid, planned) {
             (true, false) => "The costs are what OpenRouter charged for Memoire's requests.",
             (true, true) => {
-                "The costs are what OpenRouter charged for Memoire's requests. Claude Code's \
-                 count toward your Claude plan's limits instead."
+                "The costs are what OpenRouter charged for Memoire's requests. Those \
+                 through Claude Code or OpenAI Codex count toward that plan's limits instead."
             }
-            (false, _) => "Claude Code's requests count toward your Claude plan's limits.",
+            (false, _) => {
+                "Requests through Claude Code or OpenAI Codex count toward that plan's limits."
+            }
         });
         if summary.all.unpriced > 0 {
             note.push_str(
