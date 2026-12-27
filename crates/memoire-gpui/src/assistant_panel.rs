@@ -87,7 +87,7 @@ impl Focusable for AssistantPanel {
 
 impl AssistantPanel {
     pub fn new(content_dir: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let field = cx.new(|cx| TextField::new("Ask about this writing", cx));
+        let field = cx.new(|cx| TextField::message("Ask about this writing", cx));
         let key = cx.new(|cx| TextField::secret("Paste your OpenRouter key", cx));
         let fields = [
             cx.subscribe_in(&field, window, |panel, _, event, _, cx| match event {

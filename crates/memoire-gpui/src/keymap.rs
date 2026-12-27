@@ -206,7 +206,7 @@ pub fn bind(cx: &mut App) {
         );
     }
 
-    for context in ["TextField", "TextArea"] {
+    for context in ["TextField", "TextArea", "TextMessage"] {
         keys!(context;
             ("backspace", "backspace", field::Backspace),
             ("delete", "delete", field::Delete),
@@ -236,6 +236,15 @@ pub fn bind(cx: &mut App) {
         ("enter", "enter", field::Newline),
         ("shift-enter", "shift-enter", field::Newline),
         ("cmd-enter", "ctrl-enter", field::Submit),
+        ("up", "up", field::LineUp),
+        ("down", "down", field::LineDown),
+    );
+
+    keys!("TextMessage";
+        ("enter", "enter", field::Submit),
+        ("cmd-enter", "ctrl-enter", field::Submit),
+        ("shift-enter", "shift-enter", field::Newline),
+        ("alt-enter", "alt-enter", field::Newline),
         ("up", "up", field::LineUp),
         ("down", "down", field::LineDown),
     );

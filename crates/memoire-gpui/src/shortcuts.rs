@@ -99,6 +99,8 @@ fn columns(screenplays: bool) -> [Vec<Section>; 3] {
                     act("Scene panel", shell::ToggleScene),
                     #[cfg(feature = "desktop")]
                     act("Companion", shell::ToggleAssistant),
+                    #[cfg(feature = "desktop")]
+                    ("New line in a message", Keys::Text("Shift Enter")),
                 ],
             ),
             (
