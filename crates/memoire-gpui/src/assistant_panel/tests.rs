@@ -249,6 +249,22 @@ fn stopping_and_failing_end_the_run_and_nothing_runs_without_ai(cx: &mut TestApp
     cx.run_until_parked();
 }
 
+#[gpui::test]
+fn a_run_follows_its_writing_to_a_new_name_and_can_be_stopped(cx: &mut TestAppContext) {
+    let (panel, editor, _notes, cx) = open(cx);
+    start(&panel, &editor, Mode::Chat, cx);
+    panel.update(cx, |panel, cx| {
+        panel.conversations.get_mut("One.md").unwrap().run = 1;
+        panel.renamed("Novel", "Book", true);
+        assert_eq!(panel.name_of(1).as_deref(), Some("One.md"));
+        panel.renamed("One.md", "Two.md", false);
+        assert_eq!(panel.name_of(1).as_deref(), Some("Two.md"));
+        assert!(panel.running());
+        panel.stop_all(cx);
+        assert!(!panel.running());
+    });
+}
+
 #[test]
 fn a_message_carries_its_reader_or_the_note_it_is_about() {
     assert_eq!(asked(Mode::Chat, "Who is Ilse?").message(), "Who is Ilse?");

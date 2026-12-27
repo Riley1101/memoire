@@ -12,9 +12,13 @@
 //! copy in a backup or on another machine is no use. It doesn't stop a program
 //! running as the same user, which can make the same key. A file that can't be
 //! decrypted, as after moving to a new Mac, counts as no secret: sign in again.
+//!
+//! `is_saved` is asked on every frame, so after a failure it answers no for a
+//! while rather than waiting on the store again.
 
 use keyring::{Entry, Error};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 pub type SecretError = Error;
 
@@ -25,8 +29,11 @@ pub const PLACE: &str = "in an encrypted file on this Mac";
 #[cfg(not(target_os = "macos"))]
 pub const PLACE: &str = "in your system keychain";
 
+const TRY_AGAIN_AFTER: Duration = Duration::from_secs(30);
+
 enum Cached {
     Unread,
+    Failed(Instant),
     Read(Option<String>),
 }
 
@@ -52,9 +59,24 @@ impl Secret {
         if let Cached::Read(value) = &*cache {
             return Ok(value.clone());
         }
-        let value = store::load(self.user)?;
+        let value = match store::load(self.user) {
+            Ok(value) => value,
+            Err(error) => {
+                *cache = Cached::Failed(Instant::now());
+                return Err(error);
+            }
+        };
         *cache = Cached::Read(value.clone());
         Ok(value)
+    }
+
+    pub fn is_saved(&self) -> bool {
+        if let Cached::Failed(at) = &*self.cache()
+            && at.elapsed() < TRY_AGAIN_AFTER
+        {
+            return false;
+        }
+        matches!(self.load(), Ok(Some(_)))
     }
 
     pub fn save(&self, value: &str) -> Result<(), Error> {

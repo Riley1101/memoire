@@ -161,7 +161,8 @@ pub fn scope(editor: &EditorView) -> String {
 }
 
 pub fn preview(text: &str) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let end = text.floor_char_boundary(PREVIEW_CHARS * 12);
+    let line = text[..end].split_whitespace().collect::<Vec<_>>().join(" ");
     match line.char_indices().nth(PREVIEW_CHARS) {
         Some((cut, _)) => format!("{}…", &line[..cut]),
         None => line,

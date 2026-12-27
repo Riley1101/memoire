@@ -30,7 +30,7 @@ serde.workspace = true
 memoire-core = { workspace = true, optional = true }
 
 adk-rust = { version = "3.1.0", default-features = false, features = ["agents", "models", "openrouter", "runner", "sessions", "tools"], optional = true }
-tokio = { version = "1.47.1", features = ["rt-multi-thread", "sync"], optional = true }
+tokio = { version = "1.47.1", features = ["rt-multi-thread", "sync", "time"], optional = true }
 futures-channel = { workspace = true, optional = true }
 schemars = { version = "1.0", optional = true }
 rusqlite = { version = "0.44", features = ["bundled"], optional = true }

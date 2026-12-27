@@ -26,11 +26,12 @@ impl SettingsScreen {
         cx.notify();
     }
 
-    fn remove_ai_key(cx: &mut Context<Self>) {
+    fn remove_ai_key(&mut self, cx: &mut Context<Self>) {
         match provider::clear_key() {
             Ok(()) => crate::toast::show(crate::toast::Toast::success("Key removed"), cx),
             Err(error) => crate::toast::error("Couldn't remove the key", error.to_string(), cx),
         }
+        self.with_sync(cx, |_, cx| cx.notify());
         cx.notify();
     }
 
@@ -84,7 +85,7 @@ impl SettingsScreen {
                     true,
                     theme,
                 )
-                .on_click(cx.listener(|_, _, _, cx| Self::remove_ai_key(cx))),
+                .on_click(cx.listener(|settings, _, _, cx| settings.remove_ai_key(cx))),
             );
         }
 

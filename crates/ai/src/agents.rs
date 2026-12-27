@@ -9,6 +9,8 @@ use crate::mode::Mode;
 use crate::tools::{self, ToolEnv};
 use adk_rust::prelude::*;
 
+const MAX_ANSWER_TOKENS: i32 = 8_000;
+
 const COMPANION: &str = include_str!("../prompts/companion.md");
 
 fn brief(mode: Mode) -> &'static str {
@@ -70,7 +72,8 @@ pub fn build(mode: Mode, model: Arc<dyn Llm>, env: ToolEnv) -> Result<Arc<dyn Ag
             Box::pin(async move { Ok(text) })
         }))
         .temperature(temperature(mode))
-        .max_iterations(12);
+        .max_iterations(12)
+        .max_output_tokens(MAX_ANSWER_TOKENS);
 
     let tools = toolbox(mode);
     if tools.note {

@@ -7,7 +7,8 @@
 //! The shell keeps one panel for the whole window. Each writing has its own
 //! conversation, which carries on while another writing is open and lasts
 //! until the app quits. Notes that arrive while their writing is closed wait
-//! for it to be opened again.
+//! for it to be opened again. Turning AI off or removing the key stops every
+//! run at once.
 
 mod composer;
 mod found;
@@ -53,6 +54,7 @@ pub struct AssistantPanel {
     all_readers: bool,
     topic: Option<Topic>,
     lit: Option<u64>,
+    runs: u64,
     field: Entity<TextField>,
     key: Entity<TextField>,
     scroll: ScrollHandle,
@@ -88,6 +90,14 @@ impl AssistantPanel {
                 _ => cx.notify(),
             }),
         ];
+        if let Some(sync) = crate::sync::sync(cx) {
+            cx.observe(&sync, |panel, _, cx| {
+                if !crate::ai::available(cx) {
+                    panel.stop_all(cx);
+                }
+            })
+            .detach();
+        }
         Self {
             assistant: companion::assistant(content_dir),
             name: String::new(),
@@ -99,6 +109,7 @@ impl AssistantPanel {
             all_readers: false,
             topic: None,
             lit: None,
+            runs: 0,
             field,
             key,
             scroll: ScrollHandle::new(),
@@ -279,11 +290,17 @@ impl AssistantPanel {
                 context,
             },
         );
-        let name = self.name.clone();
+        self.runs += 1;
+        let id = self.runs;
+        conversation.run = id;
         conversation.running = Some(cx.spawn(async move |panel, cx| {
             while let Some(event) = run.next().await {
                 let last = matches!(event, AgentEvent::Done | AgentEvent::Error { .. });
-                let heard = panel.update(cx, |panel, cx| panel.receive(&name, event, cx));
+                let heard = panel.update(cx, |panel, cx| {
+                    if let Some(name) = panel.name_of(id) {
+                        panel.receive(&name, event, cx);
+                    }
+                });
                 if last || heard.is_err() {
                     break;
                 }
@@ -325,6 +342,35 @@ impl AssistantPanel {
             conversation.stop();
             cx.notify();
         }
+    }
+
+    fn stop_all(&mut self, cx: &mut Context<Self>) {
+        self.conversations.values_mut().for_each(Conversation::stop);
+        cx.notify();
+    }
+
+    pub fn renamed(&mut self, from: &str, to: &str, folder: bool) {
+        let follow = |name: &str| {
+            if !folder {
+                return (name == from).then(|| to.to_string());
+            }
+            let rest = name.strip_prefix(from)?;
+            rest.starts_with('/').then(|| format!("{to}{rest}"))
+        };
+        self.conversations = std::mem::take(&mut self.conversations)
+            .into_iter()
+            .map(|(name, conversation)| (follow(&name).unwrap_or(name), conversation))
+            .collect();
+        if let Some(name) = follow(&self.name) {
+            self.name = name;
+        }
+    }
+
+    fn name_of(&self, run: u64) -> Option<String> {
+        self.conversations
+            .iter()
+            .find(|(_, conversation)| conversation.run == run)
+            .map(|(name, _)| name.clone())
     }
 
     fn clear(&mut self, cx: &mut Context<Self>) {

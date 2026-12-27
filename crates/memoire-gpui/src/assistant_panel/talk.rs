@@ -67,6 +67,7 @@ pub(super) struct Conversation {
     pub waiting: Vec<Left>,
     pub running: Option<Task<()>>,
     pub last: Option<Request>,
+    pub run: u64,
     turn: i64,
     from: Option<Position>,
 }

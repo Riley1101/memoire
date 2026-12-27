@@ -5,8 +5,9 @@
 //! moved and forgets the ones that are gone.
 //!
 //! A passage never spans two sections: each heading starts one, and a long
-//! section is cut between paragraphs near `PASSAGE_LIMIT` bytes. Front matter
-//! is skipped. Search is by keyword for now; meaning-based search can join it
+//! section is cut between paragraphs near `PASSAGE_LIMIT` bytes, or between
+//! lines at `PASSAGE_MOST` where there are no blank ones. Front matter is
+//! skipped. Search is by keyword for now; meaning-based search can join it
 //! later as a vector table beside this one.
 
 use std::collections::{HashMap, HashSet};
@@ -21,7 +22,9 @@ use crate::error::AiError;
 use crate::event::Passage;
 
 const PASSAGE_LIMIT: usize = 1_000;
-const SCHEMA_VERSION: i64 = 1;
+const PASSAGE_MOST: usize = 4_000;
+const QUERY_WORDS: usize = 32;
+const SCHEMA_VERSION: i64 = 2;
 
 pub struct Index {
     conn: Mutex<Connection>,
@@ -178,12 +181,20 @@ impl Index {
                     section: row.get(1)?,
                     start_line: usize::try_from(row.get::<_, i64>(2)?).unwrap_or_default(),
                     end_line: usize::try_from(row.get::<_, i64>(3)?).unwrap_or_default(),
-                    text: row.get(4)?,
+                    text: cut(row.get(4)?),
                 })
             },
         )?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
+}
+
+fn cut(mut text: String) -> String {
+    if text.len() > PASSAGE_MOST {
+        text.truncate(text.floor_char_boundary(PASSAGE_MOST));
+        text.push('…');
+    }
+    text
 }
 
 fn line(n: usize) -> i64 {
@@ -199,6 +210,7 @@ fn fts_query(query: &str) -> Option<String> {
     let words: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric() && c != '\'')
         .filter(|w| w.chars().count() > 1)
+        .take(QUERY_WORDS)
         .map(|w| format!("\"{}\"", w.replace('"', "")))
         .collect();
     (!words.is_empty()).then(|| words.join(" OR "))
@@ -261,6 +273,9 @@ fn split(text: &str) -> Vec<Piece> {
             flush(&mut buf, buf_start, last, &headings, &mut pieces);
             continue;
         }
+        if buf.len() + line.len() > PASSAGE_MOST {
+            flush(&mut buf, buf_start, last, &headings, &mut pieces);
+        }
         if buf.is_empty() {
             if line.trim().is_empty() {
                 continue;
@@ -299,6 +314,18 @@ mod tests {
         let pieces = split(&text);
         assert!(pieces.len() >= 2);
         assert!(pieces.iter().all(|p| !p.text.contains("\n\n\n")));
+    }
+
+    #[test]
+    fn a_writing_without_blank_lines_is_still_split_and_one_long_line_is_cut() {
+        let lines = "a short line of verse\n".repeat(2_000);
+        let pieces = split(&lines);
+        assert!(pieces.len() > 5);
+        assert!(pieces.iter().all(|p| p.text.len() <= PASSAGE_MOST));
+        let index = Index::in_memory().unwrap();
+        index.put("A.md", 1, &"gulls é ".repeat(20_000)).unwrap();
+        let found = index.search("gulls", 5, None).unwrap();
+        assert!(found[0].text.len() <= PASSAGE_MOST + '…'.len_utf8());
     }
 
     #[test]

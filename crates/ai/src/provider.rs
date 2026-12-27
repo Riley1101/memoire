@@ -14,6 +14,8 @@ use crate::error::AiError;
 
 const API_BASE: &str = "https://openrouter.ai/api/v1";
 
+const MAX_ANSWER_TOKENS: u32 = 8_000;
+
 pub const DEFAULT_MODEL: &str = "anthropic/claude-haiku-5.5";
 
 static API_KEY: Secret = Secret::new("openrouter_api_key");
@@ -39,7 +41,7 @@ pub fn clear_key() -> Result<(), AiError> {
 }
 
 pub fn has_key() -> bool {
-    matches!(load_key(), Ok(Some(_)))
+    API_KEY.is_saved()
 }
 
 #[derive(Clone)]
@@ -89,7 +91,7 @@ pub async fn complete(settings: &Settings, system: &str, message: &str) -> Resul
         .bearer_auth(&settings.api_key)
         .header("HTTP-Referer", "https://www.memoirewriter.app")
         .header("X-Title", "Memoire")
-        .json(&json!({ "model": settings.model, "messages": messages }))
+        .json(&json!({ "model": settings.model, "messages": messages, "max_tokens": MAX_ANSWER_TOKENS }))
         .send()
         .await?;
     if !res.status().is_success() {

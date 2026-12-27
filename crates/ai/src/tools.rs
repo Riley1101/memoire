@@ -20,6 +20,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 const MAX_RECALL: usize = 8;
+const MAX_FIX_CHARS: usize = 600;
 
 #[derive(Clone)]
 pub struct ToolEnv {
@@ -150,6 +151,12 @@ pub fn propose_fix(env: ToolEnv) -> Arc<dyn Tool> {
                             "a fix stays within one line; propose each line's fix on its own",
                         ));
                     }
+                    if [&args.original, &args.replacement]
+                        .iter()
+                        .any(|text| text.chars().count() > MAX_FIX_CHARS)
+                    {
+                        return Ok(refused("too long; quote only the words the fix changes"));
+                    }
                     if args.kind != FixKind::Citation
                         && let Err(why) = guard::check_mechanical(&args.original, &args.replacement)
                     {
@@ -197,9 +204,13 @@ pub fn recall(env: ToolEnv, index: Arc<Index>) -> Arc<dyn Tool> {
                     let args: RecallArgs = adk_rust::serde_json::from_value(args)
                         .map_err(|e| AdkError::tool(e.to_string()))?;
                     let limit = args.limit.unwrap_or(5).clamp(1, MAX_RECALL);
-                    let passages = index
-                        .search(&args.query, limit, args.binder.as_deref())
-                        .map_err(|e| AdkError::tool(e.to_string()))?;
+                    let query = args.query.clone();
+                    let passages = tokio::task::spawn_blocking(move || {
+                        index.search(&query, limit, args.binder.as_deref())
+                    })
+                    .await
+                    .map_err(|e| AdkError::tool(e.to_string()))?
+                    .map_err(|e| AdkError::tool(e.to_string()))?;
                     env.send(AgentEvent::Recall {
                         query: args.query,
                         passages: passages.clone(),

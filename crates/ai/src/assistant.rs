@@ -4,7 +4,12 @@
 //! snapshot of the writing) and gets back a [`Run`] of [`AgentEvent`]s: text
 //! for the panel, notes and fixes for the page, ending with `Done` or `Error`.
 //! Runs happen on the AI runtime ([`crate::runtime`]), so a long one never
-//! holds up sync. Dropping a run stops it.
+//! holds up sync. Dropping a run stops it and closes its connection.
+//!
+//! A run always ends: with `Done`, or with an `Error` if it fails, crashes or
+//! hears nothing from the model for `QUIET`. OpenRouter keeps a stalled
+//! connection alive with comments, so a socket timeout alone isn't enough. One
+//! that uses up its turns still ends with `Done`: what it found is on the page.
 //!
 //! The conversation is kept per writing and mode, so asking the story reader a
 //! follow-up about the same chapter carries on where it left off. It's kept in
@@ -24,15 +29,22 @@ use crate::provider::Settings;
 use crate::runtime::runtime;
 use crate::tools::ToolEnv;
 use adk_rust::futures::StreamExt;
+use adk_rust::model::HttpTimeouts;
 use adk_rust::prelude::*;
-use adk_rust::session::{CreateRequest, SessionService};
+use adk_rust::session::{CreateRequest, DeleteRequest, SessionService};
 use adk_rust::{EventTextDeltas, SessionId, UserId};
 use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 const APP_NAME: &str = "memoire";
+const CONNECT: Duration = Duration::from_secs(15);
+const IDLE: Duration = Duration::from_secs(60);
+const QUIET: Duration = Duration::from_secs(150);
+const INDEXING: Duration = Duration::from_secs(20);
+const WENT_QUIET: &str = "memoire.went_quiet";
 const USER: &str = "writer";
 
 type SessionKey = (String, Mode);
@@ -44,13 +56,61 @@ pub struct AgentRequest {
     pub context: WritingContext,
 }
 
-#[derive(Default)]
-struct SessionIds(Mutex<HashMap<SessionKey, String>>);
+struct Sessions {
+    service: Arc<dyn SessionService>,
+    ids: Mutex<HashMap<SessionKey, String>>,
+}
 
-impl SessionIds {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<SessionKey, String>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+impl Default for Sessions {
+    fn default() -> Self {
+        Self {
+            service: Arc::new(InMemorySessionService::new()),
+            ids: Mutex::default(),
+        }
     }
+}
+
+impl Sessions {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<SessionKey, String>> {
+        self.ids.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn claim(&self, key: SessionKey) -> Session {
+        let mut ids = self.lock();
+        let known = ids.get(&key).cloned();
+        let new = known.is_none();
+        let id = known.unwrap_or_else(|| SessionId::generate().to_string());
+        ids.insert(key, id.clone());
+        Session { id, new }
+    }
+
+    fn forget(&self, gone: impl Fn(&SessionKey, &str) -> bool) {
+        let mut forgotten = Vec::new();
+        self.lock().retain(|key, id| {
+            let gone = gone(key, id);
+            if gone {
+                forgotten.push(id.clone());
+            }
+            !gone
+        });
+        for session_id in forgotten {
+            let service = self.service.clone();
+            runtime().spawn(async move {
+                let request = DeleteRequest {
+                    app_name: APP_NAME.into(),
+                    user_id: USER.into(),
+                    session_id,
+                };
+                let _ = service.delete(request).await;
+            });
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Session {
+    id: String,
+    new: bool,
 }
 
 struct Library {
@@ -74,19 +134,30 @@ impl Library {
 }
 
 pub struct Assistant {
-    sessions: Arc<dyn SessionService>,
-    session_ids: Arc<SessionIds>,
+    sessions: Arc<Sessions>,
     library: Option<Arc<Library>>,
+    quiet: Duration,
 }
 
 impl Default for Assistant {
     fn default() -> Self {
         Self {
-            sessions: Arc::new(InMemorySessionService::new()),
-            session_ids: Arc::default(),
+            sessions: Arc::default(),
             library: None,
+            quiet: QUIET,
         }
     }
+}
+
+fn open_router(settings: &Settings, base_url: Option<&str>) -> Result<Arc<dyn Llm>> {
+    let mut config = OpenRouterConfig::new(&settings.api_key, &settings.model)
+        .with_http_referer("https://www.memoirewriter.app")
+        .with_title("Memoire");
+    if let Some(url) = base_url {
+        config = config.with_base_url(url);
+    }
+    let client = OpenRouterClient::new(config)?.with_timeouts(HttpTimeouts::new(CONNECT, IDLE))?;
+    Ok(Arc::new(client))
 }
 
 impl Assistant {
@@ -100,29 +171,25 @@ impl Assistant {
     }
 
     pub fn run(&self, settings: Settings, request: AgentRequest) -> Run {
-        let model = OpenRouterClient::new(
-            OpenRouterConfig::new(&settings.api_key, &settings.model)
-                .with_http_referer("https://www.memoirewriter.app")
-                .with_title("Memoire"),
-        );
-        self.start(
-            model.map(|model| Arc::new(model) as Arc<dyn Llm>),
-            settings,
-            request,
-        )
+        self.start(open_router(&settings, None), settings, request)
     }
 
     fn start(&self, model: Result<Arc<dyn Llm>>, settings: Settings, request: AgentRequest) -> Run {
         let (tx, events) = mpsc::unbounded();
-        let key = (request.context.writing_id.clone(), request.mode);
+        let session = self
+            .sessions
+            .claim((request.context.writing_id.clone(), request.mode));
+        let session_id = session.id.clone();
         let job = Job {
             settings,
             sessions: self.sessions.clone(),
-            session_ids: self.session_ids.clone(),
+            session,
             library: self.library.clone(),
+            quiet: self.quiet,
             request,
             tx: tx.clone(),
         };
+        let (sessions, id) = (self.sessions.clone(), session_id.clone());
         let task = runtime().spawn(async move {
             let result = match model {
                 Ok(model) => job.run(model).await,
@@ -130,6 +197,10 @@ impl Assistant {
             };
             let last = match result {
                 Ok(()) => AgentEvent::Done,
+                Err(error) if out_of_turns(&error) => {
+                    sessions.forget(|_, other| other == id);
+                    AgentEvent::Done
+                }
                 Err(error) => AgentEvent::Error {
                     problem: problem(&error),
                     message: error.to_string(),
@@ -140,38 +211,44 @@ impl Assistant {
         Run {
             events,
             task: task.abort_handle(),
-            session_ids: self.session_ids.clone(),
-            key,
+            sessions: self.sessions.clone(),
+            session_id,
             finished: false,
+            ended: false,
         }
     }
 
     pub fn forget(&self, writing_id: &str) {
-        self.session_ids
-            .lock()
-            .retain(|(id, _), _| id != writing_id);
+        self.sessions.forget(|(id, _), _| id == writing_id);
     }
 
     pub fn forget_mode(&self, writing_id: &str, mode: Mode) {
-        self.session_ids
-            .lock()
-            .remove(&(writing_id.to_string(), mode));
+        self.sessions
+            .forget(|(id, other), _| id == writing_id && *other == mode);
     }
 }
 
 pub struct Run {
     events: UnboundedReceiver<AgentEvent>,
     task: tokio::task::AbortHandle,
-    session_ids: Arc<SessionIds>,
-    key: SessionKey,
+    sessions: Arc<Sessions>,
+    session_id: String,
     finished: bool,
+    ended: bool,
 }
 
 impl Run {
     pub async fn next(&mut self) -> Option<AgentEvent> {
-        let event = self.events.next().await;
-        self.finished |= matches!(event, Some(AgentEvent::Done));
-        event
+        if self.ended {
+            return None;
+        }
+        let event = self.events.next().await.unwrap_or(AgentEvent::Error {
+            message: "It ended without an answer. Try again.".into(),
+            problem: Problem::Other,
+        });
+        self.finished = matches!(event, AgentEvent::Done);
+        self.ended = self.finished || matches!(event, AgentEvent::Error { .. });
+        Some(event)
     }
 }
 
@@ -179,16 +256,17 @@ impl Drop for Run {
     fn drop(&mut self) {
         if !self.finished {
             self.task.abort();
-            self.session_ids.lock().remove(&self.key);
+            self.sessions.forget(|_, id| id == self.session_id);
         }
     }
 }
 
 struct Job {
     settings: Settings,
-    sessions: Arc<dyn SessionService>,
-    session_ids: Arc<SessionIds>,
+    sessions: Arc<Sessions>,
+    session: Session,
     library: Option<Arc<Library>>,
+    quiet: Duration,
     request: AgentRequest,
     tx: UnboundedSender<AgentEvent>,
 }
@@ -200,7 +278,6 @@ impl Job {
             message,
             context,
         } = self.request;
-        let writing_id = context.writing_id.clone();
         let index = match self.library.filter(|_| agents::toolbox(mode).recall) {
             Some(library) => synced(library).await,
             None => None,
@@ -213,22 +290,36 @@ impl Job {
         };
         let agent = agents::build(mode, model, env)?;
 
-        let session_id = session_for(&self.sessions, &self.session_ids, writing_id, mode).await?;
+        if self.session.new {
+            self.sessions
+                .service
+                .create(CreateRequest {
+                    app_name: APP_NAME.into(),
+                    user_id: USER.into(),
+                    session_id: Some(self.session.id.clone()),
+                    state: HashMap::new(),
+                })
+                .await?;
+        }
         let runner = Runner::builder()
             .app_name(APP_NAME)
             .agent(agent)
-            .session_service(self.sessions.clone())
+            .session_service(self.sessions.service.clone())
             .build()?;
 
         let mut stream = runner
             .run(
                 UserId::new(USER)?,
-                session_id,
+                SessionId::new(self.session.id)?,
                 Content::new("user").with_text(message),
             )
             .await?;
         let mut deltas = EventTextDeltas::default();
-        while let Some(event) = stream.next().await {
+        loop {
+            let next = tokio::time::timeout(self.quiet, stream.next()).await;
+            let Some(event) = next.map_err(|_| went_quiet())? else {
+                break;
+            };
             let event = event?;
             if event.author == "user" {
                 continue;
@@ -250,53 +341,41 @@ impl Job {
     }
 }
 
+fn went_quiet() -> AdkError {
+    let mut error = AdkError::model("OpenRouter stopped answering.");
+    error.code = WENT_QUIET;
+    error
+}
+
+fn out_of_turns(error: &AdkError) -> bool {
+    error.message.starts_with("Max iterations")
+}
+
 fn problem(error: &AdkError) -> Problem {
-    match error.details.upstream_status_code {
-        Some(402) => Problem::Credit,
-        Some(401) => Problem::Key,
-        Some(408 | 429 | 500..=599) => Problem::Busy,
-        Some(_) => Problem::Other,
-        None if error.code == "model.openrouter.request_failed" => Problem::Offline,
-        None => Problem::Other,
+    match (error.details.upstream_status_code, error.code) {
+        (Some(402), _) => Problem::Credit,
+        (Some(401), _) => Problem::Key,
+        (Some(408 | 429 | 500..=599), _) | (None, WENT_QUIET) => Problem::Busy,
+        (
+            None,
+            "model.openrouter.request_failed"
+            | "model.openrouter.response_read_failed"
+            | "model.openrouter.chat_stream_read_failed",
+        ) => Problem::Offline,
+        _ => Problem::Other,
     }
 }
 
 async fn synced(library: Arc<Library>) -> Option<Arc<Index>> {
-    match tokio::task::spawn_blocking(move || library.synced()).await {
-        Ok(Ok(index)) => Some(index),
-        Ok(Err(error)) => {
-            eprintln!("The companion can't search the library: {error}");
-            None
-        }
-        Err(error) => {
-            eprintln!("The companion can't search the library: {error}");
-            None
-        }
-    }
-}
-
-async fn session_for(
-    sessions: &Arc<dyn SessionService>,
-    ids: &SessionIds,
-    writing_id: String,
-    mode: Mode,
-) -> Result<SessionId> {
-    let key = (writing_id, mode);
-    let known = ids.lock().get(&key).cloned();
-    if let Some(id) = known {
-        return Ok(SessionId::new(id)?);
-    }
-    let id = SessionId::generate();
-    sessions
-        .create(CreateRequest {
-            app_name: APP_NAME.into(),
-            user_id: USER.into(),
-            session_id: Some(id.to_string()),
-            state: HashMap::new(),
-        })
-        .await?;
-    ids.lock().insert(key, id.to_string());
-    Ok(id)
+    let sync = tokio::task::spawn_blocking(move || library.synced());
+    let problem = match tokio::time::timeout(INDEXING, sync).await {
+        Ok(Ok(Ok(index))) => return Some(index),
+        Ok(Ok(Err(error))) => error.to_string(),
+        Ok(Err(error)) => error.to_string(),
+        Err(_) => "it is still being read".into(),
+    };
+    eprintln!("The companion can't search the library: {problem}");
+    None
 }
 
 #[cfg(test)]
@@ -468,6 +547,117 @@ mod tests {
         assert!(
             matches!(events.last(), Some(AgentEvent::Error { message, .. }) if message.contains("rate limited"))
         );
-        assert!(assistant.session_ids.lock().is_empty());
+        assert!(assistant.sessions.lock().is_empty());
+    }
+
+    struct Crashes;
+
+    #[adk_rust::async_trait]
+    impl Llm for Crashes {
+        fn name(&self) -> &'static str {
+            "crashes"
+        }
+
+        async fn generate_content(
+            &self,
+            _: LlmRequest,
+            _: bool,
+        ) -> Result<adk_rust::LlmResponseStream> {
+            panic!("crashed on purpose")
+        }
+    }
+
+    #[test]
+    fn a_run_that_crashes_still_ends() {
+        let assistant = Assistant::default();
+        let events =
+            collect(assistant.start(Ok(Arc::new(Crashes)), settings(), request(Mode::Chat, "Hi")));
+        assert!(
+            matches!(events.as_slice(), [AgentEvent::Error { .. }]),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn running_out_of_turns_keeps_what_was_found() {
+        let fixes: Vec<_> = (0..20).map(|_| fix("Their was", "There was")).collect();
+        let model = Arc::new(ScriptedLlm::new("scripted", fixes));
+        let assistant = Assistant::default();
+        let events =
+            collect(assistant.start(Ok(model), settings(), request(Mode::Proofread, "Read.")));
+        assert!(matches!(events[0], AgentEvent::Fix(_)));
+        assert_eq!(events.last(), Some(&AgentEvent::Done));
+        assert!(assistant.sessions.lock().is_empty());
+    }
+
+    #[test]
+    fn a_late_stop_leaves_the_next_conversation_alone() {
+        let assistant = Assistant::default();
+        let answer = || {
+            let said = vec![ScriptedResponse::text("Hello.")];
+            Arc::new(ScriptedLlm::new("scripted", said))
+        };
+        let old = assistant.start(Ok(answer()), settings(), request(Mode::Chat, "One"));
+        assistant.forget("One.md");
+        collect(assistant.start(Ok(answer()), settings(), request(Mode::Chat, "Two")));
+        drop(old);
+        assert_eq!(assistant.sessions.lock().len(), 1);
+    }
+
+    fn server(first: &'static str, then: &'static str) -> (String, std::sync::mpsc::Receiver<()>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (closed, was_closed) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let _ = socket.read(&mut [0; 65_536]);
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n";
+            let mut sent = socket.write_all(format!("{head}{first}").as_bytes());
+            while sent.is_ok() {
+                std::thread::sleep(Duration::from_millis(10));
+                sent = socket.write_all(then.as_bytes());
+            }
+            let _ = closed.send(());
+        });
+        (url, was_closed)
+    }
+
+    const CHUNK: &str = "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"word \"},\"finish_reason\":null}]}\n\n";
+    const KEEP_ALIVE: &str = ": OPENROUTER PROCESSING\n\n";
+
+    #[test]
+    fn stopping_closes_the_connection() {
+        let (url, closed) = server(CHUNK, CHUNK);
+        let assistant = Assistant::default();
+        let model = open_router(&settings(), Some(&url));
+        let mut run = assistant.start(model, settings(), request(Mode::Chat, "Hi"));
+        let first = block_on(run.next());
+        assert!(matches!(first, Some(AgentEvent::Text { .. })), "{first:?}");
+        drop(run);
+        assert!(closed.recv_timeout(Duration::from_secs(5)).is_ok());
+        assert!(assistant.sessions.lock().is_empty());
+    }
+
+    #[test]
+    fn a_stream_kept_alive_with_nothing_in_it_is_given_up() {
+        let (url, closed) = server(KEEP_ALIVE, KEEP_ALIVE);
+        let assistant = Assistant {
+            quiet: Duration::from_millis(300),
+            ..Assistant::default()
+        };
+        let model = open_router(&settings(), Some(&url));
+        let events = collect(assistant.start(model, settings(), request(Mode::Chat, "Hi")));
+        assert!(
+            matches!(
+                events.as_slice(),
+                [AgentEvent::Error {
+                    problem: Problem::Busy,
+                    ..
+                }]
+            ),
+            "{events:?}"
+        );
+        assert!(closed.recv_timeout(Duration::from_secs(5)).is_ok());
     }
 }

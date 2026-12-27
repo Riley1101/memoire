@@ -305,7 +305,12 @@ impl Shell {
             });
         });
         #[cfg(feature = "desktop")]
-        crate::open_notes::renamed(from, to, folder, cx);
+        {
+            crate::open_notes::renamed(from, to, folder, cx);
+            if let Some((panel, _)) = &self.assistant {
+                panel.update(cx, |panel, _| panel.renamed(from, to, folder));
+            }
+        }
         relink_images(&root, from, to, folder, cx);
         self.sidebar.follow(from, to, folder);
         self.save_sidebar(cx);
