@@ -53,7 +53,7 @@ pub struct WritingScreen {
     history_open: bool,
     side_open: bool,
     #[cfg(feature = "desktop")]
-    margin: Option<Entity<crate::margin::Margin>>,
+    notes: Option<Entity<crate::open_notes::OpenNotes>>,
     _tick: gpui::Task<()>,
     focus_mode: bool,
     find: Option<(Entity<FindBar>, gpui::Subscription)>,
@@ -96,7 +96,7 @@ impl WritingScreen {
             history_open: false,
             side_open: false,
             #[cfg(feature = "desktop")]
-            margin: None,
+            notes: None,
             _tick: tick,
             focus_mode: false,
             find: None,
@@ -179,32 +179,24 @@ impl WritingScreen {
         self.focus_mode = on;
         self.editor
             .update(cx, |editor, cx| editor.set_focus_mode(on, cx));
-        #[cfg(feature = "desktop")]
-        if let Some(margin) = &self.margin {
-            margin.update(cx, |margin, cx| margin.set_hidden(on, cx));
-        }
         cx.notify();
     }
 
     #[cfg(feature = "desktop")]
-    pub fn set_margin(&mut self, margin: Entity<crate::margin::Margin>, cx: &mut Context<Self>) {
-        cx.observe(&margin, |_, _, cx| cx.notify()).detach();
-        let hidden = self.focus_mode;
-        margin.update(cx, |margin, cx| margin.set_hidden(hidden, cx));
-        self.margin = Some(margin);
-        cx.notify();
+    pub fn set_notes(&mut self, notes: Entity<crate::open_notes::OpenNotes>) {
+        self.notes = Some(notes);
     }
 
     #[cfg(feature = "desktop")]
-    pub fn margin(&self) -> Option<&Entity<crate::margin::Margin>> {
-        self.margin.as_ref()
+    pub fn notes(&self) -> Option<&Entity<crate::open_notes::OpenNotes>> {
+        self.notes.as_ref()
     }
 
     #[cfg(feature = "desktop")]
     fn close_note(&self, cx: &mut Context<Self>) -> bool {
-        self.margin
+        self.notes
             .as_ref()
-            .is_some_and(|margin| margin.update(cx, crate::margin::Margin::dismiss))
+            .is_some_and(|notes| notes.update(cx, crate::open_notes::OpenNotes::dismiss))
     }
 
     #[cfg(not(feature = "desktop"))]
@@ -350,17 +342,6 @@ impl Render for WritingScreen {
             .folder()
             .map_or("Home", |dir| memoire_core::name::base(dir))
             .to_string();
-        #[cfg(feature = "desktop")]
-        let (read_menu, notes, gutter) = match self.margin.clone() {
-            Some(margin) => (
-                Some(margin.update(cx, |margin, cx| margin.toolbar(&theme, cx))),
-                Some(margin.clone().into_any_element()),
-                margin.read(cx).gutter(cx),
-            ),
-            None => (None, None, 0.),
-        };
-        #[cfg(not(feature = "desktop"))]
-        let (read_menu, notes, gutter) = (None::<gpui::AnyElement>, None::<gpui::AnyElement>, 0.);
         let toolbar = div()
             .id("toolbar")
             .when(fade, |bar| bar.opacity(0.).hover(|bar| bar.opacity(1.)))
@@ -440,19 +421,14 @@ impl Render for WritingScreen {
                     .flex_none()
                     .items_center()
                     .gap(px(6.))
-                    .children(read_menu)
                     .child(
                         tb_btn(
                             "side-panel",
                             IconName::PanelRight,
                             if self.side_open {
-                                "Close side panel".into()
+                                "Close side panel"
                             } else {
-                                crate::keymap::with_hint(
-                                    "Scene panel",
-                                    &crate::actions::ToggleScene,
-                                    cx,
-                                )
+                                "Side panel"
                             },
                         )
                         .pressed(self.side_open)
@@ -659,8 +635,7 @@ impl Render for WritingScreen {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(div().size_full().pr(px(gutter)).child(self.editor.clone()))
-                    .children(notes)
+                    .child(self.editor.clone())
                     .child(
                         div()
                             .absolute()

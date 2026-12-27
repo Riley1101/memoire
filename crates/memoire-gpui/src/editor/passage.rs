@@ -1,5 +1,4 @@
-//! What the companion reads of the open writing, and the way back from a
-//! quote of it to its place on the page.
+//! What the companion reads of the open writing.
 
 use super::{BlockId, EditorView, Position, text, text_block_refs};
 
@@ -63,64 +62,12 @@ impl EditorView {
         }
         blocks.drain(start..end).collect()
     }
-
-    pub fn find_quote(&self, quote: &str, from: Position) -> Option<Position> {
-        let line = quote.lines().map(str::trim).find(|line| !line.is_empty())?;
-        let mut first = None;
-        let mut reached = false;
-        for block in text_block_refs(self.editor.document()) {
-            let here = block.id == from.block;
-            reached |= here;
-            let Some(text) = text::engine_text(block) else {
-                continue;
-            };
-            for (byte, _) in text.match_indices(line) {
-                let offset = text[..byte].chars().count();
-                let found = Position::new(block.id, offset);
-                first.get_or_insert(found);
-                if reached && (!here || offset >= from.offset) {
-                    return Some(found);
-                }
-            }
-        }
-        first
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui::{AppContext, TestAppContext};
-
-    #[gpui::test]
-    fn a_quote_is_found_from_where_it_was_read(cx: &mut TestAppContext) {
-        let document = editor_core::parse("a", "Café rain. Then rain.\n\n> The rain fell.\n\nDry.");
-        let editor = cx.new(|cx| EditorView::new(document, None, cx));
-        editor.read_with(cx, |editor, _| {
-            let blocks = editor.paragraphs();
-            let start = Position::new(blocks[0], 0);
-            let find = |quote: &str, from| editor.find_quote(quote, from);
-            assert_eq!(find("rain", start), Some(Position::new(blocks[0], 5)));
-            assert_eq!(
-                find("rain", Position::new(blocks[0], 6)),
-                Some(Position::new(blocks[0], 16))
-            );
-            assert_eq!(
-                find("rain", Position::new(blocks[1], 0)),
-                Some(Position::new(blocks[1], 4))
-            );
-            assert_eq!(
-                find("Café", Position::new(blocks[1], 0)),
-                Some(start),
-                "nothing after it, so the first"
-            );
-            assert_eq!(
-                find("\nDry.\nmore", start),
-                Some(Position::new(blocks[2], 0))
-            );
-            assert_eq!(find("snow", start), None);
-        });
-    }
 
     #[gpui::test]
     fn the_text_around_the_caret_keeps_whole_paragraphs(cx: &mut TestAppContext) {

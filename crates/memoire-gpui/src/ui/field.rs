@@ -133,6 +133,14 @@ impl TextField {
         cx.notify();
     }
 
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let text = text.into();
+        if self.placeholder != text {
+            self.placeholder = text;
+            cx.notify();
+        }
+    }
+
     fn cursor(&self) -> usize {
         if self.reversed {
             self.selected.start

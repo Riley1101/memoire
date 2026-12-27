@@ -1,40 +1,36 @@
-//! The companion's place in the window. It shares the right-hand side with the
-//! scene panel, one of them at a time, and stays open from one writing to the
-//! next.
+//! The companion's tab of the side panel (`shell/side.rs`): opening it, the
+//! notes of the writing on screen, and where its links lead. It stays open from
+//! one writing to the next.
 
 use super::*;
 use crate::assistant_panel::{AssistantEvent, AssistantPanel};
-use crate::margin::{Margin, MarginEvent};
+use crate::open_notes::{OpenNotes, Picked};
 
 impl Shell {
     pub(super) fn toggle_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.writing.is_none() || self.leave_focus_mode(self.assistant_open, window, cx) {
             return;
         }
-        let floats = self.scene_floats(cx.global::<Store>(), window);
+        let floats = self.side_floats(cx.global::<Store>(), window);
         let behind_history = floats && self.history.is_some();
         if self.assistant_open && !behind_history {
             self.assistant_open = false;
-            if !floats && cx.global::<Store>().flag(key::OUTLINE_OPEN) {
-                self.open_scene(window, cx);
+            if !floats {
+                cx.update_global::<Store, _>(|store, _| store.set_flag(key::OUTLINE_OPEN, false));
             }
             self.focus(window, cx);
         } else {
             self.open_assistant(window, cx);
-            if let Some((panel, _)) = &self.assistant {
-                panel.focus_handle(cx).focus(window, cx);
-            }
+            self.focus_assistant(window, cx);
         }
         self.sync_toolbar(cx);
         cx.notify();
     }
 
-    pub(super) fn toggle_assistant_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let docks = !self.scene_floats(cx.global::<Store>(), window);
-        if docks && !self.focus_mode {
-            cx.update_global::<Store, _>(|store, _| store.set_flag(key::OUTLINE_OPEN, false));
+    fn focus_assistant(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((panel, _)) = &self.assistant {
+            panel.focus_handle(cx).focus(window, cx);
         }
-        self.toggle_assistant(window, cx);
     }
 
     pub(super) fn read_as(
@@ -47,43 +43,36 @@ impl Shell {
             return;
         }
         self.set_focus_mode(false, window, cx);
-        if let Some(margin) = self
-            .writing
-            .as_ref()
-            .and_then(|screen| screen.read(cx).margin().cloned())
-        {
-            margin.update(cx, |margin, cx| margin.read(mode, cx));
+        self.open_assistant(window, cx);
+        if let Some((panel, _)) = &self.assistant {
+            panel.update(cx, |panel, cx| panel.read_as(mode, cx));
         }
+        self.focus_assistant(window, cx);
+        self.sync_toolbar(cx);
+        cx.notify();
     }
 
-    pub(super) fn margin_for(
-        &self,
+    pub(super) fn notes_for(
         name: &str,
         editor: &Entity<EditorView>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Entity<Margin> {
-        let (name, editor, dir) = (name.to_string(), editor.clone(), self.content_dir.clone());
-        let margin = cx.new(|cx| Margin::new(name, editor, dir, window, cx));
-        cx.subscribe_in(&margin, window, |shell, _, event, window, cx| {
-            shell.open_assistant(window, cx);
-            if let Some((panel, _)) = &shell.assistant {
-                panel.update(cx, |panel, cx| {
-                    if let MarginEvent::Reply { words, body } = event {
-                        panel.talk_about(words.clone(), body.clone(), cx);
-                    }
-                    panel.focus_handle(cx).focus(window, cx);
-                });
+    ) -> Entity<OpenNotes> {
+        let (name, editor) = (name.to_string(), editor.clone());
+        let notes = cx.new(|cx| OpenNotes::new(name, editor, cx));
+        cx.subscribe_in(&notes, window, |shell, _, _: &Picked, window, cx| {
+            if !shell.assistant_open && !shell.side_floats(cx.global::<Store>(), window) {
+                shell.open_assistant(window, cx);
+                shell.sync_toolbar(cx);
+                cx.notify();
             }
-            shell.sync_toolbar(cx);
-            cx.notify();
         })
         .detach();
-        margin
+        notes
     }
 
     fn open_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.history.is_some() && self.scene_floats(cx.global::<Store>(), window) {
+        if self.history.is_some() && self.side_floats(cx.global::<Store>(), window) {
             self.history = None;
         }
         self.save_synopsis(cx);
@@ -94,7 +83,7 @@ impl Shell {
             let subscription = cx.subscribe_in(&panel, window, Self::assistant_event);
             self.assistant = Some((panel, subscription));
         }
-        self.assistant_open = true;
+        self.show_companion_tab(true);
         self.assistant_follows(cx);
     }
 
@@ -104,9 +93,12 @@ impl Shell {
         else {
             return;
         };
-        let editor = screen.read(cx).editor().clone();
+        let screen = screen.read(cx);
+        let (editor, Some(notes)) = (screen.editor().clone(), screen.notes().cloned()) else {
+            return;
+        };
         panel.update(cx, |panel, cx| {
-            panel.show_writing(name.clone(), &editor, cx);
+            panel.show_writing(name.clone(), &editor, &notes, cx);
         });
     }
 
@@ -124,11 +116,6 @@ impl Shell {
                 }
             }
             AssistantEvent::OpenEntry(path) => self.open_codex_entry(path, window, cx),
-            AssistantEvent::Jumped => {
-                if self.side_sheet_open(cx.global::<Store>(), window) {
-                    self.toggle_assistant(window, cx);
-                }
-            }
             AssistantEvent::Leave => {
                 if self.side_sheet_open(cx.global::<Store>(), window) {
                     self.toggle_assistant(window, cx);
@@ -153,6 +140,7 @@ mod tests {
         cx.update(|cx| {
             cx.set_global(Store::default());
             theme::refresh(cx);
+            crate::toast::init(cx);
             cx.set_global(Versions::load(None));
         });
         let root = dir.path().to_path_buf();
@@ -167,11 +155,28 @@ mod tests {
             shell.toggle_assistant(window, cx);
             assert_eq!(open(shell), (false, true));
             shell.toggle_side_panel(window, cx);
-            assert_eq!(open(shell), (false, false), "the scene panel stays shut");
+            assert_eq!(open(shell), (false, false), "the whole side panel shuts");
             shell.toggle_side_panel(window, cx);
+            assert_eq!(open(shell), (false, true), "it opens on the last tab");
+            shell.toggle_scene(window, cx);
             assert_eq!(open(shell), (true, false));
             shell.toggle_side_panel(window, cx);
             assert_eq!(open(shell), (false, false));
+            shell.toggle_side_panel(window, cx);
         });
+        cx.run_until_parked();
+
+        let width =
+            |cx: &mut gpui::VisualTestContext| cx.debug_bounds("side-panel").unwrap().size.width;
+        assert_eq!(width(cx), px(300.));
+        let edge = cx.debug_bounds("side-resize").unwrap().center();
+        let none = gpui::Modifiers::none();
+        cx.simulate_mouse_down(edge, MouseButton::Left, none);
+        for x in [1400., 300.] {
+            cx.simulate_mouse_move(gpui::point(px(x), edge.y), MouseButton::Left, none);
+        }
+        cx.simulate_mouse_up(gpui::point(px(300.), edge.y), MouseButton::Left, none);
+        cx.run_until_parked();
+        assert_eq!(width(cx), px(720.), "two fifths of the window");
     }
 }

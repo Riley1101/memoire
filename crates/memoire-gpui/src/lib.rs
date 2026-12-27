@@ -33,9 +33,9 @@ mod library;
 mod log;
 mod manuscript;
 #[cfg(feature = "desktop")]
-mod margin;
-#[cfg(feature = "desktop")]
 mod menu;
+#[cfg(feature = "desktop")]
+mod open_notes;
 #[cfg(feature = "desktop")]
 mod open_with;
 mod palette;
@@ -101,7 +101,7 @@ pub fn init(
     theme::refresh(cx);
     cx.set_global(history(content_dir, history_dir));
     #[cfg(feature = "desktop")]
-    margin::init(cx);
+    open_notes::init(cx);
     keymap::bind(cx);
 }
 

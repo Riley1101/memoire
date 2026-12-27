@@ -151,6 +151,12 @@ impl Assistant {
             .lock()
             .retain(|(id, _), _| id != writing_id);
     }
+
+    pub fn forget_mode(&self, writing_id: &str, mode: Mode) {
+        self.session_ids
+            .lock()
+            .remove(&(writing_id.to_string(), mode));
+    }
 }
 
 pub struct Run {
@@ -398,8 +404,9 @@ mod tests {
             collect(assistant.start(Ok(model.clone()), settings(), request(Mode::Chat, message)));
         };
         ask("alpha");
+        assistant.forget_mode("One.md", Mode::Story);
         ask("beta");
-        assistant.forget("One.md");
+        assistant.forget_mode("One.md", Mode::Chat);
         ask("gamma");
         let seen: Vec<String> = model
             .requests()

@@ -1,11 +1,17 @@
-//! Ask: a conversation with the companion beside the page, about the open
-//! writing or about one of the notes in its margin. It answers with words,
-//! questions and passages found elsewhere in the library. Nothing here goes
-//! into the writing: the words stay the writer's.
+//! The companion: one conversation about the open writing. A message with no
+//! reader picked is a question; a pill picks a reader for the next one, and
+//! what it finds is a block of notes in the talk (`assistant_panel/found.rs`),
+//! each marked on the page. Nothing here writes into the writing but a fix the
+//! writer accepts.
 //!
 //! The shell keeps one panel for the whole window. Each writing has its own
 //! conversation, which carries on while another writing is open and lasts
-//! until the app quits.
+//! until the app quits. Notes that arrive while their writing is closed wait
+//! for it to be opened again.
+
+mod composer;
+mod found;
+mod talk;
 
 use editor_core::Position;
 use gpui::{
@@ -14,134 +20,90 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, div, prelude::*,
     px,
 };
-use memoire_ai::{AgentEvent, AgentRequest, Assistant, MarginNote, MechanicalFix, Mode, Passage};
-use memoire_core::codex;
+use memoire_ai::notes::Remark;
+use memoire_ai::{AgentEvent, AgentRequest, Assistant, Mode, Passage, Problem};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::companion::{self, AROUND_CARET, fix_label, note_label, preview, snapshot};
-use crate::editor::EditorView;
-use crate::library::head;
-use crate::scene_panel;
-use crate::store::Store;
+use crate::companion::{self, AROUND_CARET, preview, snapshot};
+use crate::editor::{EditorView, Saved};
+use crate::open_notes::{Added, OpenNotes};
 use crate::theme::{self, Theme};
 use crate::toast::{self, Toast};
 use crate::ui::field::{FieldEvent, TextField};
 use crate::ui::{ButtonKind, Chrome, button, field_well};
+use talk::{Conversation, Item, Request, Topic};
 
 const NEAR_BOTTOM: f32 = 48.;
 
 pub enum AssistantEvent {
     OpenWriting(String),
     OpenEntry(String),
-    Jumped,
     Leave,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-enum Item {
-    Asked(String),
-    Text(String),
-    Note(MarginNote, Position),
-    Fix(MechanicalFix, Position),
-    Question(String),
-    Recall(String, Vec<Passage>),
-    Status(String),
-    Error(String),
-}
-
-struct Topic {
-    words: String,
-    body: String,
-}
-
-impl Topic {
-    fn asked(&self, message: &str) -> String {
-        let about = match self.words.as_str() {
-            "" => String::new(),
-            words => format!(" on “{words}”"),
-        };
-        format!("You left me this note{about}: “{}”\n\n{message}", self.body)
-    }
-}
-
-#[derive(Default)]
-struct Conversation {
-    items: Vec<Item>,
-    from: Option<Position>,
-    running: Option<Task<()>>,
-}
-
-impl Conversation {
-    fn receive(&mut self, event: AgentEvent) {
-        let from = self.from;
-        match event {
-            AgentEvent::Text { delta, .. } => match self.items.last_mut() {
-                Some(Item::Text(text)) => text.push_str(&delta),
-                _ if delta.trim().is_empty() => {}
-                _ => self.items.push(Item::Text(delta.trim_start().into())),
-            },
-            AgentEvent::Note(note) => self.items.extend(from.map(|from| Item::Note(note, from))),
-            AgentEvent::Fix(fix) => self.items.extend(from.map(|from| Item::Fix(fix, from))),
-            AgentEvent::Question { text } => self.items.push(Item::Question(text)),
-            AgentEvent::Recall { query, passages } => {
-                self.items.push(Item::Recall(query, passages));
-            }
-            AgentEvent::Done => {
-                self.running = None;
-                if matches!(self.items.last(), Some(Item::Asked(_))) {
-                    self.items
-                        .push(Item::Status("Nothing to point out.".into()));
-                }
-            }
-            AgentEvent::Error { message, problem } => {
-                self.running = None;
-                let (what, why) = companion::explain(problem, &message);
-                self.items.push(Item::Error(format!("{what}. {why}")));
-            }
-        }
-    }
 }
 
 pub struct AssistantPanel {
     assistant: Assistant,
     name: String,
     editor: WeakEntity<EditorView>,
+    notes: WeakEntity<OpenNotes>,
     conversations: HashMap<String, Conversation>,
+    reader: Option<Mode>,
+    guess: Mode,
+    all_readers: bool,
     topic: Option<Topic>,
+    lit: Option<u64>,
     field: Entity<TextField>,
+    key: Entity<TextField>,
     scroll: ScrollHandle,
-    _field_events: Subscription,
-    _editor_changes: Option<Subscription>,
+    _fields: [Subscription; 2],
+    _writing: Vec<Subscription>,
 }
 
 impl EventEmitter<AssistantEvent> for AssistantPanel {}
 
 impl Focusable for AssistantPanel {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.field.focus_handle(cx)
+        if crate::ai::available(cx) {
+            self.field.focus_handle(cx)
+        } else {
+            self.key.focus_handle(cx)
+        }
     }
 }
 
 impl AssistantPanel {
     pub fn new(content_dir: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| TextField::new("Ask about this writing", cx));
-        let field_events = cx.subscribe_in(&field, window, |panel, _, event, _, cx| match event {
-            FieldEvent::Submit => panel.submit(cx),
-            FieldEvent::Cancel => cx.emit(AssistantEvent::Leave),
-            _ => {}
-        });
-        let assistant = companion::assistant(content_dir);
+        let key = cx.new(|cx| TextField::secret("Paste your OpenRouter key", cx));
+        let fields = [
+            cx.subscribe_in(&field, window, |panel, _, event, _, cx| match event {
+                FieldEvent::Submit => panel.submit(cx),
+                FieldEvent::Cancel => cx.emit(AssistantEvent::Leave),
+                _ => cx.notify(),
+            }),
+            cx.subscribe_in(&key, window, |panel, _, event, window, cx| match event {
+                FieldEvent::Submit => panel.turn_on(window, cx),
+                FieldEvent::Cancel => cx.emit(AssistantEvent::Leave),
+                _ => cx.notify(),
+            }),
+        ];
         Self {
-            assistant,
+            assistant: companion::assistant(content_dir),
             name: String::new(),
             editor: WeakEntity::new_invalid(),
+            notes: WeakEntity::new_invalid(),
             conversations: HashMap::new(),
+            reader: None,
+            guess: Mode::Story,
+            all_readers: false,
             topic: None,
+            lit: None,
             field,
+            key,
             scroll: ScrollHandle::new(),
-            _field_events: field_events,
-            _editor_changes: None,
+            _fields: fields,
+            _writing: Vec::new(),
         }
     }
 
@@ -149,70 +111,171 @@ impl AssistantPanel {
         &mut self,
         name: String,
         editor: &Entity<EditorView>,
+        notes: &Entity<OpenNotes>,
         cx: &mut Context<Self>,
     ) {
+        if self.name == name && self.notes.entity_id() == notes.entity_id() {
+            return;
+        }
         if self.name != name {
             self.field.update(cx, |field, cx| field.set_text("", cx));
             self.topic = None;
+            self.pick(None, cx);
         }
         self.name = name;
         self.editor = editor.downgrade();
-        self._editor_changes = Some(cx.observe(editor, |_, _, cx| cx.notify()));
+        self.notes = notes.downgrade();
+        self.lit = notes.read(cx).current();
+        self._writing = vec![
+            cx.observe(editor, |_, _, cx| cx.notify()),
+            cx.subscribe(editor, |panel, editor, _: &Saved, cx| {
+                panel.guess = companion::craft(editor.read(cx));
+            }),
+            cx.observe(notes, |panel, notes, cx| {
+                let lit = notes.read(cx).current();
+                if panel.lit != lit {
+                    panel.lit = lit;
+                    panel.show_lit(cx);
+                }
+                cx.notify();
+            }),
+        ];
+        self.guess = companion::craft(editor.read(cx));
+        self.deliver(cx);
         self.scroll.scroll_to_bottom();
+        self.show_lit(cx);
         cx.notify();
     }
 
-    pub fn talk_about(&mut self, words: String, body: String, cx: &mut Context<Self>) {
-        self.topic = Some(Topic { words, body });
-        cx.notify();
+    fn deliver(&mut self, cx: &mut Context<Self>) {
+        let Some(notes) = self.notes.upgrade() else {
+            return;
+        };
+        let Some(conversation) = self.conversations.get_mut(&self.name) else {
+            return;
+        };
+        for (reading, remark, from) in std::mem::take(&mut conversation.waiting) {
+            let added = notes.update(cx, |notes, cx| notes.add(remark, reading, from, cx));
+            conversation.found(reading, added);
+        }
+    }
+
+    fn conversation(&self) -> Option<&Conversation> {
+        self.conversations.get(&self.name)
     }
 
     fn running(&self) -> bool {
-        self.conversations
-            .get(&self.name)
-            .is_some_and(|c| c.running.is_some())
+        self.conversation().is_some_and(|c| c.running.is_some())
+    }
+
+    fn pick(&mut self, reader: Option<Mode>, cx: &mut Context<Self>) {
+        self.reader = reader;
+        if reader.is_some() {
+            self.topic = None;
+        }
+        self.placeholder(cx);
+        cx.notify();
+    }
+
+    fn placeholder(&self, cx: &mut Context<Self>) {
+        let text = if self.topic.is_some() {
+            "Reply to this note"
+        } else if self.reader.is_some() {
+            "Anything to look for? (optional)"
+        } else {
+            "Ask about this writing"
+        };
+        self.field
+            .update(cx, |field, cx| field.set_placeholder(text, cx));
+    }
+
+    fn reply(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((words, body)) = self
+            .notes
+            .upgrade()
+            .and_then(|notes| notes.read(cx).about(id, cx))
+        else {
+            return;
+        };
+        self.reader = None;
+        self.topic = Some(Topic { words, body });
+        self.placeholder(cx);
+        self.field.focus_handle(cx).focus(window, cx);
+        cx.notify();
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
-        let message = self.field.read(cx).text().trim().to_string();
-        if message.is_empty() || self.running() || !crate::ai::available(cx) {
+        let typed = self.field.read(cx).text().trim().to_string();
+        if typed.is_empty() && self.reader.is_none() {
             return;
         }
-        self.field.update(cx, |field, cx| field.set_text("", cx));
-        self.ask(message, cx);
+        let request = Request {
+            mode: self.reader.unwrap_or(Mode::Chat),
+            typed,
+            topic: self.topic.clone(),
+        };
+        if self.send(request, cx) {
+            self.field.update(cx, |field, cx| field.set_text("", cx));
+            self.topic = None;
+            self.all_readers = false;
+            self.pick(None, cx);
+        }
     }
 
-    fn ask(&mut self, message: String, cx: &mut Context<Self>) {
-        let Some(editor) = self.editor.upgrade() else {
-            return;
+    pub fn read_as(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        let request = Request {
+            mode,
+            typed: String::new(),
+            topic: None,
+        };
+        if !self.send(request, cx) {
+            self.pick(Some(mode), cx);
+        }
+    }
+
+    fn send(&mut self, request: Request, cx: &mut Context<Self>) -> bool {
+        let (Some(editor), Some(notes)) = (self.editor.upgrade(), self.notes.upgrade()) else {
+            return false;
         };
         if self.running() || !crate::ai::available(cx) {
-            return;
+            return false;
         }
         let editor = editor.read(cx);
         let from = editor.passage_start(AROUND_CARET);
-        let context = snapshot(&self.name, editor);
+        let mut context = snapshot(&self.name, editor);
+        if request.mode != Mode::Chat && context.passage().trim().is_empty() {
+            toast::show(Toast::error("There's nothing written here to read yet"), cx);
+            return false;
+        }
+        context.notes = notes
+            .read(cx)
+            .shown(cx)
+            .iter()
+            .map(|note| match note.words() {
+                "" => note.body().to_string(),
+                words => format!("on “{words}”: {}", note.body()),
+            })
+            .collect();
 
         let conversation = self.conversations.entry(self.name.clone()).or_default();
-        conversation.from = Some(from);
-        conversation.items.push(Item::Asked(message.clone()));
+        conversation.ask(request.clone(), from);
         self.scroll.scroll_to_bottom();
         cx.notify();
         let settings = match companion::settings(cx) {
             Ok(settings) => settings,
             Err(error) => {
-                conversation.items.push(Item::Error(error.to_string()));
-                return;
+                conversation.fail(Problem::Key, error.to_string());
+                return true;
             }
         };
+        if request.mode != Mode::Chat {
+            self.assistant.forget_mode(&self.name, request.mode);
+        }
         let mut run = self.assistant.run(
             settings,
             AgentRequest {
-                mode: Mode::Chat,
-                message: match self.topic.take() {
-                    Some(topic) => topic.asked(&message),
-                    None => message,
-                },
+                mode: request.mode,
+                message: request.message(),
                 context,
             },
         );
@@ -220,21 +283,36 @@ impl AssistantPanel {
         conversation.running = Some(cx.spawn(async move |panel, cx| {
             while let Some(event) = run.next().await {
                 let last = matches!(event, AgentEvent::Done | AgentEvent::Error { .. });
-                let shown = panel.update(cx, |panel, cx| panel.receive(&name, event, cx));
-                if last || shown.is_err() {
+                let heard = panel.update(cx, |panel, cx| panel.receive(&name, event, cx));
+                if last || heard.is_err() {
                     break;
                 }
             }
         }));
+        true
+    }
+
+    fn try_again(&mut self, cx: &mut Context<Self>) {
+        if let Some(request) = self.conversation().and_then(|c| c.last.clone()) {
+            self.send(request, cx);
+        }
     }
 
     fn receive(&mut self, name: &str, event: AgentEvent, cx: &mut Context<Self>) {
         let Some(conversation) = self.conversations.get_mut(name) else {
             return;
         };
-        conversation.receive(event);
+        let left = self.scroll.max_offset().y + self.scroll.offset().y;
+        if let Some((reading, remark, from)) = conversation.receive(event) {
+            match self.notes.upgrade().filter(|_| name == self.name) {
+                Some(notes) => {
+                    let added = notes.update(cx, |notes, cx| notes.add(remark, reading, from, cx));
+                    conversation.found(reading, added);
+                }
+                None => conversation.waiting.push((reading, remark, from)),
+            }
+        }
         if name == self.name {
-            let left = self.scroll.max_offset().y + self.scroll.offset().y;
             if left <= px(NEAR_BOTTOM) {
                 self.scroll.scroll_to_bottom();
             }
@@ -243,10 +321,8 @@ impl AssistantPanel {
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
-        if let Some(conversation) = self.conversations.get_mut(&self.name)
-            && conversation.running.take().is_some()
-        {
-            conversation.items.push(Item::Status("Stopped.".into()));
+        if let Some(conversation) = self.conversations.get_mut(&self.name) {
+            conversation.stop();
             cx.notify();
         }
     }
@@ -255,269 +331,55 @@ impl AssistantPanel {
         self.conversations.remove(&self.name);
         self.topic = None;
         self.assistant.forget(&self.name);
+        self.placeholder(cx);
         cx.notify();
     }
 
-    fn jump(&self, quote: &str, from: Position, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.editor.upgrade() else {
-            return;
-        };
-        let Some(at) = editor.read(cx).find_quote(quote, from) else {
-            toast::show(Toast::error("Those words aren't on the page any more"), cx);
-            return;
-        };
-        editor.update(cx, |editor, cx| editor.reveal(at, window, cx));
-        cx.emit(AssistantEvent::Jumped);
-    }
-
-    fn render_item(i: usize, item: &Item, theme: &Theme, cx: &Context<Self>) -> AnyElement {
-        let c = theme.colors();
-        let muted = c.muted_foreground;
-        let text = |text: &str| {
-            div()
-                .px(px(theme.layout().row_pad_x))
-                .child(text.trim_end().to_string())
-        };
-        match item {
-            Item::Asked(message) => text(message)
-                .mt(px(14.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .into_any_element(),
-            Item::Text(reply) => text(reply).into_any_element(),
-            Item::Status(status) => text(status).text_color(muted).into_any_element(),
-            Item::Error(message) => text(message).text_color(c.destructive).into_any_element(),
-            Item::Question(question) => card(i, "Question", theme)
-                .child(question.clone())
-                .into_any_element(),
-            Item::Note(note, from) => {
-                Self::quoted(i, note_label(note.kind), &note.anchor, *from, theme, cx)
-                    .child(note.body.clone())
-                    .children(
-                        note.why
-                            .clone()
-                            .map(|why| div().text_color(muted).child(why)),
-                    )
-                    .into_any_element()
+    fn turn_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.key.read(cx).text().trim().to_string();
+        if !key.is_empty() {
+            if let Err(error) = memoire_ai::provider::save_key(&key) {
+                toast::error("Couldn't save the key", error.to_string(), cx);
+                return;
             }
-            Item::Fix(fix, from) => {
-                let replacement = if fix.replacement.is_empty() {
-                    "Take it out".to_string()
-                } else {
-                    format!("→ {}", fix.replacement)
-                };
-                Self::quoted(i, fix_label(fix.kind), &fix.original, *from, theme, cx)
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(replacement))
-                    .child(div().text_color(muted).child(fix.reason.clone()))
-                    .into_any_element()
-            }
-            Item::Recall(query, passages) => div()
-                .child(
-                    text(&match passages.len() {
-                        0 => format!("Found nothing for “{query}”"),
-                        _ => format!("Found for “{query}”"),
-                    })
-                    .text_color(muted),
-                )
-                .children(passages.iter().enumerate().map(|(n, passage)| {
-                    let writing = passage.writing.clone();
-                    let place = match passage.section.as_str() {
-                        "" => passage.title.clone(),
-                        section => format!("{} · {section}", passage.title),
-                    };
-                    card(SharedString::from(format!("recall-{i}-{n}")), place, theme)
-                        .cursor_pointer()
-                        .child(div().text_color(muted).child(preview(&passage.text)))
-                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                            cx.emit(if codex::is_codex_name(&writing) {
-                                AssistantEvent::OpenEntry(writing.clone())
-                            } else {
-                                AssistantEvent::OpenWriting(writing.clone())
-                            });
-                        }))
-                }))
-                .into_any_element(),
+            self.key.update(cx, |field, cx| field.set_text("", cx));
         }
-    }
-
-    fn quoted(
-        i: usize,
-        label: &'static str,
-        quote: &str,
-        from: Position,
-        theme: &Theme,
-        cx: &Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let words = quote.to_string();
-        card(i, label, theme)
-            .cursor_pointer()
-            .child(
-                div()
-                    .pl(px(8.))
-                    .border_l_2()
-                    .border_color(theme.colors().primary)
-                    .text_color(theme.colors().muted_foreground)
-                    .child(preview(quote)),
-            )
-            .on_click(cx.listener(move |panel, _: &ClickEvent, window, cx| {
-                panel.jump(&words, from, window, cx);
-            }))
-    }
-
-    fn render_footer(&self, ready: bool, theme: &Theme, cx: &Context<Self>) -> AnyElement {
-        let muted = theme.colors().muted_foreground;
-        if !ready {
-            return div()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .text_color(muted)
-                        .child("The companion needs AI turned on and an OpenRouter key."),
-                )
-                .child(
-                    button(
-                        "assistant-turn-on",
-                        None,
-                        "Turn on AI",
-                        ButtonKind::Primary,
-                        true,
-                        theme,
-                    )
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(crate::actions::OpenAiSettings), cx);
-                    }),
-                )
-                .into_any_element();
+        if !memoire_ai::provider::has_key() {
+            return;
         }
-        let running = self.running();
-        let started = self
-            .conversations
-            .get(&self.name)
-            .is_some_and(|c| !c.items.is_empty());
-        let small = |id: &'static str, label: &'static str| {
-            button(id, None, label, ButtonKind::Ghost, true, theme)
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .min_h(px(28.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(12.))
-                            .text_color(muted)
-                            .child(if running {
-                                "Reading…".to_string()
-                            } else {
-                                self.editor
-                                    .upgrade()
-                                    .map(|editor| companion::scope(editor.read(cx)))
-                                    .unwrap_or_default()
-                            }),
-                    )
-                    .when(running, |row| {
-                        row.child(
-                            small("assistant-stop", "Stop")
-                                .on_click(cx.listener(|panel, _, _, cx| panel.stop(cx))),
-                        )
-                    })
-                    .when(started && !running, |row| {
-                        row.child(
-                            small("assistant-clear", "Clear")
-                                .on_click(cx.listener(|panel, _, _, cx| panel.clear(cx))),
-                        )
-                    }),
-            )
-            .children(self.topic.as_ref().map(|topic| {
-                card("assistant-topic", "About this note", theme)
-                    .child(div().text_color(muted).child(preview(&topic.body)))
-                    .child(div().flex().child(
-                        small("assistant-topic-drop", "Never mind").on_click(cx.listener(
-                            |panel, _, _, cx| {
-                                panel.topic = None;
-                                cx.notify();
-                            },
-                        )),
-                    ))
-            }))
-            .child(field_well(&self.field, theme))
-            .into_any_element()
+        if let Some(sync) = crate::sync::sync(cx) {
+            sync.update(cx, |sync, cx| sync.set_ai_enabled(true, cx));
+        }
+        self.field.focus_handle(cx).focus(window, cx);
+        cx.notify();
     }
 }
 
-fn card(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<SharedString>,
-    theme: &Theme,
-) -> gpui::Stateful<gpui::Div> {
+fn card(id: impl Into<gpui::ElementId>, theme: &Theme) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .flex_none()
         .raised(theme)
         .flex()
         .flex_col()
         .gap(px(6.))
         .p(px(10.))
         .rounded(px(10.))
-        .child(
-            div()
-                .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(label.into()),
-        )
 }
 
 impl Render for AssistantPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme::theme(cx);
         let ready = crate::ai::available(cx);
-        let items: &[Item] = self
-            .conversations
-            .get(&self.name)
-            .map_or(&[], |c| c.items.as_slice());
-        let body = if items.is_empty() {
-            div()
-                .px(px(theme.layout().row_pad_x))
-                .text_color(theme.colors().muted_foreground)
-                .child(
-                    "Ask about this writing, or anything else in your library. It won't write \
-                     for you. What it reads is sent to OpenRouter.",
-                )
-        } else {
-            div().flex().flex_col().gap(px(8.)).children(
-                items
-                    .iter()
-                    .enumerate()
-                    .map(|(i, item)| Self::render_item(i, item, &theme, cx)),
-            )
-        };
+        let blocks = self.render_talk(&theme, cx);
+        let empty = blocks.is_empty();
+        let muted = theme.colors().muted_foreground;
         div()
             .id("assistant-panel")
-            .well(&theme)
+            .size_full()
             .flex()
             .flex_col()
-            .flex_none()
-            .w(px(scene_panel::saved_width(cx.global::<Store>())))
-            .h_full()
-            .rounded(px(12.))
-            .font_family(theme::system_ui())
-            .text_size(px(13.))
-            .line_height(px(18.))
-            .child(
-                div()
-                    .px(px(12.))
-                    .pt(px(12.))
-                    .pb(px(10.))
-                    .child(head(&theme, "Ask")),
-            )
+            .children(self.render_strip(&theme, cx))
             .child(
                 div()
                     .id("assistant-conversation")
@@ -525,16 +387,43 @@ impl Render for AssistantPanel {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .px(px(12.))
-                    .pb(px(12.))
-                    .child(body),
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .p(px(12.))
+                    .children(blocks)
+                    .when(empty && ready, |talk| {
+                        talk.justify_end().child(
+                            div()
+                                .px(px(theme.layout().row_pad_x))
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .text_size(px(15.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("What are you working out?"),
+                                )
+                                .child(div().text_color(muted).child(
+                                    "Ask anything about this writing or your library, or pick a \
+                                     reader below. It won't write for you. What it reads is sent \
+                                     to OpenRouter.",
+                                )),
+                        )
+                    }),
             )
             .child(
                 div()
-                    .px(px(12. + theme.layout().row_pad_x))
-                    .pt(px(8.))
-                    .pb(px(14.))
-                    .child(self.render_footer(ready, &theme, cx)),
+                    .flex_none()
+                    .px(px(12.))
+                    .pt(px(4.))
+                    .pb(px(12.))
+                    .child(if ready {
+                        self.render_composer(&theme, cx)
+                    } else {
+                        self.render_set_up(&theme, cx)
+                    }),
             )
     }
 }

@@ -23,6 +23,28 @@ struct Mark {
     gone: bool,
 }
 
+struct Replacement {
+    id: u64,
+    block: BlockId,
+    words: Range<usize>,
+    from: usize,
+    to: usize,
+    insert: String,
+}
+
+fn shifted(mark: &Mark, edits: &[Replacement]) -> Option<Range<usize>> {
+    let here: Vec<_> = edits.iter().filter(|e| e.block == mark.block).collect();
+    let apart = |edit: &&Replacement| edit.to <= mark.range.start || edit.from >= mark.range.end;
+    if here.is_empty() || !here.iter().all(apart) {
+        return None;
+    }
+    let mut start = mark.range.start;
+    for edit in here.iter().filter(|edit| edit.to <= mark.range.start) {
+        start = start + edit.insert.chars().count() - (edit.to - edit.from);
+    }
+    Some(start..start + mark.range.len())
+}
+
 type Laid = Rc<RefCell<HashMap<u64, (TextLayout, Range<usize>, Bounds<Pixels>)>>>;
 
 #[derive(Default)]
@@ -253,34 +275,72 @@ impl EditorView {
         }
     }
 
-    pub fn replace_mark(&mut self, id: u64, with: &str, cx: &mut Context<Self>) -> bool {
+    pub fn replace_marks(&mut self, fixes: &[(u64, String)], cx: &mut Context<Self>) -> Vec<u64> {
         self.commit_composition(cx);
-        let Some(mark) = self.marks.find(id).filter(|mark| !mark.gone) else {
-            return false;
-        };
-        let (block, start) = (mark.block, mark.range.start);
-        let words = slice(&self.engine_text(block), &mark.range);
+        let mut edits: Vec<Replacement> = fixes
+            .iter()
+            .filter_map(|(id, with)| self.replacement(*id, with))
+            .collect();
+        edits.sort_by_key(|edit| (edit.block, edit.words.start));
+        edits.dedup_by(|next, kept| next.block == kept.block && next.words.start < kept.words.end);
+        if edits.is_empty() {
+            return Vec::new();
+        }
+        let done: Vec<u64> = edits.iter().map(|edit| edit.id).collect();
+        let kept: Vec<(u64, BlockId, Range<usize>)> = self
+            .marks
+            .marks
+            .iter()
+            .filter(|mark| !mark.gone && !done.contains(&mark.id))
+            .filter_map(|mark| Some((mark.id, mark.block, shifted(mark, &edits)?)))
+            .collect();
+        let commands = edits
+            .iter()
+            .rev()
+            .flat_map(|edit| {
+                [
+                    select(edit.block, edit.from, edit.to),
+                    if edit.insert.is_empty() {
+                        EditorCommand::Delete(Direction::Forward)
+                    } else {
+                        EditorCommand::InsertText(edit.insert.clone())
+                    },
+                ]
+            })
+            .collect();
+        self.apply_all(commands, cx);
+        for id in &done {
+            self.unmark(*id);
+        }
+        for (id, block, range) in kept {
+            if let Some(mark) = self.marks.marks.iter_mut().find(|mark| mark.id == id) {
+                mark.block = block;
+                mark.range = range;
+                mark.gone = false;
+            }
+        }
+        done
+    }
+
+    fn replacement(&self, id: u64, with: &str) -> Option<Replacement> {
+        let mark = self.marks.find(id).filter(|mark| !mark.gone)?;
+        let words = slice(&self.engine_text(mark.block), &mark.range);
         if words != mark.words || words == with {
-            return false;
+            return None;
         }
         let (from, old_end, new_end) = changed_span(&words, with);
         if slice(&words, &(from..old_end)).contains(ATOM) {
-            return false;
+            return None;
         }
-        let insert = slice(with, &(from..new_end));
-        self.apply_all(
-            vec![
-                select(block, start + from, start + old_end),
-                if insert.is_empty() {
-                    EditorCommand::Delete(Direction::Forward)
-                } else {
-                    EditorCommand::InsertText(insert)
-                },
-            ],
-            cx,
-        );
-        self.unmark(id);
-        true
+        let start = mark.range.start;
+        Some(Replacement {
+            id,
+            block: mark.block,
+            words: mark.range.clone(),
+            from: start + from,
+            to: start + old_end,
+            insert: slice(with, &(from..new_end)),
+        })
     }
 
     pub(super) fn follow_marks(&mut self) {
@@ -462,7 +522,7 @@ mod tests {
             let second = view.mark_after("Their was", start, true).unwrap();
             assert_eq!(view.mark_place(second), Some((0, 17)));
             type_at(view, block, 35..35, "!", cx);
-            assert!(view.replace_mark(first, "There was", cx));
+            assert!(view.replace_marks(&[(first, "There was".into())], cx) == [first]);
             assert_eq!(view.mark_words(second).as_deref(), Some("Their was"));
             let fixed = view.file_text();
             assert!(fixed.starts_with("_There_ was a map."), "{fixed}");
@@ -486,7 +546,10 @@ mod tests {
                 .mark_after("Their was a map", Position::new(block, 0), false)
                 .unwrap();
             type_at(view, block, 12..15, "bell", cx);
-            assert!(!view.replace_mark(id, "There was a map", cx));
+            assert!(
+                view.replace_marks(&[(id, "There was a map".into())], cx)
+                    .is_empty()
+            );
             assert_eq!(view.mark_words(id).as_deref(), Some("Their was a bell"));
         });
     }
@@ -500,6 +563,32 @@ mod tests {
             assert!(view.mark_near("The gong.", 0, 0).is_none());
             let loose = view.mark_near("", 1, 0).unwrap();
             assert_eq!(view.mark_place(loose), Some((1, 0)));
+        });
+    }
+
+    #[gpui::test]
+    fn several_fixes_are_one_undo_step_and_leave_other_marks_alone(cx: &mut TestAppContext) {
+        let text = "Their was a map. Teh bell. Their was a rope.";
+        let view = open(text, cx);
+        view.update(cx, |view, cx| {
+            let start = Position::new(text_blocks(view.editor.document())[0], 0);
+            let first = view.mark_after("Their was", start, true).unwrap();
+            let bell = view.mark_after("bell", start, false).unwrap();
+            let teh = view.mark_after("Teh", start, false).unwrap();
+            let second = view.mark_after("Their was", start, true).unwrap();
+            let fixes = [
+                (second, "There was".to_string()),
+                (first, "It was".to_string()),
+                (teh, "The".to_string()),
+            ];
+            assert_eq!(view.replace_marks(&fixes, cx).len(), 3);
+            assert_eq!(
+                &*view.plain_text(),
+                "It was a map. The bell. There was a rope."
+            );
+            assert_eq!(view.mark_words(bell).as_deref(), Some("bell"));
+            view.step_history(false, cx);
+            assert_eq!(&*view.plain_text(), text);
         });
     }
 }

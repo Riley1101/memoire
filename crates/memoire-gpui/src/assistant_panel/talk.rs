@@ -1,0 +1,335 @@
+//! What has been said about one writing, and how it is drawn: questions and
+//! answers, passages found elsewhere, what went wrong, and a place for each
+//! reading's notes. The notes themselves are the writing's (`open_notes.rs`).
+
+use super::*;
+
+const CREDITS_URL: &str = "https://openrouter.ai/settings/credits";
+
+pub(super) type Left = (i64, Remark, Position);
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Topic {
+    pub words: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Request {
+    pub mode: Mode,
+    pub typed: String,
+    pub topic: Option<Topic>,
+}
+
+impl Request {
+    pub fn message(&self) -> String {
+        if let Some(topic) = &self.topic {
+            let about = match topic.words.as_str() {
+                "" => String::new(),
+                words => format!(" on “{words}”"),
+            };
+            return format!(
+                "You left me this note{about}: “{}”\n\n{}",
+                topic.body, self.typed
+            );
+        }
+        match (self.mode, self.typed.as_str()) {
+            (Mode::Chat, typed) => typed.to_string(),
+            (mode, "") => companion::request_for(mode).to_string(),
+            (mode, typed) => format!("{} In particular: {typed}", companion::request_for(mode)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Reading {
+    pub id: i64,
+    pub mode: Mode,
+    pub found: usize,
+    pub known: usize,
+    pub finished: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Item {
+    Asked(Request),
+    Text(String),
+    Question(String),
+    Reading(Reading),
+    Recall(String, Vec<Passage>),
+    Status(&'static str),
+    Failed(Problem, String),
+}
+
+#[derive(Default)]
+pub(super) struct Conversation {
+    pub items: Vec<Item>,
+    pub waiting: Vec<Left>,
+    pub running: Option<Task<()>>,
+    pub last: Option<Request>,
+    turn: i64,
+    from: Option<Position>,
+}
+
+impl Conversation {
+    pub fn ask(&mut self, request: Request, from: Position) {
+        self.turn = chrono::Utc::now().timestamp_millis().max(self.turn + 1);
+        self.from = Some(from);
+        self.last = Some(request.clone());
+        let mode = request.mode;
+        self.items.push(Item::Asked(request));
+        if mode != Mode::Chat {
+            self.start_reading(mode);
+        }
+    }
+
+    fn start_reading(&mut self, mode: Mode) {
+        self.items.push(Item::Reading(Reading {
+            id: self.turn,
+            mode,
+            found: 0,
+            known: 0,
+            finished: false,
+        }));
+    }
+
+    fn reading(&mut self, id: i64) -> Option<&mut Reading> {
+        self.items.iter_mut().rev().find_map(|item| match item {
+            Item::Reading(reading) if reading.id == id => Some(reading),
+            _ => None,
+        })
+    }
+
+    pub fn reads(&self, id: i64) -> bool {
+        self.running.is_some() && self.turn == id
+    }
+
+    fn leave(&self, remark: Remark) -> Option<Left> {
+        Some((self.turn, remark, self.from?))
+    }
+
+    pub fn receive(&mut self, event: AgentEvent) -> Option<Left> {
+        match event {
+            AgentEvent::Text { delta, .. } => match self.items.last_mut() {
+                Some(Item::Text(text)) => text.push_str(&delta),
+                _ if delta.trim().is_empty() => {}
+                _ => self.items.push(Item::Text(delta.trim_start().into())),
+            },
+            AgentEvent::Note(note) => return self.leave(Remark::Note(note)),
+            AgentEvent::Fix(fix) => return self.leave(Remark::Fix(fix)),
+            AgentEvent::Question { text } => {
+                if self.reading(self.turn).is_some() {
+                    return self.leave(Remark::Question(text));
+                }
+                self.items.push(Item::Question(text));
+            }
+            AgentEvent::Recall { query, passages } => {
+                self.items.push(Item::Recall(query, passages));
+            }
+            AgentEvent::Done => {
+                self.running = None;
+                if let Some(reading) = self.reading(self.turn) {
+                    reading.finished = true;
+                }
+                if matches!(self.items.last(), Some(Item::Asked(_))) {
+                    self.items.push(Item::Status("Nothing to add."));
+                }
+            }
+            AgentEvent::Error { message, problem } => self.fail(problem, message),
+        }
+        None
+    }
+
+    pub fn found(&mut self, id: i64, added: Added) {
+        if added == Added::New && self.reading(id).is_none() {
+            self.start_reading(Mode::Chat);
+            if let Some(Item::Reading(reading)) = self.items.last_mut() {
+                reading.id = id;
+                reading.finished = true;
+            }
+        }
+        if let Some(reading) = self.reading(id) {
+            match added {
+                Added::New => reading.found += 1,
+                Added::Known => reading.known += 1,
+                Added::Dropped => {}
+            }
+        }
+    }
+
+    pub fn fail(&mut self, problem: Problem, message: String) {
+        self.running = None;
+        self.items.push(Item::Failed(problem, message));
+    }
+
+    pub fn stop(&mut self) {
+        if self.running.take().is_some() && self.reading(self.turn).is_none() {
+            self.items.push(Item::Status("Stopped."));
+        }
+    }
+}
+
+impl AssistantPanel {
+    pub(super) fn render_talk(&self, theme: &Theme, cx: &Context<Self>) -> Vec<AnyElement> {
+        let items = self.conversation().map_or(&[][..], |c| c.items.as_slice());
+        self.render_earlier(theme, cx)
+            .into_iter()
+            .chain(items.iter().enumerate().map(|(i, item)| {
+                let last = i + 1 == items.len();
+                self.render_item(i, item, last, theme, cx)
+            }))
+            .collect()
+    }
+
+    fn render_item(
+        &self,
+        i: usize,
+        item: &Item,
+        last: bool,
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let c = theme.colors();
+        let muted = c.muted_foreground;
+        let text = |text: &str| {
+            div()
+                .flex_none()
+                .px(px(theme.layout().row_pad_x))
+                .child(text.trim_end().to_string())
+        };
+        match item {
+            Item::Asked(request) => Self::render_asked(request, theme),
+            Item::Text(reply) => text(reply).into_any_element(),
+            Item::Status(status) => text(status).text_color(muted).into_any_element(),
+            Item::Question(question) => card(i, theme).child(question.clone()).into_any_element(),
+            Item::Reading(reading) => self.render_reading(reading, theme, cx),
+            Item::Failed(problem, message) => {
+                self.render_failed(*problem, message, last, theme, cx)
+            }
+            Item::Recall(query, passages) => div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    text(&match passages.len() {
+                        0 => format!("Found nothing for “{query}”"),
+                        _ => format!("Found for “{query}”"),
+                    })
+                    .text_color(muted),
+                )
+                .children(passages.iter().enumerate().map(|(n, passage)| {
+                    let writing = passage.writing.clone();
+                    let place = match passage.section.as_str() {
+                        "" => passage.title.clone(),
+                        section => format!("{} · {section}", passage.title),
+                    };
+                    card(SharedString::from(format!("recall-{i}-{n}")), theme)
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(place),
+                        )
+                        .child(div().text_color(muted).child(preview(&passage.text)))
+                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                            cx.emit(if memoire_core::codex::is_codex_name(&writing) {
+                                AssistantEvent::OpenEntry(writing.clone())
+                            } else {
+                                AssistantEvent::OpenWriting(writing.clone())
+                            });
+                        }))
+                }))
+                .into_any_element(),
+        }
+    }
+
+    fn render_asked(request: &Request, theme: &Theme) -> AnyElement {
+        let c = theme.colors();
+        let label = (request.mode != Mode::Chat).then(|| request.mode.label());
+        div()
+            .flex_none()
+            .flex()
+            .justify_end()
+            .pl(px(32.))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .px(px(11.))
+                    .py(px(7.))
+                    .rounded(px(10.))
+                    .bg(gpui::Hsla::from(c.primary).opacity(0.13))
+                    .children(label.map(|label| {
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c.primary)
+                            .child(label)
+                    }))
+                    .children(request.topic.as_ref().map(|topic| {
+                        div()
+                            .text_size(px(12.))
+                            .text_color(c.muted_foreground)
+                            .child(topic.quote())
+                    }))
+                    .when(!request.typed.is_empty(), |bubble| {
+                        bubble.child(request.typed.clone())
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_failed(
+        &self,
+        problem: Problem,
+        message: &str,
+        last: bool,
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let (what, why) = companion::explain(problem, message);
+        let act = |id: &'static str, label: &'static str, kind: ButtonKind| {
+            button(id, None, label, kind, true, theme)
+        };
+        let settings = |kind: ButtonKind| {
+            act("talk-settings", "AI settings", kind).on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(crate::actions::OpenAiSettings), cx);
+            })
+        };
+        let first = match problem {
+            Problem::Credit => Some(
+                act("talk-credit", "Add credit", ButtonKind::Primary)
+                    .on_click(|_, _, cx| cx.open_url(CREDITS_URL)),
+            ),
+            Problem::Key => Some(settings(ButtonKind::Primary)),
+            Problem::Busy | Problem::Offline => None,
+            Problem::Other => Some(settings(ButtonKind::Secondary)),
+        };
+        card("talk-failed", theme)
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(what))
+            .child(div().text_color(theme.colors().muted_foreground).child(why))
+            .when(last && !self.running(), |card| {
+                card.child(
+                    div().flex().gap(px(6.)).children(first).child(
+                        act("talk-again", "Try again", ButtonKind::Secondary)
+                            .on_click(cx.listener(|panel, _, _, cx| panel.try_again(cx))),
+                    ),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+impl Topic {
+    pub fn quote(&self) -> String {
+        preview(if self.words.is_empty() {
+            &self.body
+        } else {
+            &self.words
+        })
+    }
+}

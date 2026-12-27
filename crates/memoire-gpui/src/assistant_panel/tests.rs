@@ -1,39 +1,60 @@
+use super::found::progress;
+use super::talk::Reading;
 use super::*;
+use crate::store::Store;
 use gpui::{TestAppContext, VisualTestContext};
-use memoire_ai::FixKind;
+use memoire_ai::{FixKind, MarginNote, MechanicalFix, NoteKind};
 
 const TEXT: &str = "Their was a map.\n\nNobody read the map.";
 
-fn open(
-    cx: &mut TestAppContext,
-) -> (
+type Opened<'a> = (
     Entity<AssistantPanel>,
     Entity<EditorView>,
-    &mut VisualTestContext,
-) {
-    cx.update(|cx| {
+    Entity<OpenNotes>,
+    &'a mut VisualTestContext,
+);
+
+fn writing(name: &str, cx: &mut App) -> (Entity<EditorView>, Entity<OpenNotes>) {
+    let editor = cx.new(|cx| EditorView::new(editor_core::parse(name, TEXT), None, cx));
+    let notes = cx.new(|cx| OpenNotes::new(name.into(), editor.clone(), cx));
+    (editor, notes)
+}
+
+fn open(cx: &mut TestAppContext) -> Opened<'_> {
+    let (editor, notes) = cx.update(|cx| {
         cx.set_global(Store::default());
         theme::refresh(cx);
         crate::toast::init(cx);
+        writing("One.md", cx)
     });
-    let document = editor_core::parse("One.md", TEXT);
-    let editor = cx.new(|cx| EditorView::new(document, None, cx));
-    let shown = editor.clone();
+    let shown = (editor.clone(), notes.clone());
     let (panel, cx) = cx.add_window_view(|window, cx| {
         let mut panel = AssistantPanel::new(None, window, cx);
-        panel.show_writing("One.md".into(), &shown, cx);
+        panel.show_writing("One.md".into(), &shown.0, &shown.1, cx);
         panel
     });
-    (panel, editor, cx)
+    (panel, editor, notes, cx)
 }
 
-fn start(panel: &Entity<AssistantPanel>, editor: &Entity<EditorView>, cx: &mut VisualTestContext) {
-    let first = editor.read_with(cx, |editor, _| editor.paragraphs()[0]);
+fn asked(mode: Mode, typed: &str) -> Request {
+    Request {
+        mode,
+        typed: typed.into(),
+        topic: None,
+    }
+}
+
+fn start(
+    panel: &Entity<AssistantPanel>,
+    editor: &Entity<EditorView>,
+    mode: Mode,
+    cx: &mut VisualTestContext,
+) {
+    let from = editor.read_with(cx, |editor, _| editor.passage_start(AROUND_CARET));
     panel.update(cx, |panel, _| {
         let conversation = panel.conversations.entry("One.md".into()).or_default();
-        conversation.from = Some(Position::new(first, 0));
+        conversation.ask(asked(mode, "What now?"), from);
         conversation.running = Some(Task::ready(()));
-        conversation.items.push(Item::Asked("Read this.".into()));
     });
 }
 
@@ -44,19 +65,39 @@ fn text(delta: &str) -> AgentEvent {
     }
 }
 
-fn fix() -> MechanicalFix {
-    MechanicalFix {
-        original: "Their was".into(),
-        replacement: "There was".into(),
+fn fix(original: &str, replacement: &str) -> AgentEvent {
+    AgentEvent::Fix(MechanicalFix {
+        original: original.into(),
+        replacement: replacement.into(),
         kind: FixKind::Spelling,
         reason: "Homophone.".into(),
-    }
+    })
+}
+
+fn note() -> AgentEvent {
+    AgentEvent::Note(MarginNote {
+        anchor: "read the map".into(),
+        kind: NoteKind::Question,
+        body: "Whose map?".into(),
+        why: Some("It has no owner yet.".into()),
+    })
+}
+
+fn readings(panel: &AssistantPanel) -> Vec<Reading> {
+    panel.conversations["One.md"]
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Reading(reading) => Some(reading.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 #[gpui::test]
 fn a_reply_streams_into_one_piece_and_draws(cx: &mut TestAppContext) {
-    let (panel, editor, cx) = open(cx);
-    start(&panel, &editor, cx);
+    let (panel, editor, _notes, cx) = open(cx);
+    start(&panel, &editor, Mode::Chat, cx);
     let passage = Passage {
         writing: "Two.md".into(),
         title: "Two".into(),
@@ -67,7 +108,6 @@ fn a_reply_streams_into_one_piece_and_draws(cx: &mut TestAppContext) {
     };
     panel.update(cx, |panel, cx| {
         for event in [
-            AgentEvent::Fix(fix()),
             AgentEvent::Recall {
                 query: "map".into(),
                 passages: vec![passage],
@@ -79,64 +119,180 @@ fn a_reply_streams_into_one_piece_and_draws(cx: &mut TestAppContext) {
             panel.receive("One.md", event, cx);
         }
         let items = &panel.conversations["One.md"].items;
-        assert_eq!(items.len(), 4);
-        assert_eq!(items[3], Item::Text("One slip.".into()));
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[2], Item::Text("One slip.".into()));
         assert!(!panel.running());
     });
     cx.run_until_parked();
 }
 
 #[gpui::test]
-fn an_empty_reading_and_a_stopped_one_say_so(cx: &mut TestAppContext) {
-    let (panel, editor, cx) = open(cx);
-    let last = |cx: &mut VisualTestContext| {
-        panel.read_with(cx, |panel, _| {
-            panel.conversations["One.md"].items.last().cloned().unwrap()
-        })
-    };
-    start(&panel, &editor, cx);
+fn a_reading_gathers_its_notes_and_opens_the_one_picked(cx: &mut TestAppContext) {
+    let (panel, editor, notes, cx) = open(cx);
+    start(&panel, &editor, Mode::Story, cx);
     panel.update(cx, |panel, cx| {
+        panel.receive("One.md", fix("Their was", "There was"), cx);
+        panel.receive("One.md", note(), cx);
+        let question = AgentEvent::Question {
+            text: "Who made it?".into(),
+        };
+        panel.receive("One.md", question, cx);
+        panel.receive("One.md", note(), cx);
         panel.receive("One.md", AgentEvent::Done, cx);
+        let reading = &readings(panel)[0];
+        assert_eq!((reading.found, reading.known), (3, 1));
+        assert!(reading.finished);
     });
-    assert_eq!(last(cx), Item::Status("Nothing to point out.".into()));
-    start(&panel, &editor, cx);
-    panel.update(cx, AssistantPanel::stop);
-    assert_eq!(last(cx), Item::Status("Stopped.".into()));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("open-note").is_none());
+    notes.update(cx, |notes, cx| notes.step(true, cx));
+    cx.run_until_parked();
+    let opened = cx.debug_bounds("open-note").expect("the note is open");
+    let window = cx.update(|window, _| window.viewport_size());
+    assert!(opened.left() >= px(0.) && opened.right() <= window.width);
+    assert!(opened.bottom() <= window.height);
 }
 
 #[gpui::test]
-fn a_note_leads_to_its_words_and_leaves_them_alone(cx: &mut TestAppContext) {
-    let (panel, editor, cx) = open(cx);
-    let blocks = editor.read_with(cx, |editor, _| editor.paragraphs());
-    panel.update_in(cx, |panel, window, cx| {
-        panel.jump("read the map", Position::new(blocks[0], 0), window, cx);
-    });
-    editor.read_with(cx, |editor, _| {
-        assert_eq!(editor.selection_start(), Position::new(blocks[1], 7));
-        assert_eq!(&*editor.plain_text(), TEXT);
-    });
-}
-
-#[gpui::test]
-fn each_writing_keeps_its_own_conversation(cx: &mut TestAppContext) {
-    let (panel, editor, cx) = open(cx);
-    start(&panel, &editor, cx);
+fn notes_left_by_a_question_get_a_block_of_their_own(cx: &mut TestAppContext) {
+    let (panel, editor, _notes, cx) = open(cx);
+    start(&panel, &editor, Mode::Chat, cx);
     panel.update(cx, |panel, cx| {
-        panel.show_writing("Two.md".into(), &editor, cx);
+        panel.receive("One.md", note(), cx);
+        panel.receive("One.md", AgentEvent::Done, cx);
+        let readings = readings(panel);
+        assert_eq!(readings.len(), 1);
+        assert_eq!((readings[0].mode, readings[0].found), (Mode::Chat, 1));
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn notes_for_a_closed_writing_wait_until_it_is_open(cx: &mut TestAppContext) {
+    let (panel, editor, notes, cx) = open(cx);
+    start(&panel, &editor, Mode::Story, cx);
+    let (two, two_notes) = cx.update(|_, cx| writing("Two.md", cx));
+    panel.update(cx, |panel, cx| {
+        panel.show_writing("Two.md".into(), &two, &two_notes, cx);
         assert!(!panel.running());
+        panel.receive("One.md", note(), cx);
         panel.receive("One.md", text("Still here."), cx);
         assert!(!panel.conversations.contains_key("Two.md"));
-        panel.show_writing("One.md".into(), &editor, cx);
+        assert!(notes.read(cx).shown(cx).is_empty());
+        assert!(two_notes.read(cx).shown(cx).is_empty());
+    });
+    let (again, again_notes) = cx.update(|_, cx| writing("One.md", cx));
+    panel.update(cx, |panel, cx| {
+        panel.show_writing("One.md".into(), &again, &again_notes, cx);
         assert!(panel.running());
-        assert_eq!(panel.conversations["One.md"].items.len(), 2);
+        assert_eq!(again_notes.read(cx).shown(cx).len(), 1);
+        assert_eq!(readings(panel)[0].found, 1);
+        panel.stop(cx);
         panel.clear(cx);
         assert!(panel.conversations.is_empty());
+        assert!(panel.has_earlier(cx), "clearing the talk keeps the notes");
     });
+    cx.run_until_parked();
 }
 
 #[gpui::test]
-fn the_snapshot_has_the_writing_and_nothing_runs_without_ai(cx: &mut TestAppContext) {
-    let (panel, editor, cx) = open(cx);
+fn a_reader_is_picked_for_one_message(cx: &mut TestAppContext) {
+    let (panel, editor, notes, cx) = open(cx);
+    panel.update(cx, |panel, cx| {
+        assert_eq!(
+            panel.readers(),
+            [Mode::Proofread, Mode::Clarity, Mode::Story]
+        );
+        panel.pick(Some(Mode::Poem), cx);
+        assert_eq!(panel.readers().len(), 4);
+        panel.all_readers = true;
+        assert_eq!(panel.readers().len(), 5);
+    });
+    start(&panel, &editor, Mode::Chat, cx);
+    panel.update(cx, |panel, cx| {
+        panel.receive("One.md", note(), cx);
+    });
+    let id = notes.read_with(cx, |notes, cx| notes.shown(cx)[0].id);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.reply(id, window, cx);
+        assert!(panel.reader.is_none() && panel.topic.is_some());
+        panel.pick(Some(Mode::Clarity), cx);
+        assert!(panel.topic.is_none());
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn stopping_and_failing_end_the_run_and_nothing_runs_without_ai(cx: &mut TestAppContext) {
+    let (panel, editor, _notes, cx) = open(cx);
+    start(&panel, &editor, Mode::Chat, cx);
+    panel.update(cx, |panel, cx| {
+        panel.stop(cx);
+        let last = panel.conversations["One.md"].items.last();
+        assert_eq!(last, Some(&Item::Status("Stopped.")));
+    });
+    start(&panel, &editor, Mode::Proofread, cx);
+    panel.update(cx, |panel, cx| {
+        let error = AgentEvent::Error {
+            message: "402".into(),
+            problem: Problem::Credit,
+        };
+        panel.receive("One.md", error, cx);
+        assert!(!panel.running());
+        let before = panel.conversations["One.md"].items.len();
+        panel.try_again(cx);
+        assert_eq!(panel.conversations["One.md"].items.len(), before);
+        panel.read_as(Mode::Story, cx);
+        assert_eq!(panel.reader, Some(Mode::Story), "picked, not sent");
+    });
+    cx.run_until_parked();
+}
+
+#[test]
+fn a_message_carries_its_reader_or_the_note_it_is_about() {
+    assert_eq!(asked(Mode::Chat, "Who is Ilse?").message(), "Who is Ilse?");
+    assert_eq!(asked(Mode::Proofread, "").message(), "Proofread this.");
+    assert_eq!(
+        asked(Mode::Poem, "the last line").message(),
+        "Read this as a poem. In particular: the last line"
+    );
+    let mut reply = asked(Mode::Chat, "Ilse's.");
+    reply.topic = Some(Topic {
+        words: "a map".into(),
+        body: "Whose map?".into(),
+    });
+    assert_eq!(
+        reply.message(),
+        "You left me this note on “a map”: “Whose map?”\n\nIlse's."
+    );
+}
+
+#[test]
+fn a_block_says_how_far_along_it_is() {
+    let reading = |mode, found, known, finished| Reading {
+        id: 1,
+        mode,
+        found,
+        known,
+        finished,
+    };
+    let story = reading(Mode::Story, 3, 0, true);
+    assert_eq!(progress(&story, 0, true), "Reading…");
+    assert_eq!(progress(&story, 1, false), "1 note");
+    assert_eq!(progress(&story, 0, false), "✓ All 3 done");
+    let fixes = reading(Mode::Proofread, 2, 0, true);
+    assert_eq!(progress(&fixes, 2, false), "2 fixes");
+    let nothing = reading(Mode::Story, 0, 0, true);
+    assert_eq!(progress(&nothing, 0, false), "✓ Nothing to point out");
+    let stopped = reading(Mode::Story, 0, 0, false);
+    assert_eq!(progress(&stopped, 0, false), "Stopped");
+    let known = reading(Mode::Story, 0, 2, true);
+    assert_eq!(progress(&known, 0, false), "✓ Nothing new");
+}
+
+#[gpui::test]
+fn the_snapshot_has_the_writing(cx: &mut TestAppContext) {
+    let (_, editor, _, cx) = open(cx);
     editor.read_with(cx, |editor, _| {
         let context = snapshot("Novel/One.md", editor);
         assert_eq!(context.title, "One");
@@ -144,24 +300,4 @@ fn the_snapshot_has_the_writing_and_nothing_runs_without_ai(cx: &mut TestAppCont
         assert_eq!(context.window, TEXT);
         assert!(context.selection.is_none());
     });
-    panel.update(cx, |panel, cx| {
-        panel.ask("Who is Ilse?".into(), cx);
-        assert!(panel.conversations.is_empty());
-    });
-}
-
-#[gpui::test]
-fn a_reply_carries_the_note_it_is_about(cx: &mut TestAppContext) {
-    let (panel, editor, cx) = open(cx);
-    panel.update(cx, |panel, cx| {
-        panel.talk_about("a map".into(), "Whose map?".into(), cx);
-        let asked = panel.topic.as_ref().unwrap().asked("Ilse's.");
-        assert_eq!(
-            asked,
-            "You left me this note on “a map”: “Whose map?”\n\nIlse's."
-        );
-        panel.show_writing("Two.md".into(), &editor, cx);
-        assert!(panel.topic.is_none());
-    });
-    cx.run_until_parked();
 }

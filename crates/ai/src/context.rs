@@ -5,7 +5,8 @@
 //! agents can't reach the editor, and sends it with the request. From it each
 //! run builds the instruction in layers, most important first, each with a
 //! budget: the writer's style, the book, the selection, the text around it, the
-//! scene's synopsis and the codex entries the passage mentions. A layer over
+//! scene's synopsis, the codex entries the passage mentions and, in
+//! conversation, the notes still open on it. A layer over
 //! its budget is cut, the text around the selection from both ends so the
 //! selection stays in the middle. Anything else the agent wants it asks for
 //! with a tool (`recall`), rather than having it loaded up front.
@@ -22,6 +23,7 @@ const SELECTION_BUDGET: usize = 3_000;
 const WINDOW_BUDGET: usize = 2_500;
 const SYNOPSIS_BUDGET: usize = 400;
 const CODEX_BUDGET: usize = 800;
+const NOTES_BUDGET: usize = 500;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +39,8 @@ pub struct WritingContext {
     pub sheets: Vec<memoire_core::codex::Entity>,
     pub style: Vec<String>,
     pub book: Vec<String>,
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -119,6 +123,13 @@ impl WritingContext {
                 .collect::<Vec<_>>()
                 .join("\n");
             section("Codex entries mentioned", cut_end(&codex, CODEX_BUDGET));
+        }
+
+        if matches!(mode, Mode::Chat) {
+            section(
+                "Notes already left on this writing, still open",
+                cut_end(&lines(&self.notes), NOTES_BUDGET),
+            );
         }
 
         if matches!(mode, Mode::Poem) {
@@ -216,6 +227,14 @@ mod tests {
         assert!(text.contains("Around it"));
         assert!(text.contains("Ilse (character)"));
         assert!(text.contains("{not a placeholder}"));
+    }
+
+    #[test]
+    fn only_a_conversation_is_told_of_the_open_notes() {
+        let mut context = context();
+        context.notes = vec!["on “map”: Whose?".into()];
+        assert!(context.render(Mode::Chat).contains("Whose?"));
+        assert!(!context.render(Mode::Story).contains("Whose?"));
     }
 
     #[test]

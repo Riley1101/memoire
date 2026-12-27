@@ -100,7 +100,7 @@ impl SettingsScreen {
                         "Use AI",
                         Some(
                             "The companion reads what you ask it to and leaves notes in the \
-                             margin. The codex can fill in a sheet from what you've written and \
+                             side panel. The codex can fill in a sheet from what you've written and \
                              check a scene against it. Nothing is sent anywhere while this is \
                              off.",
                         ),

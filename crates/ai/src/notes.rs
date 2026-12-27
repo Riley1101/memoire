@@ -5,7 +5,9 @@
 //! index can be thrown away and rebuilt from the writings, and these can't. A
 //! note is found again by the words it is about, nearest to where they were.
 //! Fixes the writer turned down are remembered too, so the next proofread
-//! doesn't bring them back.
+//! doesn't bring them back. `reading` says which reading left a note, so the
+//! notes of one stay together; the ones kept before there was such a thing
+//! have none.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -32,6 +34,8 @@ pub struct SavedNote {
     pub words: String,
     pub block: usize,
     pub offset: usize,
+    #[serde(default)]
+    pub reading: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -131,6 +135,7 @@ mod tests {
                 words: String::new(),
                 block: 1,
                 offset: 0,
+                reading: 0,
             }],
             skipped: vec![("a".into(), "b".into())],
         }

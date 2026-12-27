@@ -17,7 +17,7 @@ use crate::home::HomeScreen;
 use crate::import_dialog::{ImportDialog, ImportEvent};
 use crate::library::{self, Library, Place};
 use crate::palette::{Choice, Mode, Palette, PaletteEvent};
-use crate::scene_panel::{self, SceneEvent, ScenePanel};
+use crate::scene_panel::{SceneEvent, ScenePanel};
 use crate::settings::SettingsScreen;
 use crate::shortcuts::Shortcuts;
 use crate::store::{Store, key};
@@ -32,6 +32,7 @@ mod assistant;
 mod files;
 mod overlays;
 mod render;
+mod side;
 mod sidebar;
 
 pub use crate::actions::*;
@@ -52,6 +53,7 @@ pub struct Shell {
     #[cfg(feature = "desktop")]
     assistant: Option<(Entity<crate::assistant_panel::AssistantPanel>, Subscription)>,
     assistant_open: bool,
+    side: side::Side,
     page: Option<Page>,
     export: Option<(Entity<ExportDialog>, Subscription)>,
     import: Option<(Entity<ImportDialog>, Subscription)>,
@@ -111,6 +113,7 @@ impl Shell {
             #[cfg(feature = "desktop")]
             assistant: None,
             assistant_open: false,
+            side: side::Side::default(),
             page: None,
             export: None,
             import: None,
@@ -225,10 +228,10 @@ impl Shell {
         )
         .detach();
         #[cfg(feature = "desktop")]
-        let margin = self.margin_for(&name, &editor, window, cx);
+        let notes = Self::notes_for(&name, &editor, window, cx);
         let screen = cx.new(|cx| WritingScreen::new(editor, cx));
         #[cfg(feature = "desktop")]
-        screen.update(cx, |screen, cx| screen.set_margin(margin, cx));
+        screen.update(cx, |screen, _| screen.set_notes(notes));
         if let Some((binder, _)) = name.split_once('/') {
             let others = self
                 .library
@@ -246,7 +249,7 @@ impl Shell {
         self.open_name = Some(name.clone());
         self.scene = None;
         let store = cx.global::<Store>();
-        let docks = !self.scene_floats(store, window);
+        let docks = !self.side_floats(store, window);
         let outline = store.flag(key::OUTLINE_OPEN);
         self.assistant_open &= docks;
         #[cfg(feature = "desktop")]
@@ -277,78 +280,6 @@ impl Shell {
             window.toggle_fullscreen();
         }
         cx.notify();
-    }
-
-    fn toggle_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.leave_focus_mode(self.scene.is_some(), window, cx) {
-            return;
-        }
-        let floats = self.scene_floats(cx.global::<Store>(), window);
-        let behind_history = floats && self.history.is_some();
-        let open = self.scene.is_none() || behind_history;
-        if behind_history {
-            self.history = None;
-        }
-        if !floats {
-            cx.update_global::<Store, _>(|store, _| store.set_flag(key::OUTLINE_OPEN, open));
-        }
-        if open {
-            self.assistant_open = false;
-            self.open_scene(window, cx);
-        } else {
-            self.save_synopsis(cx);
-            self.scene = None;
-        }
-        self.sync_toolbar(cx);
-        cx.notify();
-    }
-
-    fn scene_floats(&self, store: &Store, window: &Window) -> bool {
-        let beside = if self.history.is_some() || library::docked_beside_writing(store, window) {
-            library::SIDE_PANEL_WIDTH + PANEL_GAP
-        } else {
-            0.
-        };
-        let panels = beside + scene_panel::saved_width(store) + PANEL_GAP * 3.;
-        f32::from(window.viewport_size().width) - panels < MIN_EDITOR_WIDTH
-    }
-
-    fn side_sheet_open(&self, store: &Store, window: &Window) -> bool {
-        self.writing.is_some()
-            && (self.scene.is_some() || self.assistant_open)
-            && !self.focus_mode
-            && self.history.is_none()
-            && !self.library_sheet_open(store, window)
-            && self.scene_floats(store, window)
-    }
-
-    fn close_side_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(feature = "desktop")]
-        if self.assistant_open {
-            self.toggle_assistant(window, cx);
-            return;
-        }
-        self.toggle_scene(window, cx);
-    }
-
-    fn toggle_side_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(feature = "desktop")]
-        if self.assistant_open {
-            self.toggle_assistant_side(window, cx);
-            return;
-        }
-        self.toggle_scene(window, cx);
-    }
-
-    fn side_panel(&self) -> Option<gpui::AnyView> {
-        #[cfg(feature = "desktop")]
-        if self.assistant_open {
-            return self
-                .assistant
-                .as_ref()
-                .map(|(panel, _)| panel.clone().into());
-        }
-        self.scene.as_ref().map(|(panel, _)| panel.clone().into())
     }
 
     fn save_synopsis(&self, cx: &mut Context<Self>) {

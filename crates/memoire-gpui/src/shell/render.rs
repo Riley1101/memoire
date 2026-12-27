@@ -77,30 +77,27 @@ impl Render for Shell {
                     .occlude(),
                 )
         });
-        let scene = self
-            .writing
-            .as_ref()
-            .and_then(|_| self.side_panel())
-            .filter(|_| !self.focus_mode);
-        let scene_floats = self.scene_floats(store, window);
-        let scene_sheet = scene
-            .clone()
-            .filter(|_| self.side_sheet_open(store, window))
-            .map(|panel| {
-                div()
-                    .id("scene-sheet")
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .justify_end()
-                    .p(px(12.))
-                    .bg(crate::ui::mix(gpui::black(), 18.))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|shell, _, window, cx| shell.close_side_sheet(window, cx)),
-                    )
-                    .child(div().h_full().occlude().child(panel))
-            });
+        let side = self.render_side(&theme, window, cx);
+        let (side_sheet, side) = if self.side_floats(store, window) {
+            (side.filter(|_| self.side_sheet_open(store, window)), None)
+        } else {
+            (None, side)
+        };
+        let side_sheet = side_sheet.map(|panel| {
+            div()
+                .id("side-sheet")
+                .absolute()
+                .inset_0()
+                .flex()
+                .justify_end()
+                .p(px(12.))
+                .bg(crate::ui::mix(gpui::black(), 18.))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|shell, _, window, cx| shell.close_side(window, cx)),
+                )
+                .child(div().h_full().occlude().child(panel))
+        });
         let screen = match (&self.writing, &self.page) {
             (Some(screen), _) => screen.clone().into_any_element(),
             (None, Some(Page::Settings(settings))) => settings.clone().into_any_element(),
@@ -202,7 +199,7 @@ impl Render for Shell {
                 } else if shell.library_sheet_open(cx.global::<Store>(), window) {
                     shell.toggle_library(window, cx);
                 } else if shell.side_sheet_open(cx.global::<Store>(), window) {
-                    shell.close_side_sheet(window, cx);
+                    shell.close_side(window, cx);
                 } else {
                     cx.propagate();
                 }
@@ -276,9 +273,9 @@ impl Render for Shell {
             .children(sidebar)
             .children(history)
             .child(screen)
-            .children(scene.filter(|_| !scene_floats))
+            .children(side)
             .children(sheet)
-            .children(scene_sheet)
+            .children(side_sheet)
             .children(palette)
             .children(export)
             .children(import)
