@@ -239,6 +239,7 @@ fn stopping_and_failing_end_the_run_and_nothing_runs_without_ai(cx: &mut TestApp
         };
         panel.receive("One.md", error, cx);
         assert!(!panel.running());
+        assert!(readings(panel).is_empty(), "only the failure is shown");
         let before = panel.conversations["One.md"].items.len();
         panel.try_again(cx);
         assert_eq!(panel.conversations["One.md"].items.len(), before);

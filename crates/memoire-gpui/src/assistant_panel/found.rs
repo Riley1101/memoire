@@ -9,6 +9,10 @@ use crate::icons::IconName;
 use crate::open_notes::Note;
 use crate::ui::tb_btn;
 
+type Row = gpui::Stateful<gpui::Div>;
+
+const RADIUS: gpui::Pixels = px(10.);
+
 fn label(remark: &Remark) -> &'static str {
     match remark {
         Remark::Note(note) => note_label(note.kind),
@@ -141,11 +145,12 @@ impl AssistantPanel {
             .iter()
             .filter(|note| matches!(note.remark, Remark::Fix(_)) && !notes.words_changed(note, cx))
             .count();
+        let accept_all = fixes > 1 && reading != 0;
         div()
             .id(("found", reading.unsigned_abs()))
             .flex_none()
             .raised(theme)
-            .rounded(px(10.))
+            .rounded(RADIUS)
             .overflow_hidden()
             .child(
                 div()
@@ -163,14 +168,17 @@ impl AssistantPanel {
                     )
                     .child(div().text_color(c.muted_foreground).child(progress)),
             )
-            .children(open.iter().map(|note| {
-                if notes.current() == Some(note.id) {
+            .children(open.iter().enumerate().map(|(i, note)| {
+                let row = if notes.current() == Some(note.id) {
                     Self::opened(note, notes.words_changed(note, cx), theme, cx)
                 } else {
                     Self::line(note, theme, cx)
-                }
+                };
+                row.when(i + 1 == open.len() && !accept_all, |row| {
+                    row.rounded_b(RADIUS)
+                })
             }))
-            .when(fixes > 1 && reading != 0, |block| {
+            .when(accept_all, |block| {
                 block.child(
                     div()
                         .flex()
@@ -210,7 +218,7 @@ impl AssistantPanel {
         }
     }
 
-    fn line(note: &Note, theme: &Theme, cx: &Context<Self>) -> AnyElement {
+    fn line(note: &Note, theme: &Theme, cx: &Context<Self>) -> Row {
         let c = theme.colors();
         let (id, fill) = (note.id, c.fill);
         let text = match &note.remark {
@@ -246,10 +254,9 @@ impl AssistantPanel {
             .on_click(cx.listener(move |panel, _, _, cx| {
                 panel.with_notes(cx, |notes, cx| notes.go_to(Some(id), cx));
             }))
-            .into_any_element()
     }
 
-    fn opened(note: &Note, changed: bool, theme: &Theme, cx: &Context<Self>) -> AnyElement {
+    fn opened(note: &Note, changed: bool, theme: &Theme, cx: &Context<Self>) -> Row {
         let c = theme.colors();
         let id = note.id;
         let muted = c.muted_foreground;
@@ -325,7 +332,6 @@ impl AssistantPanel {
                 )
             })
             .child(actions)
-            .into_any_element()
     }
 
     pub(super) fn render_strip(&self, theme: &Theme, cx: &Context<Self>) -> Option<AnyElement> {
@@ -355,7 +361,7 @@ impl AssistantPanel {
             div()
                 .flex_none()
                 .mx(px(12.))
-                .mt(px(8.))
+                .my(px(8.))
                 .raised(theme)
                 .rounded(px(9.))
                 .pl(px(11.))

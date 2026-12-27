@@ -159,6 +159,10 @@ impl Conversation {
 
     pub fn fail(&mut self, problem: Problem, message: String) {
         self.running = None;
+        let empty = |item: &Item| matches!(item, Item::Reading(r) if r.found + r.known == 0);
+        if self.items.last().is_some_and(empty) {
+            self.items.pop();
+        }
         self.items.push(Item::Failed(problem, message));
     }
 

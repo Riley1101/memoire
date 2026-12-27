@@ -374,12 +374,14 @@ impl Render for AssistantPanel {
         let blocks = self.render_talk(&theme, cx);
         let empty = blocks.is_empty();
         let muted = theme.colors().muted_foreground;
+        let strip = self.render_strip(&theme, cx);
+        let stripped = strip.is_some();
         div()
             .id("assistant-panel")
             .size_full()
             .flex()
             .flex_col()
-            .children(self.render_strip(&theme, cx))
+            .children(strip)
             .child(
                 div()
                     .id("assistant-conversation")
@@ -391,6 +393,7 @@ impl Render for AssistantPanel {
                     .flex_col()
                     .gap(px(8.))
                     .p(px(12.))
+                    .when(stripped, |talk| talk.pt(px(4.)))
                     .children(blocks)
                     .when(empty && ready, |talk| {
                         talk.justify_end().child(
