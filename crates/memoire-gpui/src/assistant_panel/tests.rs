@@ -1,8 +1,10 @@
 use super::found::progress;
 use super::talk::Reading;
 use super::*;
+use crate::claude::Claude;
 use crate::store::Store;
 use gpui::{TestAppContext, VisualTestContext};
+use memoire_ai::claude::Status;
 use memoire_ai::{FixKind, MarginNote, MechanicalFix, NoteKind};
 
 const TEXT: &str = "Their was a map.\n\nNobody read the map.";
@@ -335,6 +337,52 @@ fn a_talk_is_there_after_a_restart_and_goes_with_the_next_question(cx: &mut Test
         panel.name.clear();
         panel.show_writing("One.md".into(), &editor, &notes, cx);
         assert!(panel.conversations.is_empty());
+    });
+}
+
+#[gpui::test]
+fn a_part_that_cannot_be_read_back_does_not_lose_the_rest(cx: &mut TestAppContext) {
+    let (_panel, editor, _notes, cx) = open(cx);
+    let from = editor.read_with(cx, |editor, _| editor.passage_start(AROUND_CARET));
+    let mut talk = Conversation::default();
+    talk.ask(asked(Mode::Chat, "Whose map?"), from);
+    talk.receive(text("Nobody's yet."));
+    talk.receive(AgentEvent::Usage(Usage::call(Some(1.))));
+    talk.receive(AgentEvent::Done);
+    let mut saved = serde_json::to_value(talk.saved()).unwrap();
+    let unknown = serde_json::json!({ "Drawing": 1 });
+    saved["items"].as_array_mut().unwrap().insert(0, unknown);
+    saved["waiting"] = serde_json::json!([[1, "nonsense"]]);
+    let saved = serde_json::from_value(saved).unwrap();
+    let kept = Conversation::from_saved(saved, from);
+    assert_eq!(kept.items.len(), 3);
+    assert!(matches!(&kept.items[0], Item::Status(said) if said.contains("couldn't be read")));
+    assert_eq!(kept.items[2], Item::Text("Nobody's yet.".into()));
+    assert!(kept.waiting.is_empty());
+}
+
+#[gpui::test]
+fn being_signed_out_elsewhere_is_noticed(cx: &mut TestAppContext) {
+    let (panel, editor, _notes, cx) = open(cx);
+    cx.update(|_, cx| {
+        let ready = Status::Ready {
+            email: None,
+            plan: None,
+        };
+        crate::claude::pretend(Claude::found(ready), cx);
+    });
+    start(&panel, &editor, Mode::Chat, cx);
+    panel.update(cx, |panel, cx| {
+        let error = |problem| AgentEvent::Error {
+            message: "no".into(),
+            problem,
+        };
+        let claude = crate::claude::claude(cx).unwrap();
+        panel.receive("One.md", error(Problem::ClaudeBusy), cx);
+        assert!(!claude.read(cx).is_checking());
+        panel.receive("One.md", error(Problem::SignIn), cx);
+        assert!(claude.read(cx).is_checking());
+        claude.update(cx, |claude, _| claude.stop_checking());
     });
 }
 

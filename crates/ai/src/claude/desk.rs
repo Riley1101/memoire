@@ -1,11 +1,13 @@
 //! The companion's tools, served to one Claude Code over MCP. It listens on
 //! this computer only, on a port of its own, and answers nobody without the
 //! token, which Claude Code reads from a private file. Dropping the desk stops
-//! it and any tool still at work.
+//! it and any tool still at work. While one is, Claude Code has nothing to say,
+//! so [`Desk::is_busy`] tells that silence from a real one.
 
 use std::convert::Infallible;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use adk_rust::prelude::Tool;
 use adk_rust::tool::SimpleToolContext;
@@ -24,10 +26,26 @@ pub const NAME: &str = "memoire";
 
 type Tools = Arc<[Arc<dyn Tool>]>;
 
+struct Working(Arc<AtomicUsize>);
+
+impl Working {
+    fn on(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Self(count.clone())
+    }
+}
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 pub struct Desk {
     port: u16,
     token: String,
     tools: Tools,
+    working: Arc<AtomicUsize>,
     serving: tokio::task::AbortHandle,
 }
 
@@ -41,13 +59,20 @@ impl Desk {
             adk_rust::SessionId::generate()
         );
         let tools: Tools = tools.into();
-        let serving = tokio::spawn(serve(listener, token.clone(), tools.clone())).abort_handle();
+        let working = Arc::<AtomicUsize>::default();
+        let serve = serve(listener, token.clone(), tools.clone(), working.clone());
+        let serving = tokio::spawn(serve).abort_handle();
         Ok(Self {
             port,
             token,
             tools,
+            working,
             serving,
         })
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.working.load(Ordering::Relaxed) > 0
     }
 
     pub fn names(&self) -> Vec<String> {
@@ -72,7 +97,7 @@ impl Drop for Desk {
     }
 }
 
-async fn serve(listener: TcpListener, token: String, tools: Tools) {
+async fn serve(listener: TcpListener, token: String, tools: Tools, working: Arc<AtomicUsize>) {
     let token: Arc<str> = format!("Bearer {token}").into();
     let mut open = JoinSet::new();
     loop {
@@ -81,11 +106,11 @@ async fn serve(listener: TcpListener, token: String, tools: Tools) {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             continue;
         };
-        let (token, tools) = (token.clone(), tools.clone());
+        let (token, tools, working) = (token.clone(), tools.clone(), working.clone());
         open.spawn(async move {
             let service = service_fn(move |request| {
-                let (token, tools) = (token.clone(), tools.clone());
-                async move { Ok::<_, Infallible>(respond(request, &token, &tools).await) }
+                let (token, tools, working) = (token.clone(), tools.clone(), working.clone());
+                async move { Ok::<_, Infallible>(respond(request, &token, &tools, &working).await) }
             });
             let _ = hyper::server::conn::http1::Builder::new()
                 .serve_connection(TokioIo::new(socket), service)
@@ -100,7 +125,12 @@ fn plain(status: StatusCode) -> Response<Full<Bytes>> {
     response
 }
 
-async fn respond(request: Request<Incoming>, token: &str, tools: &Tools) -> Response<Full<Bytes>> {
+async fn respond(
+    request: Request<Incoming>,
+    token: &str,
+    tools: &Tools,
+    working: &Arc<AtomicUsize>,
+) -> Response<Full<Bytes>> {
     let shown = request.headers().get(header::AUTHORIZATION);
     if shown.is_none_or(|shown| shown.as_bytes() != token.as_bytes()) {
         return plain(StatusCode::UNAUTHORIZED);
@@ -117,6 +147,7 @@ async fn respond(request: Request<Incoming>, token: &str, tools: &Tools) -> Resp
     let Some(id) = message.get("id").cloned() else {
         return plain(StatusCode::ACCEPTED);
     };
+    let _working = Working::on(working);
     let answer = match answer(&message, tools).await {
         Some(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
         None => json!({ "jsonrpc": "2.0", "id": id,

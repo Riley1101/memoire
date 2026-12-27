@@ -79,6 +79,12 @@ pub struct Summary {
     pub models: Vec<(String, Usage)>,
 }
 
+impl Summary {
+    pub fn paid(&self) -> bool {
+        self.all.calls > self.all.planned
+    }
+}
+
 pub struct UsageStore {
     conn: Mutex<Connection>,
 }

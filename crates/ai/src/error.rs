@@ -14,6 +14,9 @@ pub enum AiError {
     #[error("Claude Code isn't installed on this computer.")]
     MissingClaude,
 
+    #[error("Claude Code isn't signed in. Sign in from AI settings, then try again.")]
+    SignedOut,
+
     #[error("{0}")]
     Claude(String),
 

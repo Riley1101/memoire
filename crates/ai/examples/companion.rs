@@ -4,7 +4,7 @@
 //! OPENROUTER_API_KEY=... cargo run -p memoire-ai --example companion -- proofread "Their was a map that recieved no visitors."
 //! ```
 //!
-//! The mode is one of proofread, clarity, story, poem, essay, notes, chat; the
+//! The mode is one of proofread, clarity, story, poem, essay, chat; the
 //! text is read as the selection. `MEMOIRE_MODEL` picks the model. With
 //! `MEMOIRE_CLAUDE=1` the Claude Code on this computer answers instead, and no
 //! key is needed. More messages after the first carry the conversation on.
@@ -22,7 +22,6 @@ fn main() {
         Some("story") => Mode::Story,
         Some("poem") => Mode::Poem,
         Some("essay") => Mode::Essay,
-        Some("notes") => Mode::Notes,
         Some("chat") => Mode::Chat,
         _ => return eprintln!("usage: companion <mode> <text> [message]"),
     };

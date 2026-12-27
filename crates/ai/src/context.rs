@@ -145,7 +145,7 @@ impl WritingContext {
             );
         }
 
-        if matches!(mode, Mode::Story | Mode::Chat | Mode::Notes) {
+        if matches!(mode, Mode::Story | Mode::Chat) {
             section(
                 "Scene synopsis",
                 cut_end(self.synopsis.as_deref().unwrap_or(""), SYNOPSIS_BUDGET),

@@ -169,7 +169,7 @@ impl AssistantPanel {
         cx: &mut Context<Self>,
     ) {
         self.read_book(&name);
-        if !crate::ai::available(cx) {
+        if !crate::ai::available(cx) && self.engine(cx) == AiProvider::Claude {
             crate::claude::look(cx);
         }
         if self.name == name && self.notes.entity_id() == notes.entity_id() {
@@ -383,8 +383,15 @@ impl AssistantPanel {
         let settings = match companion::settings(cx) {
             Ok(settings) => settings,
             Err(error) => {
-                conversation.fail(Problem::Key, error.to_string());
+                let problem = match crate::ai::answers(cx) {
+                    AiProvider::OpenRouter => Problem::Key,
+                    AiProvider::Claude => Problem::Other,
+                };
+                conversation.fail(problem, error.to_string());
                 self.keep(&name, cx);
+                if problem == Problem::Other {
+                    crate::claude::check(cx);
+                }
                 return true;
             }
         };
@@ -427,6 +434,13 @@ impl AssistantPanel {
         let Some(conversation) = self.conversations.get_mut(name) else {
             return;
         };
+        let signed_out = matches!(
+            event,
+            AgentEvent::Error {
+                problem: Problem::SignIn,
+                ..
+            }
+        );
         let ended = matches!(event, AgentEvent::Done | AgentEvent::Error { .. });
         let left = self.scroll.max_offset().y + self.scroll.offset().y;
         if let Some((reading, remark, from)) = conversation.receive(event) {
@@ -440,6 +454,9 @@ impl AssistantPanel {
         }
         if ended {
             self.keep(name, cx);
+        }
+        if signed_out {
+            crate::claude::check(cx);
         }
         if name == self.name {
             if left <= px(NEAR_BOTTOM) {

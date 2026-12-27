@@ -12,18 +12,16 @@ pub enum Mode {
     Story,
     Poem,
     Essay,
-    Notes,
     Chat,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 7] = [
+    pub const ALL: [Mode; 6] = [
         Mode::Proofread,
         Mode::Clarity,
         Mode::Story,
         Mode::Poem,
         Mode::Essay,
-        Mode::Notes,
         Mode::Chat,
     ];
 
@@ -34,7 +32,6 @@ impl Mode {
             Mode::Story => "story",
             Mode::Poem => "poem",
             Mode::Essay => "essay",
-            Mode::Notes => "notes",
             Mode::Chat => "chat",
         }
     }
@@ -46,7 +43,6 @@ impl Mode {
             Mode::Story => "Story",
             Mode::Poem => "Poem",
             Mode::Essay => "Essay",
-            Mode::Notes => "Notes",
             Mode::Chat => "Chat",
         }
     }

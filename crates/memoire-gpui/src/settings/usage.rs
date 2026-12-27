@@ -124,11 +124,15 @@ impl SettingsScreen {
             });
             out.push(inset_group(theme, models).into_any_element());
         }
-        let mut note =
-            String::from("The costs are what OpenRouter charged for Memoire's requests.");
-        if summary.all.planned > 0 {
-            note.push_str(" Claude Code's count toward your Claude plan's limits instead.");
-        }
+        let (paid, planned) = (summary.paid(), summary.all.planned > 0);
+        let mut note = String::from(match (paid, planned) {
+            (true, false) => "The costs are what OpenRouter charged for Memoire's requests.",
+            (true, true) => {
+                "The costs are what OpenRouter charged for Memoire's requests. Claude Code's \
+                 count toward your Claude plan's limits instead."
+            }
+            (false, _) => "Claude Code's requests count toward your Claude plan's limits.",
+        });
         if summary.all.unpriced > 0 {
             note.push_str(
                 " Some have no known cost, such as replies you stopped, so the real total may \
@@ -197,17 +201,19 @@ impl SettingsScreen {
                 .child(act("usage-clear-no", "Keep it", ButtonKind::Ghost).on_click(ask(false)))
                 .into_any_element();
         }
-        row.child(
-            button(
-                "usage-activity",
-                Some(IconName::ExternalLink),
-                "OpenRouter activity",
-                ButtonKind::Secondary,
-                true,
-                theme,
+        row.when(self.used.summary.paid(), |row| {
+            row.child(
+                button(
+                    "usage-activity",
+                    Some(IconName::ExternalLink),
+                    "OpenRouter activity",
+                    ButtonKind::Secondary,
+                    true,
+                    theme,
+                )
+                .on_click(|_, _, cx| cx.open_url(ACTIVITY_URL)),
             )
-            .on_click(|_, _, cx| cx.open_url(ACTIVITY_URL)),
-        )
+        })
         .child(act("usage-clear", "Clear history", ButtonKind::Ghost).on_click(ask(true)))
         .into_any_element()
     }

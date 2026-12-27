@@ -4,7 +4,8 @@
 //!
 //! A Mac app is started with almost nothing on its `PATH`, so the usual places
 //! are looked in too and, when [`check`] finds nothing there, the login shell
-//! is asked. Versions before [`OLDEST`] had gaps in the switches that keep it
+//! is asked. [`program`] is asked on every frame, so a miss is remembered for a
+//! few seconds. Versions before [`OLDEST`] had gaps in the switches that keep it
 //! from the writer's files and settings, so they aren't run.
 //!
 //! [`talk`] holds the conversations and [`desk`] serves them the companion's
@@ -16,7 +17,7 @@ pub(crate) mod talk;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
@@ -38,7 +39,17 @@ const NAMES: &[&str] = if cfg!(windows) {
     &["claude"]
 };
 
-static FOUND: Mutex<Option<PathBuf>> = Mutex::new(None);
+const LOOK_AGAIN: Duration = Duration::from_secs(5);
+
+struct Lookup {
+    path: Option<PathBuf>,
+    missed: Option<Instant>,
+}
+
+static FOUND: Mutex<Lookup> = Mutex::new(Lookup {
+    path: None,
+    missed: None,
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
@@ -81,10 +92,20 @@ fn find_in(places: &[PathBuf]) -> Option<PathBuf> {
 
 pub fn program() -> Option<PathBuf> {
     let mut found = FOUND.lock().unwrap_or_else(PoisonError::into_inner);
-    if !found.as_ref().is_some_and(|path| path.is_file()) {
-        *found = find_in(&places());
+    if found.path.as_ref().is_some_and(|path| path.is_file()) {
+        return found.path.clone();
     }
-    found.clone()
+    if found.missed.is_some_and(|at| at.elapsed() < LOOK_AGAIN) {
+        return None;
+    }
+    found.path = find_in(&places());
+    found.missed = found.path.is_none().then(Instant::now);
+    found.path.clone()
+}
+
+fn look_afresh() -> Option<PathBuf> {
+    FOUND.lock().unwrap_or_else(PoisonError::into_inner).missed = None;
+    program()
 }
 
 async fn from_shell() -> Option<PathBuf> {
@@ -104,7 +125,7 @@ async fn from_shell() -> Option<PathBuf> {
         .rev()
         .map(|line| PathBuf::from(line.trim()))
         .find(|path| path.is_absolute() && path.is_file())?;
-    *FOUND.lock().unwrap_or_else(PoisonError::into_inner) = Some(path.clone());
+    FOUND.lock().unwrap_or_else(PoisonError::into_inner).path = Some(path.clone());
     Some(path)
 }
 
@@ -174,7 +195,7 @@ fn login(answer: &str) -> Option<Status> {
 }
 
 pub async fn check() -> Result<Status, AiError> {
-    let program = match program() {
+    let program = match look_afresh() {
         Some(program) => program,
         None => match from_shell().await {
             Some(program) => program,

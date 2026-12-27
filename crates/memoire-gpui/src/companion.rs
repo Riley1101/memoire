@@ -95,7 +95,7 @@ pub fn request_for(mode: Mode) -> &'static str {
         Mode::Story => "Read this as a story, and check it against the codex.",
         Mode::Poem => "Read this as a poem.",
         Mode::Essay => "Read this as an essay.",
-        Mode::Notes | Mode::Chat => "Read this.",
+        Mode::Chat => "Read this.",
     }
 }
 

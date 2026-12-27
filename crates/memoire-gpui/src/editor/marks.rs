@@ -191,6 +191,20 @@ impl EditorView {
         Some(self.put_mark(words.to_string(), block, range))
     }
 
+    pub fn mark_lost(&mut self, words: &str) -> Option<u64> {
+        let block = *text_blocks(self.editor.document()).first()?;
+        let id = self.put_mark(words.to_string(), block, 0..0);
+        if let Some(mark) = self.marks.marks.iter_mut().find(|mark| mark.id == id) {
+            mark.gone = true;
+        }
+        Some(id)
+    }
+
+    pub fn lost_words(&self, id: u64) -> Option<String> {
+        let mark = self.marks.find(id).filter(|mark| mark.gone)?;
+        Some(mark.words.clone())
+    }
+
     pub fn mark_block(&mut self, block: BlockId) -> Option<u64> {
         self.block(block)?;
         Some(self.put_mark(String::new(), block, 0..0))

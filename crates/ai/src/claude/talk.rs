@@ -6,10 +6,14 @@
 //! or `CLAUDE.md`, in an empty folder, and keeps no transcript. What it says it
 //! can use is checked before its answer is: anything but the companion's tools
 //! ends the talk.
+//!
+//! What it is told waits in a private folder that goes when the message is
+//! done. Quitting the app part-way leaves one behind, so those older than
+//! [`LEFT_BEHIND`] are cleared before the first message.
 
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use adk_rust::prelude::Tool;
@@ -27,6 +31,8 @@ use crate::event::{Problem, Usage};
 use crate::usage::{Call, Meter, PLAN};
 
 const ASKED: Duration = Duration::from_secs(150);
+const LEFT_BEHIND: Duration = Duration::from_secs(24 * 60 * 60);
+const ROOM: &str = "memoire-claude-";
 
 #[derive(Debug)]
 pub struct Failure {
@@ -53,13 +59,30 @@ struct Live {
     _child: Child,
     stdin: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
-    _desk: Desk,
+    desk: Desk,
     room: TempDir,
     model: String,
 }
 
+fn sweep(dir: &Path, older: Duration) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let ours = entry.file_name().to_string_lossy().starts_with(ROOM);
+        let old = entry.metadata().is_ok_and(|found| {
+            found.is_dir()
+                && found
+                    .modified()
+                    .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= older))
+        });
+        if ours && old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 fn furnish(desk: &Desk, system: &str) -> std::io::Result<TempDir> {
-    let room = tempfile::Builder::new().prefix("memoire-").tempdir()?;
+    static SWEPT: Once = Once::new();
+    SWEPT.call_once(|| sweep(&std::env::temp_dir(), LEFT_BEHIND));
+    let room = tempfile::Builder::new().prefix(ROOM).tempdir()?;
     std::fs::create_dir(room.path().join("empty"))?;
     std::fs::write(room.path().join("system.md"), system)?;
     std::fs::write(room.path().join("tools.json"), desk.config().to_string())?;
@@ -108,7 +131,7 @@ impl Live {
             _child: child,
             stdin,
             lines: BufReader::new(stdout).lines(),
-            _desk: desk,
+            desk,
             room,
             model: model.to_string(),
         })
@@ -141,8 +164,13 @@ impl Live {
         }
         let mut reply = Reply::new(&self.model);
         loop {
-            let next = tokio::time::timeout(quiet, self.lines.next_line()).await;
-            let line = match next.map_err(|_| went_quiet())? {
+            let Ok(next) = tokio::time::timeout(quiet, self.lines.next_line()).await else {
+                if self.desk.is_busy() {
+                    continue;
+                }
+                return Err(went_quiet());
+            };
+            let line = match next {
                 Ok(Some(line)) => line,
                 Ok(None) => return Err(Failure::other(self.last_words())),
                 Err(error) => return Err(Failure::other(error)),
@@ -340,7 +368,10 @@ pub async fn ask(
     system: &str,
     message: &str,
 ) -> Result<String, AiError> {
-    let failed = |failure: Failure| AiError::Claude(failure.message);
+    let failed = |failure: Failure| match failure.problem {
+        Problem::SignIn => AiError::SignedOut,
+        _ => AiError::Claude(failure.message),
+    };
     let mut live = Live::open(program, model, system, Vec::new())
         .await
         .map_err(failed)?;

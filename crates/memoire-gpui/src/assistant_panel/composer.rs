@@ -233,7 +233,9 @@ impl AssistantPanel {
                 .child(label)
                 .on_click(cx.listener(move |panel, _, _, cx| {
                     panel.engine = Some(engine);
-                    crate::claude::look(cx);
+                    if engine == AiProvider::Claude {
+                        crate::claude::look(cx);
+                    }
                     cx.notify();
                 }))
         };
@@ -248,8 +250,8 @@ impl AssistantPanel {
             .child("It reads what you ask it to and points things out. It never writes for you.")
             .child(
                 segmented(theme)
-                    .child(engine("Claude Code", AiProvider::Claude))
-                    .child(engine("OpenRouter", AiProvider::OpenRouter)),
+                    .child(engine("OpenRouter", AiProvider::OpenRouter))
+                    .child(engine("Claude Code", AiProvider::Claude)),
             );
         match answers {
             AiProvider::OpenRouter => self.set_up_open_router(head, theme, cx),

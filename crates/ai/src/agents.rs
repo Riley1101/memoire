@@ -22,7 +22,6 @@ fn brief(mode: Mode) -> &'static str {
         Mode::Story => include_str!("../prompts/story.md"),
         Mode::Poem => include_str!("../prompts/poem.md"),
         Mode::Essay => include_str!("../prompts/essay.md"),
-        Mode::Notes => include_str!("../prompts/notes.md"),
         Mode::Chat => include_str!("../prompts/chat.md"),
     }
 }
@@ -54,7 +53,6 @@ pub fn toolbox(mode: Mode) -> Toolbox {
         Mode::Story => t(true, true, false, true, true),
         Mode::Poem => t(true, true, false, false, false),
         Mode::Essay => t(true, true, true, false, false),
-        Mode::Notes => t(true, true, false, true, false),
         Mode::Chat => t(true, true, false, true, false),
     }
 }
@@ -62,7 +60,7 @@ pub fn toolbox(mode: Mode) -> Toolbox {
 fn temperature(mode: Mode) -> f32 {
     match mode {
         Mode::Proofread => 0.0,
-        Mode::Clarity | Mode::Essay | Mode::Notes => 0.3,
+        Mode::Clarity | Mode::Essay => 0.3,
         Mode::Story | Mode::Poem | Mode::Chat => 0.5,
     }
 }

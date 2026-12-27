@@ -104,3 +104,23 @@ fn open_notes_are_there_again_next_time(cx: &mut TestAppContext) {
         assert_eq!(notes.skipped.len(), 1);
     });
 }
+
+#[gpui::test]
+fn a_note_whose_words_are_gone_waits_for_them(cx: &mut TestAppContext) {
+    let (notes, _editor) = open(cx);
+    notes.update(cx, |notes, cx| {
+        add(notes, note("Nobody read"), cx);
+    });
+    let changed =
+        cx.new(|cx| EditorView::new(editor_core::parse("One.md", "Another page."), None, cx));
+    let without = cx.new(|cx| OpenNotes::new("One.md".into(), changed, cx));
+    without.update(cx, |notes, cx| {
+        assert!(notes.shown(cx).is_empty());
+        notes.save(cx);
+    });
+    let (again, _editor) = opened("One.md", cx);
+    again.read_with(cx, |notes, cx| {
+        assert_eq!(notes.shown(cx).len(), 1);
+        assert_eq!(notes.shown(cx)[0].words(), "Nobody read");
+    });
+}

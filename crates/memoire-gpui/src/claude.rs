@@ -1,7 +1,7 @@
 //! What the app knows of the writer's own Claude Code: whether it's there and
-//! signed in, and a sign-in under way. It's asked only once the writer looks at
-//! AI settings or the companion's set-up card, or has chosen it before; then
-//! again when they say so. Sign-in is Claude Code's own, in the browser.
+//! signed in, and a sign-in under way. It's asked only while Claude Code is the
+//! one picked, in AI settings or on the companion's set-up card; then again when
+//! the writer says so, or when a message finds it isn't signed in. Sign-in is Claude Code's own, in the browser.
 
 use gpui::{App, AppContext, Context, Entity, Global, Task};
 use memoire_ai::claude::{self, Status};
@@ -37,6 +37,12 @@ pub fn claude(cx: &App) -> Option<Entity<Claude>> {
 pub fn look(cx: &mut App) {
     if let Some(claude) = claude(cx) {
         claude.update(cx, Claude::look);
+    }
+}
+
+pub fn check(cx: &mut App) {
+    if let Some(claude) = claude(cx) {
+        claude.update(cx, Claude::check);
     }
 }
 
@@ -142,6 +148,10 @@ impl Claude {
             status: Some(Ok(status)),
             ..Self::default()
         }
+    }
+
+    pub fn stop_checking(&mut self) {
+        self.checking = None;
     }
 
     pub fn waiting() -> Self {

@@ -63,7 +63,9 @@ impl SettingsScreen {
                 .child(label)
                 .on_click(cx.listener(move |screen, _, _, cx| {
                     screen.with_sync(cx, |sync, cx| sync.set_ai_provider(engine, cx));
-                    crate::claude::look(cx);
+                    if engine == AiProvider::Claude {
+                        crate::claude::look(cx);
+                    }
                 }))
         };
         let engines = segmented(theme)
@@ -143,7 +145,7 @@ impl SettingsScreen {
         ];
         match answers {
             AiProvider::OpenRouter => out.extend(self.open_router_rows(enabled, theme, cx)),
-            AiProvider::Claude => out.extend(Self::claude_rows(&claude_model, theme, cx)),
+            AiProvider::Claude => out.extend(Self::claude_rows(enabled, &claude_model, theme, cx)),
         }
         out.extend(self.usage_section(theme, cx));
         out
@@ -155,7 +157,6 @@ impl SettingsScreen {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let c = theme.colors();
         let config = self.sync.as_ref().and_then(|s| s.read(cx).config.clone());
         let saved_model = config.and_then(|c| c.openrouter_model).unwrap_or_default();
         let has_key = provider::has_key();
@@ -281,16 +282,21 @@ impl SettingsScreen {
             .into_any_element(),
         );
         if enabled && !has_key {
-            out.push(
-                div()
-                    .mt(px(8.))
-                    .meta(theme)
-                    .text_color(c.muted_foreground)
-                    .child("AI is on, but there's no key yet: add one above to use it.")
-                    .into_any_element(),
-            );
+            out.push(Self::not_ready(
+                "AI is on, but there's no key yet: add one above to use it.",
+                theme,
+            ));
         }
         out
+    }
+
+    fn not_ready(why: &'static str, theme: &Theme) -> AnyElement {
+        div()
+            .mt(px(8.))
+            .meta(theme)
+            .text_color(theme.colors().muted_foreground)
+            .child(why)
+            .into_any_element()
     }
 
     fn claude_state(theme: &Theme, cx: &Context<Self>) -> AnyElement {
@@ -362,8 +368,8 @@ impl SettingsScreen {
         if state.is_checking() {
             return row(
                 c.placeholder,
-                "Checking…",
-                "Looking for Claude Code on this computer.",
+                "Looking for Claude Code…",
+                "This takes a moment.",
             )
             .into_any_element();
         }
@@ -428,7 +434,12 @@ impl SettingsScreen {
         .into_any_element()
     }
 
-    fn claude_rows(model: &str, theme: &Theme, cx: &Context<Self>) -> Vec<AnyElement> {
+    fn claude_rows(
+        enabled: bool,
+        model: &str,
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
         let mut models = segmented(theme);
         for (id, name) in claude::MODELS {
             models = models.child(seg_button(id, model == id, theme).child(name).on_click(
@@ -462,10 +473,17 @@ impl SettingsScreen {
                 ))
                 .into_any_element(),
         );
-        vec![
+        let mut out = vec![
             group_head(theme, "Claude Code").into_any_element(),
             inset_group(theme, rows).into_any_element(),
-        ]
+        ];
+        if enabled && !crate::ai::ready(AiProvider::Claude, cx) {
+            out.push(Self::not_ready(
+                "AI is on, but Claude Code isn't ready yet: see above.",
+                theme,
+            ));
+        }
+        out
     }
 }
 
@@ -511,6 +529,12 @@ mod tests {
             cx.run_until_parked();
             let parts = screen.update(cx, |s, cx| s.ai_pane(&theme::theme(cx), cx).len());
             assert_eq!(parts, 6);
+            let on = screen.update(cx, |_, cx| {
+                let theme = theme::theme(cx);
+                SettingsScreen::claude_rows(true, "haiku", &theme, cx).len()
+            });
+            let ready = i == 5 || (i == 0 && memoire_ai::claude::program().is_some());
+            assert_eq!(on, if ready { 2 } else { 3 }, "it says when it can't run");
         }
     }
 }

@@ -108,7 +108,9 @@ impl SettingsScreen {
         #[cfg(feature = "desktop")]
         if pane == Pane::Ai {
             self.read_usage();
-            crate::claude::look(cx);
+            if crate::ai::answers(cx) == memoire_core::config::AiProvider::Claude {
+                crate::claude::look(cx);
+            }
         }
         cx.notify();
     }

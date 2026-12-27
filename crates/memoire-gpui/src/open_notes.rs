@@ -1,7 +1,9 @@
 //! The notes left open on the writing on screen: each is marked on the words
 //! it is about, and belongs to the reading that left it. A fix is accepted or
 //! skipped, a note replied to or marked done, and what is left open is there
-//! again after a restart. The companion's panel draws them
+//! again after a restart. One whose words are gone isn't shown, but it is kept
+//! and comes back when they do, as when a cut passage is pasted again or an
+//! older version is opened and left. The companion's panel draws them
 //! (`assistant_panel.rs`).
 //!
 //! What was said about a writing is kept in the same place for the panel. Both
@@ -23,6 +25,7 @@ pub struct Note {
     pub id: u64,
     pub reading: i64,
     pub remark: Remark,
+    place: (usize, usize),
 }
 
 impl Note {
@@ -163,13 +166,16 @@ impl OpenNotes {
         self.skipped = saved.skipped;
         for note in saved.open {
             let id = self.editor.update(cx, |editor, _| {
-                editor.mark_near(&note.words, note.block, note.offset)
+                editor
+                    .mark_near(&note.words, note.block, note.offset)
+                    .or_else(|| editor.mark_lost(&note.words))
             });
             if let Some(id) = id {
                 self.notes.push(Note {
                     id,
                     reading: note.reading,
                     remark: note.remark,
+                    place: (note.block, note.offset),
                 });
             }
         }
@@ -182,10 +188,12 @@ impl OpenNotes {
                 .notes
                 .iter()
                 .filter_map(|note| {
-                    let (block, offset) = editor.mark_place(note.id)?;
+                    let (block, offset) = editor.mark_place(note.id).unwrap_or(note.place);
                     Some(SavedNote {
                         remark: note.remark.clone(),
-                        words: editor.mark_words(note.id)?,
+                        words: editor
+                            .mark_words(note.id)
+                            .or_else(|| editor.lost_words(note.id))?,
                         block,
                         offset,
                         reading: note.reading,
@@ -365,6 +373,7 @@ impl OpenNotes {
             id: 0,
             reading,
             remark,
+            place: (0, 0),
         };
         let words = note.words().to_string();
         let taken = is_fix && self.notes.iter().any(|other| other.words() == words);

@@ -2,14 +2,18 @@
 //! answers, passages found elsewhere, what went wrong, and a place for each
 //! reading's notes. Room is kept under a finished reply for what it cost, so
 //! nothing moves when that shows. The last [`KEPT_TURNS`] turns are kept after a
-//! restart ([`Saved`]), with passages cut to what is shown of them. The notes themselves are the writing's (`open_notes.rs`).
+//! restart ([`Saved`]), with passages cut to what is shown of them. A part that
+//! can't be read back is said to be missing, and the rest is kept. The notes
+//! themselves are the writing's (`open_notes.rs`).
 
 use super::*;
 use crate::spent;
 use memoire_ai::Turn;
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 
 const STOPPED: &str = "Stopped.";
+const UNREADABLE: &str = "This part of the conversation couldn't be read back.";
 const CREDITS_URL: &str = "https://openrouter.ai/settings/credits";
 
 const KEPT_TURNS: usize = 50;
@@ -72,9 +76,30 @@ pub(super) enum Item {
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Saved {
+    #[serde(deserialize_with = "items")]
     items: Vec<Item>,
+    #[serde(default, deserialize_with = "readable")]
     costs: Vec<(usize, Usage)>,
+    #[serde(default, deserialize_with = "readable")]
     waiting: Vec<(i64, Remark)>,
+}
+
+fn items<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Item>, D::Error> {
+    let saved = Vec::<serde_json::Value>::deserialize(deserializer)?.into_iter();
+    Ok(saved
+        .map(|item| {
+            serde_json::from_value(item).unwrap_or_else(|_| Item::Status(UNREADABLE.into()))
+        })
+        .collect())
+}
+
+fn readable<'de, T: DeserializeOwned, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<T>, D::Error> {
+    let saved = Vec::<serde_json::Value>::deserialize(deserializer)?.into_iter();
+    Ok(saved
+        .filter_map(|one| serde_json::from_value(one).ok())
+        .collect())
 }
 
 #[derive(Default)]
