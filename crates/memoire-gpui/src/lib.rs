@@ -13,6 +13,8 @@ pub mod actions;
 mod ai;
 #[cfg(feature = "desktop")]
 mod assistant_panel;
+#[cfg(feature = "desktop")]
+mod claude;
 mod codex;
 #[cfg(feature = "desktop")]
 mod companion;

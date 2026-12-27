@@ -10,7 +10,7 @@
 //! `config.yaml`. What happened is said in toasts.
 
 use gpui::{App, AppContext, Context, Entity, Global, Task};
-use memoire_core::config::{AppConfig, SyncProvider};
+use memoire_core::config::{AiProvider, AppConfig, SyncProvider};
 use memoire_core::dropbox::{self, AuthPollResult, DropboxAccount, DropboxFileStatus, SyncResult};
 use memoire_core::error::GitError;
 use memoire_core::git::{self, DeviceCode, DevicePollResult, GitFileStatus, GitHubUser};
@@ -133,6 +133,18 @@ pub fn init(cx: &mut App) -> Entity<Sync> {
     sync
 }
 
+#[cfg(test)]
+pub fn pretend(config: AppConfig, cx: &mut App) {
+    let sync = cx.new(|_| Sync {
+        config: Some(config),
+        github: Github::default(),
+        github_device: None,
+        dropbox: Dropbox::default(),
+        closing: false,
+    });
+    cx.set_global(Host(sync));
+}
+
 pub fn sync(cx: &App) -> Option<Entity<Sync>> {
     cx.try_global::<Host>().map(|host| host.0.clone())
 }
@@ -223,6 +235,14 @@ impl Sync {
 
     pub fn set_openrouter_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
         self.edit_config(|c| c.openrouter_model = model, cx);
+    }
+
+    pub fn set_ai_provider(&mut self, provider: AiProvider, cx: &mut Context<Self>) {
+        self.edit_config(|c| c.ai_provider = Some(provider), cx);
+    }
+
+    pub fn set_claude_model(&mut self, model: &str, cx: &mut Context<Self>) {
+        self.edit_config(|c| c.claude_model = Some(model.to_string()), cx);
     }
 
     pub fn github_session(&mut self, force: bool, cx: &mut Context<Self>) {

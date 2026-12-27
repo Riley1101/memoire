@@ -2,7 +2,11 @@
 //! message is written in, or, while AI is off, the card that turns it on.
 
 use super::*;
+use crate::claude::{Claude, INSTALL_URL, plan_name};
 use crate::icons::{IconName, icon};
+use crate::ui::{seg_button, segmented};
+use gpui::Div;
+use memoire_ai::claude::Status;
 
 fn pill(
     id: &'static str,
@@ -222,10 +226,18 @@ impl AssistantPanel {
     }
 
     pub(super) fn render_set_up(&self, theme: &Theme, cx: &Context<Self>) -> AnyElement {
-        let muted = theme.colors().muted_foreground;
-        let has_key = memoire_ai::provider::has_key();
-        let ready = has_key || !self.key.read(cx).text().trim().is_empty();
-        card("assistant-set-up", theme)
+        let answers = self.engine(cx);
+        let engine = |label: &'static str, engine: AiProvider| {
+            seg_button(label, answers == engine, theme)
+                .flex_1()
+                .child(label)
+                .on_click(cx.listener(move |panel, _, _, cx| {
+                    panel.engine = Some(engine);
+                    crate::claude::look(cx);
+                    cx.notify();
+                }))
+        };
+        let head = card("assistant-set-up", theme)
             .gap(px(10.))
             .child(
                 div()
@@ -234,41 +246,130 @@ impl AssistantPanel {
                     .child("Turn on the companion"),
             )
             .child("It reads what you ask it to and points things out. It never writes for you.")
-            .child(div().text_color(muted).child(format!(
-                "That text goes to OpenRouter, and you pay them for what you use. Your key stays \
-                 {}.",
-                memoire_core::secret::PLACE
-            )))
-            .when(!has_key, |card| card.child(field_well(&self.key, theme)))
             .child(
-                div()
-                    .flex()
-                    .gap(px(6.))
-                    .child(
+                segmented(theme)
+                    .child(engine("Claude Code", AiProvider::Claude))
+                    .child(engine("OpenRouter", AiProvider::OpenRouter)),
+            );
+        match answers {
+            AiProvider::OpenRouter => self.set_up_open_router(head, theme, cx),
+            AiProvider::Claude => Self::set_up_claude(head, theme, cx),
+        }
+    }
+
+    fn turn_on_button(ready: bool, theme: &Theme, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        button(
+            "ai-turn-on",
+            None,
+            "Turn on",
+            ButtonKind::Primary,
+            ready,
+            theme,
+        )
+        .on_click(cx.listener(|panel, _, window, cx| panel.turn_on(window, cx)))
+    }
+
+    fn set_up_claude(head: gpui::Stateful<Div>, theme: &Theme, cx: &Context<Self>) -> AnyElement {
+        let muted = theme.colors().muted_foreground;
+        let Some(claude) = crate::claude::claude(cx) else {
+            return head.into_any_element();
+        };
+        let act = |id: &'static str, label: &'static str, kind: ButtonKind| {
+            button(id, None, label, kind, true, theme)
+        };
+        let again = |kind: ButtonKind| {
+            let claude = claude.clone();
+            act("set-up-check", "Check again", kind)
+                .on_click(move |_, _, cx| claude.update(cx, Claude::check))
+        };
+        let row = div().flex().flex_wrap().gap(px(6.));
+        let state = claude.read(cx);
+        let (said, buttons) = if state.is_signing_in() {
+            let (page, stop) = (state.page.clone(), claude.clone());
+            let open = page.map(|page| {
+                act("set-up-page", "Open again", ButtonKind::Secondary)
+                    .on_click(move |_, _, cx| cx.open_url(&page))
+            });
+            let cancel = act("set-up-cancel", "Cancel", ButtonKind::Ghost)
+                .on_click(move |_, _, cx| stop.update(cx, Claude::cancel));
+            (
+                "Waiting for your browser. Finish signing in there, then come back.".to_string(),
+                row.children(open).child(cancel),
+            )
+        } else if state.is_checking() {
+            ("Looking for Claude Code…".to_string(), row)
+        } else {
+            match &state.status {
+                Some(Ok(Status::Ready { plan, .. })) => (
+                    plan.as_deref().map_or("Signed in".to_string(), |plan| {
+                        format!("Signed in · {}", plan_name(plan))
+                    }),
+                    row.child(Self::turn_on_button(true, theme, cx)),
+                ),
+                Some(Ok(Status::SignedOut)) => {
+                    let claude = claude.clone();
+                    let sign_in = act("set-up-sign-in", "Sign in to Claude", ButtonKind::Primary)
+                        .on_click(move |_, _, cx| claude.update(cx, Claude::sign_in));
+                    ("Not signed in".to_string(), row.child(sign_in))
+                }
+                Some(Ok(Status::Missing)) => (
+                    "Claude Code isn't installed on this computer.".to_string(),
+                    row.child(
+                        act("set-up-install", "How to install", ButtonKind::Secondary)
+                            .on_click(|_, _, cx| cx.open_url(INSTALL_URL)),
+                    )
+                    .child(again(ButtonKind::Ghost)),
+                ),
+                Some(Ok(Status::Old)) => (
+                    "Claude Code needs an update: run “claude update” in a terminal.".to_string(),
+                    row.child(again(ButtonKind::Secondary)),
+                ),
+                Some(Err(error)) => (error.clone(), row.child(again(ButtonKind::Secondary))),
+                None => (String::new(), row.child(again(ButtonKind::Secondary))),
+            }
+        };
+        head.when(!said.is_empty(), |card| card.child(said))
+            .child(div().text_color(muted).child(
+                "That text goes to Anthropic through Claude Code, and counts toward your Claude \
+                 plan.",
+            ))
+            .child(buttons)
+            .into_any_element()
+    }
+
+    fn set_up_open_router(
+        &self,
+        head: gpui::Stateful<Div>,
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let muted = theme.colors().muted_foreground;
+        let has_key = memoire_ai::provider::has_key();
+        let ready = has_key || !self.key.read(cx).text().trim().is_empty();
+        head.child(div().text_color(muted).child(format!(
+            "That text goes to OpenRouter, and you pay them for what you use. Your key stays {}.",
+            memoire_core::secret::PLACE
+        )))
+        .when(!has_key, |card| card.child(field_well(&self.key, theme)))
+        .child(
+            div()
+                .flex()
+                .gap(px(6.))
+                .child(Self::turn_on_button(ready, theme, cx))
+                .when(!has_key, |row| {
+                    row.child(
                         button(
-                            "ai-turn-on",
+                            "ai-key-page",
                             None,
-                            "Turn on",
-                            ButtonKind::Primary,
-                            ready,
+                            "Get a key",
+                            ButtonKind::Ghost,
+                            true,
                             theme,
                         )
-                        .on_click(cx.listener(|panel, _, window, cx| panel.turn_on(window, cx))),
+                        .on_click(|_, _, cx| cx.open_url(companion::KEYS_URL)),
                     )
-                    .when(!has_key, |row| {
-                        row.child(
-                            button(
-                                "ai-key-page",
-                                None,
-                                "Get a key",
-                                ButtonKind::Ghost,
-                                true,
-                                theme,
-                            )
-                            .on_click(|_, _, cx| cx.open_url(companion::KEYS_URL)),
-                        )
-                    }),
-            )
-            .into_any_element()
+                }),
+        )
+        .into_any_element()
     }
 }

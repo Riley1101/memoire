@@ -108,6 +108,7 @@ impl SettingsScreen {
         #[cfg(feature = "desktop")]
         if pane == Pane::Ai {
             self.read_usage();
+            crate::claude::look(cx);
         }
         cx.notify();
     }
@@ -169,6 +170,9 @@ impl SettingsScreen {
             }
             if let Some(sync) = &sync {
                 subscriptions.push(cx.observe(sync, |_, _, cx| cx.notify()));
+            }
+            if let Some(claude) = crate::claude::claude(cx) {
+                subscriptions.push(cx.observe(&claude, |_, _, cx| cx.notify()));
             }
             if let Some(updater) = crate::updater::updater(cx) {
                 subscriptions.push(cx.observe(&updater, |_, _, cx| cx.notify()));

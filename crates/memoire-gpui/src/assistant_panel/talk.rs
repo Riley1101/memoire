@@ -470,8 +470,12 @@ impl AssistantPanel {
                 act("talk-credit", "Add credit", ButtonKind::Primary)
                     .on_click(|_, _, cx| cx.open_url(CREDITS_URL)),
             ),
-            Problem::Key => Some(settings(ButtonKind::Primary)),
-            Problem::Busy | Problem::Offline => None,
+            Problem::Key | Problem::SignIn => Some(settings(ButtonKind::Primary)),
+            Problem::Busy
+            | Problem::Offline
+            | Problem::PlanLimit
+            | Problem::ClaudeBusy
+            | Problem::ClaudeOffline => None,
             Problem::Other => Some(settings(ButtonKind::Secondary)),
         };
         card("talk-failed", theme)

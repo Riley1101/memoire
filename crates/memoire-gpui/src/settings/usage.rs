@@ -45,6 +45,13 @@ fn job_name(job: Job) -> &'static str {
     }
 }
 
+fn model_name(model: &str) -> String {
+    match model.strip_prefix(memoire_ai::usage::PLAN) {
+        Some(model) => format!("Claude Code, {model}"),
+        None => model.to_string(),
+    }
+}
+
 fn times(n: u64, one: &str) -> String {
     if n == 1 {
         format!("1 {one}")
@@ -113,12 +120,15 @@ impl SettingsScreen {
             let models = summary.models.iter().map(|(model, usage)| {
                 let calls = times(usage.calls, "request");
                 let hint = format!("{calls} · {}", spent::detail(usage));
-                row(model.clone(), hint, usage)
+                row(model_name(model), hint, usage)
             });
             out.push(inset_group(theme, models).into_any_element());
         }
         let mut note =
             String::from("The costs are what OpenRouter charged for Memoire's requests.");
+        if summary.all.planned > 0 {
+            note.push_str(" Claude Code's count toward your Claude plan's limits instead.");
+        }
         if summary.all.unpriced > 0 {
             note.push_str(
                 " Some have no known cost, such as replies you stopped, so the real total may \

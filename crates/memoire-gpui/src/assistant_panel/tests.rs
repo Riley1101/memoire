@@ -474,3 +474,24 @@ impl AssistantPanel {
         self.receive(name, text(said), cx);
     }
 }
+
+#[gpui::test]
+fn the_set_up_card_keeps_the_choice_until_it_is_turned_on(cx: &mut TestAppContext) {
+    use crate::claude::Claude;
+    use memoire_ai::claude::Status;
+    cx.update(|cx| crate::claude::pretend(Claude::found(Status::SignedOut), cx));
+    let (panel, _, _, cx) = open(cx);
+    for engine in [AiProvider::Claude, AiProvider::OpenRouter] {
+        panel.update(cx, |panel, cx| {
+            panel.engine = Some(engine);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, cx| assert_eq!(panel.engine(cx), engine));
+    }
+    panel.update_in(cx, |panel, window, cx| {
+        panel.engine = Some(AiProvider::Claude);
+        panel.turn_on(window, cx);
+        assert_eq!(panel.engine, Some(AiProvider::Claude), "not signed in yet");
+    });
+}

@@ -11,6 +11,12 @@ pub enum AiError {
     #[error("No OpenRouter API key is set.")]
     MissingKey,
 
+    #[error("Claude Code isn't installed on this computer.")]
+    MissingClaude,
+
+    #[error("{0}")]
+    Claude(String),
+
     #[error("Couldn't reach the saved key: {0}")]
     Keyring(#[from] memoire_core::secret::SecretError),
 

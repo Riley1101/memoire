@@ -37,6 +37,7 @@ use gpui::{
 use memoire_ai::notes::Remark;
 use memoire_ai::{AgentEvent, AgentRequest, Assistant, Mode, Passage, Problem, Usage};
 use memoire_core::codex::{Book, BookScope};
+use memoire_core::config::AiProvider;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -90,6 +91,7 @@ pub struct AssistantPanel {
     runs: u64,
     field: Entity<TextField>,
     key: Entity<TextField>,
+    engine: Option<AiProvider>,
     scroll: ScrollHandle,
     _fields: [Subscription; 2],
     _writing: Vec<Subscription>,
@@ -131,6 +133,9 @@ impl AssistantPanel {
             })
             .detach();
         }
+        if let Some(claude) = crate::claude::claude(cx) {
+            cx.observe(&claude, |_, _, cx| cx.notify()).detach();
+        }
         Self {
             assistant: companion::assistant(content_dir.clone()),
             content_dir,
@@ -149,6 +154,7 @@ impl AssistantPanel {
             runs: 0,
             field,
             key,
+            engine: None,
             scroll: ScrollHandle::new(),
             _fields: fields,
             _writing: Vec::new(),
@@ -163,6 +169,9 @@ impl AssistantPanel {
         cx: &mut Context<Self>,
     ) {
         self.read_book(&name);
+        if !crate::ai::available(cx) {
+            crate::claude::look(cx);
+        }
         if self.name == name && self.notes.entity_id() == notes.entity_id() {
             return;
         }
@@ -512,23 +521,39 @@ impl AssistantPanel {
         cx.notify();
     }
 
+    fn engine(&self, cx: &App) -> AiProvider {
+        self.engine.unwrap_or_else(|| crate::ai::suggested(cx))
+    }
+
     fn turn_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let engine = self.engine(cx);
+        if engine == AiProvider::OpenRouter && !self.save_key(cx) {
+            return;
+        }
+        if !crate::ai::ready(engine, cx) {
+            return;
+        }
+        if let Some(sync) = crate::sync::sync(cx) {
+            sync.update(cx, |sync, cx| {
+                sync.set_ai_provider(engine, cx);
+                sync.set_ai_enabled(true, cx);
+            });
+        }
+        self.engine = None;
+        self.field.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn save_key(&mut self, cx: &mut Context<Self>) -> bool {
         let key = self.key.read(cx).text().trim().to_string();
         if !key.is_empty() {
             if let Err(error) = memoire_ai::provider::save_key(&key) {
                 toast::error("Couldn't save the key", error.to_string(), cx);
-                return;
+                return false;
             }
             self.key.update(cx, |field, cx| field.set_text("", cx));
         }
-        if !memoire_ai::provider::has_key() {
-            return;
-        }
-        if let Some(sync) = crate::sync::sync(cx) {
-            sync.update(cx, |sync, cx| sync.set_ai_enabled(true, cx));
-        }
-        self.field.focus_handle(cx).focus(window, cx);
-        cx.notify();
+        true
     }
 }
 
@@ -612,11 +637,12 @@ impl Render for AssistantPanel {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child("What are you working out?"),
                                 )
-                                .child(div().text_color(muted).child(
+                                .child(div().text_color(muted).child(format!(
                                     "Ask anything about this writing or your library, or pick a \
                                      reader below. It won't write for you. What it reads is sent \
-                                     to OpenRouter.",
-                                ))
+                                     to {}.",
+                                    crate::ai::goes_to(cx)
+                                )))
                                 .children(untold),
                         )
                     }),

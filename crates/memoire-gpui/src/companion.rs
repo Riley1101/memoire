@@ -66,6 +66,19 @@ pub fn explain(problem: Problem, message: &str) -> (&'static str, String) {
             "Couldn't reach OpenRouter",
             "Check your internet connection, then try again.".into(),
         ),
+        Problem::PlanLimit => ("You've reached your Claude plan's limit", preview(message)),
+        Problem::SignIn => (
+            "Claude Code isn't signed in",
+            "Sign in from AI settings, then try again.".into(),
+        ),
+        Problem::ClaudeBusy => (
+            "Claude is busy",
+            "Nothing's wrong at your end. Try again in a moment.".into(),
+        ),
+        Problem::ClaudeOffline => (
+            "Couldn't reach Anthropic",
+            "Check your internet connection, then try again.".into(),
+        ),
         Problem::Other => ("The reading stopped", preview(message)),
     }
 }

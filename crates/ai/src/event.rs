@@ -7,7 +7,8 @@
 //!
 //! [`Usage`] comes once, just before the end: the whole run's tokens and what
 //! OpenRouter charged. `cached` is part of `input` and `reasoning` of `output`;
-//! `unpriced` counts the calls whose charge isn't known, which `cost` leaves out.
+//! `unpriced` counts the calls whose charge isn't known, which `cost` leaves out,
+//! and `planned` those a Claude plan covers, which have no charge of their own.
 
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +22,8 @@ pub struct Usage {
     pub reasoning: u64,
     pub cost: f64,
     pub unpriced: u64,
+    #[serde(default)]
+    pub planned: u64,
 }
 
 impl Usage {
@@ -30,6 +33,13 @@ impl Usage {
             cost: cost.unwrap_or(0.),
             unpriced: u64::from(cost.is_none()),
             ..Self::default()
+        }
+    }
+
+    pub fn planned_call() -> Self {
+        Self {
+            planned: 1,
+            ..Self::call(Some(0.))
         }
     }
 
@@ -47,6 +57,7 @@ impl std::ops::AddAssign for Usage {
         self.reasoning += other.reasoning;
         self.cost += other.cost;
         self.unpriced += other.unpriced;
+        self.planned += other.planned;
     }
 }
 
@@ -81,6 +92,10 @@ pub enum Problem {
     Key,
     Busy,
     Offline,
+    PlanLimit,
+    SignIn,
+    ClaudeBusy,
+    ClaudeOffline,
     Other,
 }
 

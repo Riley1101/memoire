@@ -1,15 +1,17 @@
-//! OpenRouter, the one provider for now: the key kept as a secret, the
-//! switch and the model from `config.yaml`, and one-off requests that answer
-//! in text or JSON. The companion's agents reach the same key and model
-//! through [`Settings`].
+//! Which AI answers, and with which model: OpenRouter with a key kept as a
+//! secret, or the writer's own Claude Code ([`crate::claude`]), as chosen in
+//! `config.yaml`. One-off requests that answer in text or JSON go through
+//! here; the companion reads the same [`Settings`].
 
-use memoire_core::config::AppConfig;
+use memoire_core::config::{AiProvider, AppConfig};
 use memoire_core::secret::Secret;
 use serde::de::DeserializeOwned;
 use serde_json::json;
+use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use crate::claude;
 use crate::error::AiError;
 use crate::usage::{Meter, from_answer};
 
@@ -46,30 +48,65 @@ pub fn has_key() -> bool {
 }
 
 #[derive(Clone)]
+pub enum Engine {
+    OpenRouter { api_key: String },
+    Claude { program: PathBuf },
+}
+
+#[derive(Clone)]
 pub struct Settings {
-    pub api_key: String,
+    pub engine: Engine,
     pub model: String,
 }
 
 impl std::fmt::Debug for Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let engine = match &self.engine {
+            Engine::OpenRouter { .. } => "OpenRouter, key hidden".to_string(),
+            Engine::Claude { program } => format!("Claude Code, {}", program.display()),
+        };
         f.debug_struct("Settings")
-            .field("api_key", &"<hidden>")
+            .field("engine", &engine)
             .field("model", &self.model)
             .finish()
     }
 }
 
 impl Settings {
+    pub fn open_router(api_key: impl Into<String>, model: impl Into<String>) -> Self {
+        Self {
+            engine: Engine::OpenRouter {
+                api_key: api_key.into(),
+            },
+            model: model.into(),
+        }
+    }
+
+    pub fn claude(program: PathBuf, model: impl Into<String>) -> Self {
+        Self {
+            engine: Engine::Claude { program },
+            model: model.into(),
+        }
+    }
+
     pub fn from_config(config: Option<&AppConfig>) -> Result<Self, AiError> {
         let config = config.filter(|c| c.ai_enabled).ok_or(AiError::Disabled)?;
-        let api_key = load_key()?.ok_or(AiError::MissingKey)?;
-        let model = config
-            .openrouter_model
-            .clone()
-            .filter(|m| !m.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_MODEL.to_string());
-        Ok(Self { api_key, model })
+        let model = |chosen: &Option<String>, default: &str| {
+            let chosen = chosen.clone().filter(|m| !m.trim().is_empty());
+            chosen.unwrap_or_else(|| default.to_string())
+        };
+        match config.ai_provider.unwrap_or_default() {
+            AiProvider::OpenRouter => {
+                let api_key = load_key()?.ok_or(AiError::MissingKey)?;
+                let model = model(&config.openrouter_model, DEFAULT_MODEL);
+                Ok(Self::open_router(api_key, model))
+            }
+            AiProvider::Claude => {
+                let program = claude::program().ok_or(AiError::MissingClaude)?;
+                let model = model(&config.claude_model, claude::DEFAULT_MODEL);
+                Ok(Self::claude(program, model))
+            }
+        }
     }
 
     pub fn load() -> Result<Self, AiError> {
@@ -86,12 +123,21 @@ pub async fn complete(
     system: &str,
     message: &str,
 ) -> Result<String, AiError> {
-    complete_at(API_BASE, settings, meter, system, message).await
+    match &settings.engine {
+        Engine::OpenRouter { api_key } => {
+            let model = &settings.model;
+            complete_at(API_BASE, api_key, model, meter, system, message).await
+        }
+        Engine::Claude { program } => {
+            claude::ask(program, &settings.model, meter, system, message).await
+        }
+    }
 }
 
 async fn complete_at(
     base: &str,
-    settings: &Settings,
+    api_key: &str,
+    model: &str,
     meter: &Meter,
     system: &str,
     message: &str,
@@ -102,13 +148,13 @@ async fn complete_at(
     }
     messages.push(json!({ "role": "user", "content": message }));
 
-    let mut call = meter.call(&settings.model);
+    let mut call = meter.call(model);
     let sent = CLIENT
         .post(format!("{base}/chat/completions"))
-        .bearer_auth(&settings.api_key)
+        .bearer_auth(api_key)
         .header("HTTP-Referer", "https://www.memoirewriter.app")
         .header("X-Title", "Memoire")
-        .json(&json!({ "model": settings.model, "messages": messages, "max_tokens": MAX_ANSWER_TOKENS }))
+        .json(&json!({ "model": model, "messages": messages, "max_tokens": MAX_ANSWER_TOKENS }))
         .send()
         .await;
     let res = sent.inspect_err(|error| {
@@ -207,12 +253,8 @@ mod tests {
     #[test]
     fn an_answer_is_paid_for_even_when_it_cannot_be_read() {
         let url = answers(r#"{"choices":[],"usage":{"prompt_tokens":7,"cost":0.5}}"#);
-        let settings = Settings {
-            api_key: "test".into(),
-            model: "m".into(),
-        };
         let meter = Meter::new(crate::usage::Job::Draft, None);
-        let sent = complete_at(&url, &settings, &meter, "", "Hi");
+        let sent = complete_at(&url, "test", "m", &meter, "", "Hi");
         let answer = crate::runtime::runtime().block_on(sent);
         assert!(matches!(answer, Err(AiError::Api(_))), "{answer:?}");
         assert_eq!((meter.total().input, meter.total().cost), (7, 0.5));

@@ -104,6 +104,7 @@ impl Shell {
         #[cfg(feature = "desktop")]
         {
             let sync = crate::sync::init(cx);
+            crate::claude::init(cx);
             cx.observe(&sync, |_, _, cx| cx.notify()).detach();
         }
         Self {

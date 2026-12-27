@@ -1,11 +1,13 @@
 //! The app's door to `memoire-ai`: whether AI can run (switched on in
-//! Settings, with a key saved) and the codex's one-off jobs, run on
+//! Settings, with an OpenRouter key saved or Claude Code signed in), where what it reads goes, and the codex's one-off jobs, run on
 //! the AI runtime and awaited from GPUI. A browser build has no AI: the key is
 //! kept on the desktop by `memoire_core::secret`.
 
 use memoire_core::codex::{Book, BookDraft, BookField, Continuity, Entity, Passage, SheetDraft};
 
-pub use imp::{available, check_continuity, draft_book, draft_sheet};
+#[cfg(feature = "desktop")]
+pub use imp::{answers, ready, suggested};
+pub use imp::{available, check_continuity, draft_book, draft_sheet, goes_to};
 
 #[cfg(feature = "desktop")]
 mod imp {
@@ -16,12 +18,45 @@ mod imp {
     use memoire_ai::{runtime, tasks};
 
     use crate::sync;
+    use memoire_core::config::AiProvider;
 
     pub fn available(cx: &App) -> bool {
         let enabled = sync::sync(cx)
             .and_then(|sync| sync.read(cx).config.as_ref().map(|c| c.ai_enabled))
             .unwrap_or(false);
-        enabled && provider::has_key()
+        enabled && ready(answers(cx), cx)
+    }
+
+    pub fn chosen(cx: &App) -> Option<AiProvider> {
+        sync::sync(cx)?.read(cx).config.as_ref()?.ai_provider
+    }
+
+    pub fn answers(cx: &App) -> AiProvider {
+        chosen(cx).unwrap_or_default()
+    }
+
+    pub fn suggested(cx: &App) -> AiProvider {
+        chosen(cx).unwrap_or_else(|| {
+            if !provider::has_key() && memoire_ai::claude::program().is_some() {
+                AiProvider::Claude
+            } else {
+                AiProvider::OpenRouter
+            }
+        })
+    }
+
+    pub fn ready(provider: AiProvider, cx: &App) -> bool {
+        match provider {
+            AiProvider::OpenRouter => provider::has_key(),
+            AiProvider::Claude => crate::claude::ready(cx),
+        }
+    }
+
+    pub fn goes_to(cx: &App) -> &'static str {
+        match answers(cx) {
+            AiProvider::OpenRouter => "OpenRouter",
+            AiProvider::Claude => "Anthropic",
+        }
     }
 
     fn meter(job: Job) -> Meter {
@@ -76,6 +111,10 @@ mod imp {
 
     pub fn available(_: &App) -> bool {
         false
+    }
+
+    pub fn goes_to(_: &App) -> &'static str {
+        "OpenRouter"
     }
 
     pub async fn check_continuity(_: Vec<Entity>, _: String) -> Result<Continuity, String> {

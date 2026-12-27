@@ -2,7 +2,8 @@
 //! its mode's brief as a fixed instruction (the same every request, so
 //! providers can cache it), the writing's context as a per-run instruction, and
 //! only the tools its mode needs: the proofreader can fix but not comment, the
-//! clarity reader can comment but not fix.
+//! clarity reader can comment but not fix. Claude Code gets the same
+//! instruction and tools ([`crate::claude`]) and runs its own turns.
 
 use crate::context::WritingContext;
 use crate::mode::Mode;
@@ -10,6 +11,7 @@ use crate::tools::{self, ToolEnv};
 use adk_rust::prelude::*;
 
 const MAX_ANSWER_TOKENS: i32 = 8_000;
+pub const MAX_TURNS: u32 = 12;
 
 const COMPANION: &str = include_str!("../prompts/companion.md");
 
@@ -23,6 +25,10 @@ fn brief(mode: Mode) -> &'static str {
         Mode::Notes => include_str!("../prompts/notes.md"),
         Mode::Chat => include_str!("../prompts/chat.md"),
     }
+}
+
+pub fn author(mode: Mode) -> String {
+    format!("memoire_{}", mode.key())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,37 +67,48 @@ fn temperature(mode: Mode) -> f32 {
     }
 }
 
+pub fn instruction(mode: Mode) -> String {
+    format!("{COMPANION}\n\n{}", brief(mode))
+}
+
+pub fn tools(mode: Mode, env: ToolEnv) -> Vec<Arc<dyn Tool>> {
+    let allowed = toolbox(mode);
+    let mut out = Vec::new();
+    if allowed.note {
+        out.push(tools::add_note(env.clone()));
+    }
+    if allowed.ask {
+        out.push(tools::ask(env.clone()));
+    }
+    if allowed.fix {
+        out.push(tools::propose_fix(env.clone()));
+    }
+    if allowed.continuity {
+        out.push(tools::check_continuity(env.clone()));
+    }
+    if allowed.recall
+        && let Some(index) = env.index.clone()
+    {
+        out.push(tools::recall(env, index));
+    }
+    out
+}
+
 pub fn build(mode: Mode, model: Arc<dyn Llm>, env: ToolEnv) -> Result<Arc<dyn Agent>> {
     let context: Arc<WritingContext> = env.context.clone();
-    let mut builder = LlmAgentBuilder::new(format!("memoire_{}", mode.key()))
+    let mut builder = LlmAgentBuilder::new(author(mode))
         .description(format!("Memoire's {} reader", mode.label().to_lowercase()))
         .model(model)
-        .static_instruction(format!("{COMPANION}\n\n{}", brief(mode)))
+        .static_instruction(instruction(mode))
         .instruction_provider(Box::new(move |_ctx| {
             let text = context.render(mode);
             Box::pin(async move { Ok(text) })
         }))
         .temperature(temperature(mode))
-        .max_iterations(12)
+        .max_iterations(MAX_TURNS)
         .max_output_tokens(MAX_ANSWER_TOKENS);
-
-    let tools = toolbox(mode);
-    if tools.note {
-        builder = builder.tool(tools::add_note(env.clone()));
-    }
-    if tools.ask {
-        builder = builder.tool(tools::ask(env.clone()));
-    }
-    if tools.fix {
-        builder = builder.tool(tools::propose_fix(env.clone()));
-    }
-    if tools.continuity {
-        builder = builder.tool(tools::check_continuity(env.clone()));
-    }
-    if tools.recall
-        && let Some(index) = env.index.clone()
-    {
-        builder = builder.tool(tools::recall(env, index));
+    for tool in tools(mode, env) {
+        builder = builder.tool(tool);
     }
     Ok(Arc::new(builder.build()?))
 }

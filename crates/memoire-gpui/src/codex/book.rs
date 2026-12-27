@@ -831,11 +831,11 @@ impl CodexScreen {
                 lines.push(if crate::ai::available(cx) {
                     row()
                         .child(
-                            line(
-                                "AI can draft what's empty. It reads the start of your chapters, \
-                                 which are sent to OpenRouter."
-                                    .into(),
-                            )
+                            line(format!(
+                                "AI can draft what's empty. It reads the start of your \
+                                     chapters, which are sent to {}.",
+                                crate::ai::goes_to(cx)
+                            ))
                             .text_color(c.muted_foreground),
                         )
                         .child(

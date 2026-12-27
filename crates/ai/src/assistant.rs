@@ -16,18 +16,23 @@
 //! the model knows: a talk that was stopped, renamed or read back after a
 //! restart just carries on. The passages looked up on the way aren't sent again.
 //!
+//! Claude Code runs its turns itself ([`crate::claude::talk`]); it is given the
+//! same page, tools and earlier turns, so the talk goes on when the writer
+//! changes who answers.
+//!
 //! What a run used is sent once, just before it ends ([`crate::usage`]). Where
 //! that is kept is opened when a run starts, not before.
 //!
 //! A reader that can recall has the library index brought up to date first.
 
 use crate::agents;
+use crate::claude::talk::{self, Failure, Message};
 use crate::context::{Turn, WritingContext, recent};
 use crate::error::AiError;
 use crate::event::{AgentEvent, Problem};
 use crate::index::Index;
 use crate::mode::Mode;
-use crate::provider::Settings;
+use crate::provider::{Engine, Settings};
 use crate::runtime::runtime;
 use crate::tools::ToolEnv;
 use crate::usage::{self, Meter, Metered, UsageStore};
@@ -38,7 +43,7 @@ use adk_rust::session::{CreateRequest, SessionService};
 use adk_rust::{EventTextDeltas, SessionId, UserId};
 use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -97,8 +102,8 @@ impl Default for Assistant {
     }
 }
 
-fn open_router(settings: &Settings, base_url: Option<&str>) -> Result<Arc<dyn Llm>> {
-    let mut config = OpenRouterConfig::new(&settings.api_key, &settings.model)
+fn open_router(api_key: &str, model: &str, base_url: Option<&str>) -> Result<Arc<dyn Llm>> {
+    let mut config = OpenRouterConfig::new(api_key, model)
         .with_http_referer("https://www.memoirewriter.app")
         .with_title("Memoire");
     if let Some(url) = base_url {
@@ -127,10 +132,43 @@ impl Assistant {
     }
 
     pub fn run(&self, settings: Settings, request: AgentRequest) -> Run {
-        self.start(open_router(&settings, None), settings, request)
+        match settings.engine.clone() {
+            Engine::OpenRouter { api_key } => {
+                let model = open_router(&api_key, &settings.model, None);
+                self.start(model, settings, request)
+            }
+            Engine::Claude { program } => self.launch(settings, request, |job| async move {
+                job.run_claude(&program).await
+            }),
+        }
     }
 
     fn start(&self, model: Result<Arc<dyn Llm>>, settings: Settings, request: AgentRequest) -> Run {
+        self.launch(settings, request, |job| async move {
+            let meter = job.meter.clone();
+            let result = match model {
+                Ok(model) => job.run(Arc::new(Metered { model, meter })).await,
+                Err(error) => Err(error),
+            };
+            match result {
+                Err(error) if !out_of_turns(&error) => Err(Failure {
+                    problem: problem(&error),
+                    message: error.to_string(),
+                }),
+                _ => Ok(()),
+            }
+        })
+    }
+
+    fn launch<F>(
+        &self,
+        settings: Settings,
+        request: AgentRequest,
+        work: impl FnOnce(Job) -> F + Send + 'static,
+    ) -> Run
+    where
+        F: Future<Output = std::result::Result<(), Failure>> + Send,
+    {
         let (tx, events) = mpsc::unbounded();
         let meter = Meter::new(usage::Job::Read(request.mode), (self.usage)());
         let job = Job {
@@ -142,20 +180,9 @@ impl Assistant {
             tx: tx.clone(),
         };
         let task = runtime().spawn(async move {
-            let result = match model {
-                Ok(model) => {
-                    let meter = meter.clone();
-                    job.run(Arc::new(Metered { model, meter })).await
-                }
-                Err(error) => Err(error),
-            };
-            let last = match result {
+            let last = match work(job).await {
                 Ok(()) => AgentEvent::Done,
-                Err(error) if out_of_turns(&error) => AgentEvent::Done,
-                Err(error) => AgentEvent::Error {
-                    problem: problem(&error),
-                    message: error.to_string(),
-                },
+                Err(Failure { problem, message }) => AgentEvent::Error { message, problem },
             };
             let used = meter.total();
             if used.tokens() > 0 {
@@ -207,6 +234,45 @@ struct Job {
 }
 
 impl Job {
+    async fn run_claude(self, program: &Path) -> std::result::Result<(), Failure> {
+        let AgentRequest {
+            mode,
+            message,
+            context,
+            earlier,
+        } = self.request;
+        let index = match self.library.filter(|_| agents::toolbox(mode).recall) {
+            Some(library) => synced(library).await,
+            None => None,
+        };
+        let model = self.settings.model.clone();
+        let message = Message {
+            program,
+            model: &model,
+            system: &agents::instruction(mode),
+            context: context.render(mode),
+            earlier: recent(&earlier),
+            text: message,
+            quiet: self.quiet,
+        };
+        let env = ToolEnv {
+            events: self.tx.clone(),
+            context: Arc::new(context),
+            index,
+            settings: self.settings,
+            meter: self.meter.clone(),
+        };
+        let author = agents::author(mode);
+        talk::say(message, agents::tools(mode, env), &self.meter, |text| {
+            let _ = self.tx.unbounded_send(AgentEvent::Text {
+                author: author.clone(),
+                delta: text.to_string(),
+            });
+        })
+        .await?;
+        Ok(())
+    }
+
     async fn run(self, model: Arc<dyn Llm>) -> Result<()> {
         let AgentRequest {
             mode,
@@ -335,10 +401,7 @@ mod tests {
     use serde_json::json;
 
     fn settings() -> Settings {
-        Settings {
-            api_key: "test".into(),
-            model: "scripted".into(),
-        }
+        Settings::open_router("test", "scripted")
     }
 
     fn request(mode: Mode, message: &str) -> AgentRequest {
@@ -608,7 +671,7 @@ mod tests {
     fn stopping_closes_the_connection() {
         let (url, closed) = server(CHUNK, CHUNK);
         let assistant = Assistant::default();
-        let model = open_router(&settings(), Some(&url));
+        let model = open_router("test", "scripted", Some(&url));
         let mut run = assistant.start(model, settings(), request(Mode::Chat, "Hi"));
         let first = block_on(run.next());
         assert!(matches!(first, Some(AgentEvent::Text { .. })), "{first:?}");
@@ -623,7 +686,7 @@ mod tests {
             quiet: Duration::from_millis(300),
             ..Assistant::default()
         };
-        let model = open_router(&settings(), Some(&url));
+        let model = open_router("test", "scripted", Some(&url));
         let events = collect(assistant.start(model, settings(), request(Mode::Chat, "Hi")));
         assert!(
             matches!(

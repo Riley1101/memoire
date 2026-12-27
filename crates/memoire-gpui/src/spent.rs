@@ -1,6 +1,6 @@
 //! Tokens and money as the writer reads them: the line under a reply, and the
 //! figures in Settings. A cost OpenRouter didn't give is said to be unknown,
-//! never shown as nothing.
+//! never shown as nothing; what a Claude plan covers has none.
 
 use memoire_ai::Usage;
 
@@ -27,9 +27,12 @@ fn dollars(cost: f64, places: usize) -> String {
 }
 
 pub fn cost(usage: &Usage, places: usize) -> String {
+    if usage.planned > 0 && usage.planned == usage.calls {
+        return "on your plan".into();
+    }
     match usage.unpriced {
         0 => dollars(usage.cost, places),
-        n if n >= usage.calls || usage.cost == 0. => "cost unknown".into(),
+        n if n + usage.planned >= usage.calls || usage.cost == 0. => "cost unknown".into(),
         _ => format!("at least {}", dollars(usage.cost, places)),
     }
 }
@@ -88,6 +91,13 @@ mod tests {
         assert_eq!(cost(&used(0., 1, 0), 2), "$0.00");
         assert_eq!(cost(&used(0., 1, 1), 2), "cost unknown");
         assert_eq!(cost(&used(0.5, 3, 1), 2), "at least $0.50");
+        let planned = |cost, calls, unpriced, planned| Usage {
+            planned,
+            ..used(cost, calls, unpriced)
+        };
+        assert_eq!(cost(&planned(0., 2, 0, 2), 2), "on your plan");
+        assert_eq!(cost(&planned(0.5, 3, 0, 2), 2), "$0.50");
+        assert_eq!(cost(&planned(0., 3, 1, 2), 2), "cost unknown");
     }
 
     #[test]

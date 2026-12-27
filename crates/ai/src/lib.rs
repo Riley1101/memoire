@@ -1,5 +1,5 @@
-//! Memoire's AI, all of it in one place: the OpenRouter provider and the key
-//! kept by `memoire_core::secret` ([`provider`]), the codex's one-off jobs ([`tasks`]), the
+//! Memoire's AI, all of it in one place: who answers, OpenRouter with a key
+//! kept by `memoire_core::secret` or the writer's own Claude Code ([`provider`], [`claude`]), the codex's one-off jobs ([`tasks`]), the
 //! library index the companion recalls from ([`index`]), the notes it has left
 //! open ([`notes`]), what it all costs ([`usage`]), and the writing companion itself ([`Assistant`]).
 //!
@@ -23,6 +23,8 @@ pub mod mode;
 mod agents;
 #[cfg(feature = "desktop")]
 mod assistant;
+#[cfg(feature = "desktop")]
+pub mod claude;
 #[cfg(feature = "desktop")]
 pub mod context;
 #[cfg(feature = "desktop")]
