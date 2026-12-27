@@ -63,6 +63,7 @@ pub struct WritingScreen {
     stats: Option<(Entity<StatsPopover>, gpui::Subscription)>,
     stats_closed_at: Option<gpui::Point<gpui::Pixels>>,
     more_open: bool,
+    pill_hovered: bool,
     more_closed_at: Option<gpui::Point<gpui::Pixels>>,
 }
 
@@ -105,6 +106,7 @@ impl WritingScreen {
             stats: None,
             stats_closed_at: None,
             more_open: false,
+            pill_hovered: false,
             more_closed_at: None,
         }
     }
@@ -502,8 +504,12 @@ impl Render for WritingScreen {
             .child(
                 div()
                     .id("command-pill")
-                    .group("command-pill")
+                    .debug_selector(|| "command-pill".into())
                     .occlude()
+                    .on_hover(cx.listener(|screen, hovered: &bool, _, cx| {
+                        screen.pill_hovered = *hovered;
+                        cx.notify();
+                    }))
                     .when(fade, |pill| pill.opacity(0.).hover(|pill| pill.opacity(1.)))
                     .glass(&theme)
                     .flex()
@@ -591,26 +597,28 @@ impl Render for WritingScreen {
                             }),
                         ),
                     )
-                    .child(
-                        div()
-                            .id("commands")
-                            .hidden()
-                            .group_hover("command-pill", gpui::Styled::flex)
-                            .items_center()
-                            .h(px(32.))
-                            .px(px(12.))
-                            .rounded_full()
-                            .cursor_pointer()
-                            .text_color(c.foreground)
-                            .raised(&theme)
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(crate::actions::OpenPalette), cx);
-                            })
-                            .child(
-                                crate::keymap::hint(&crate::actions::OpenPalette, cx)
-                                    .unwrap_or_default(),
-                            ),
-                    ),
+                    .when(self.pill_hovered, |pill| {
+                        pill.child(
+                            div()
+                                .id("commands")
+                                .flex()
+                                .items_center()
+                                .h(px(32.))
+                                .px(px(12.))
+                                .rounded_full()
+                                .cursor_pointer()
+                                .text_color(c.foreground)
+                                .raised(&theme)
+                                .on_click(|_, window, cx| {
+                                    window
+                                        .dispatch_action(Box::new(crate::actions::OpenPalette), cx);
+                                })
+                                .child(
+                                    crate::keymap::hint(&crate::actions::OpenPalette, cx)
+                                        .unwrap_or_default(),
+                                ),
+                        )
+                    }),
             );
 
         div()
@@ -678,5 +686,57 @@ impl Render for WritingScreen {
                             }),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Raised {
+        screen: Entity<WritingScreen>,
+        by: f32,
+    }
+
+    impl Render for Raised {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .flex()
+                .pb(px(self.by))
+                .child(self.screen.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn the_word_count_pill_may_arrive_under_a_still_pointer(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Store::default());
+            theme::refresh(cx);
+        });
+        let (host, cx) = cx.add_window_view(|_, cx| {
+            let document = editor_core::parse("One.md", "The map moved.");
+            let editor = cx.new(|cx| EditorView::new(document, None, cx));
+            let screen = cx.new(|cx| WritingScreen::new(editor, cx));
+            Raised { screen, by: 0. }
+        });
+        let raise = |by: f32, cx: &mut gpui::VisualTestContext| {
+            host.update(cx, |host, cx| {
+                host.by = by;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.debug_bounds("command-pill").expect("the pill is drawn")
+        };
+        let resting = raise(0., cx);
+        raise(200., cx);
+        cx.simulate_mouse_move(resting.center(), None, gpui::Modifiers::none());
+        raise(0., cx);
+        cx.simulate_mouse_move(resting.center(), None, gpui::Modifiers::none());
+        let hovered = raise(0., cx);
+        assert!(
+            hovered.size.width > resting.size.width,
+            "it shows the shortcut"
+        );
     }
 }
