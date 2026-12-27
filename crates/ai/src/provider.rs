@@ -1,10 +1,12 @@
 //! Which AI answers, and with which model: OpenRouter with a key kept as a
 //! secret, or a program the writer already has ([`crate::local`]), as chosen in
-//! `config.yaml`. An empty model leaves the choice to OpenAI Codex. One-off requests that answer in text or JSON go through
-//! here; the companion reads the same [`Settings`].
+//! `config.yaml`. An empty model leaves the choice to OpenAI Codex. One-off
+//! requests that answer in text or JSON go through here; the companion reads
+//! the same [`Settings`].
 
 use memoire_core::config::{AiProvider, AppConfig};
 use memoire_core::secret::Secret;
+use reqwest::StatusCode;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 use std::path::PathBuf;
@@ -183,14 +185,30 @@ async fn complete_at(
         call.not_billed();
         let status = res.status();
         let body = res.text().await.unwrap_or_default();
-        return Err(AiError::Api(format!("{status}: {body}")));
+        return Err(refusal(status, &body));
     }
     let body: serde_json::Value = res.json().await?;
     call.report(from_answer(&body["usage"]));
     body["choices"][0]["message"]["content"]
         .as_str()
         .map(str::to_string)
-        .ok_or_else(|| AiError::Api("the answer had no message".to_string()))
+        .ok_or_else(|| AiError::Api("OpenRouter sent an empty answer. Try again.".to_string()))
+}
+
+fn refusal(status: StatusCode, body: &str) -> AiError {
+    AiError::Api(match status.as_u16() {
+        401 => "OpenRouter didn't take your key. Paste a new one in AI settings.".to_string(),
+        402 => "Your OpenRouter credit has run out. Add some, then try again.".to_string(),
+        408 | 429 | 500..=599 => "OpenRouter is busy. Try again in a moment.".to_string(),
+        _ => {
+            let said: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+            let why = said["error"]["message"].as_str().map(str::trim);
+            match why.filter(|why| !why.is_empty()) {
+                Some(why) => format!("OpenRouter said no: {why}"),
+                None => format!("OpenRouter said no ({status})."),
+            }
+        }
+    })
 }
 
 pub async fn complete_json<T: DeserializeOwned>(
@@ -275,6 +293,18 @@ mod tests {
         let answer = crate::runtime::runtime().block_on(sent);
         assert!(matches!(answer, Err(AiError::Api(_))), "{answer:?}");
         assert_eq!((meter.total().input, meter.total().cost), (7, 0.5));
+    }
+
+    #[test]
+    fn a_refusal_is_told_in_plain_words() {
+        let said = |status, body| refusal(StatusCode::from_u16(status).unwrap(), body).to_string();
+        assert!(said(402, "{\"error\":{\"code\":402}}").contains("credit has run out"));
+        assert!(said(503, "<html>").contains("busy"));
+        assert_eq!(
+            said(400, r#"{"error":{"message":"No such model"}}"#),
+            "OpenRouter said no: No such model"
+        );
+        assert_eq!(said(404, "<html>"), "OpenRouter said no (404 Not Found).");
     }
 
     #[test]

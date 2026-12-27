@@ -1,7 +1,7 @@
 //! What the companion should know about a whole book: its genre, how it's told,
 //! what is done on purpose and the facts every reader needs. The writer fills
-//! it in, helped by guesses counted from the chapters (`guess.rs`) or drafted by AI,
-//! and nothing is written down until they keep it.
+//! it in, helped by guesses counted from the chapters (`guess.rs`) or drafted
+//! by AI, and nothing is written down until they keep it.
 //!
 //! It is `Novel/Codex/About this book.md`, so it moves and syncs with the
 //! binder:
@@ -30,8 +30,9 @@
 //! share the name and one of them stays.
 //!
 //! The keys have no spaces, as front matter with spaces in its keys isn't read
-//! as front matter. What it doesn't know there is kept, and any other text in the file counts
-//! as part of the section above it, or as facts when there is none.
+//! as front matter. What it doesn't know there is kept, and any other text in
+//! the file counts as part of the section above it, or as facts when there is
+//! none.
 //!
 //! The companion reads [`READ_LIMIT`] bytes of the style (the short fields and
 //! what's on purpose) and as much of the facts; [`Book::stops_at`] says where
@@ -533,7 +534,7 @@ mod tests {
     }
 
     fn guessed(texts: &[&str]) -> Vec<(BookField, String)> {
-        guess_book(&chapters(texts))
+        guess_book(texts.iter().copied())
             .into_iter()
             .map(|guess| (guess.field, guess.value))
             .collect()
@@ -555,7 +556,7 @@ mod tests {
                 (BookField::Dialogue, "Double quotation marks".into()),
             ]
         );
-        let reasons = guess_book(&chapters(&[PAST, PAST, "Rain."]));
+        let reasons = guess_book([PAST, PAST, "Rain."]);
         assert_eq!(reasons[0].reason, "In 2 of 3 chapters");
         assert_eq!(reasons[2].reason, "You write grey, harbour, neighbours");
     }

@@ -4,10 +4,11 @@
 //! the reply is still coming, and answers the model so it knows what landed.
 //!
 //! A note or fix whose quote isn't in the text the agent was shown is turned
-//! back, as is a fix that isn't mechanical ([`crate::guard`]): the model is
+//! back (straight quotation marks for curly ones are let pass, and the writer's
+//! are kept), as is a fix that isn't mechanical ([`crate::guard`]): the model is
 //! told why and can leave a note instead.
 
-use crate::context::WritingContext;
+use crate::context::{WritingContext, quoted_like};
 use crate::event::{AgentEvent, FixKind, MarginNote, MechanicalFix, NoteKind};
 use crate::guard;
 use crate::index::Index;
@@ -73,13 +74,13 @@ pub fn add_note(env: ToolEnv) -> Arc<dyn Tool> {
                 async move {
                     let args: AddNoteArgs = adk_rust::serde_json::from_value(args)
                         .map_err(|e| AdkError::tool(e.to_string()))?;
-                    if !env.context.contains(&args.anchor) {
+                    let Some(anchor) = env.context.as_written(&args.anchor) else {
                         return Ok(refused(
                             "the anchor isn't in the passage; quote the words exactly as written",
                         ));
-                    }
+                    };
                     env.send(AgentEvent::Note(MarginNote {
-                        anchor: args.anchor,
+                        anchor,
                         kind: args.kind,
                         body: args.body,
                         why: args.why,
@@ -145,32 +146,40 @@ pub fn propose_fix(env: ToolEnv) -> Arc<dyn Tool> {
                 async move {
                     let args: ProposeFixArgs = adk_rust::serde_json::from_value(args)
                         .map_err(|e| AdkError::tool(e.to_string()))?;
-                    if !env.context.contains(&args.original) {
+                    let written = env.context.as_written(&args.original).and_then(|written| {
+                        let replacement = if written == args.original {
+                            args.replacement.clone()
+                        } else {
+                            quoted_like(&written, &args.replacement)?
+                        };
+                        Some((written, replacement))
+                    });
+                    let Some((original, replacement)) = written else {
                         return Ok(refused(
                             "the original isn't in the passage; quote it exactly as written",
                         ));
-                    }
-                    if args.original.contains('\n') {
+                    };
+                    if original.contains('\n') {
                         return Ok(refused(
                             "a fix stays within one line; propose each line's fix on its own",
                         ));
                     }
-                    if [&args.original, &args.replacement]
+                    if [&original, &replacement]
                         .iter()
                         .any(|text| text.chars().count() > MAX_FIX_CHARS)
                     {
                         return Ok(refused("too long; quote only the words the fix changes"));
                     }
                     if args.kind != FixKind::Citation
-                        && let Err(why) = guard::check_mechanical(&args.original, &args.replacement)
+                        && let Err(why) = guard::check_mechanical(&original, &replacement)
                     {
                         return Ok(refused(format!(
                             "not a mechanical fix: {why}. Leave a note instead"
                         )));
                     }
                     env.send(AgentEvent::Fix(MechanicalFix {
-                        original: args.original,
-                        replacement: args.replacement,
+                        original,
+                        replacement,
                         kind: args.kind,
                         reason: args.reason,
                     }));
@@ -253,9 +262,9 @@ pub fn check_continuity(env: ToolEnv) -> Arc<dyn Tool> {
                     .await
                     .map_err(|e| AdkError::tool(e.to_string()))?;
                     for clash in &found.clashes {
-                        if env.context.contains(&clash.writing) {
+                        if let Some(anchor) = env.context.as_written(&clash.writing) {
                             env.send(AgentEvent::Note(MarginNote {
-                                anchor: clash.writing.clone(),
+                                anchor,
                                 kind: NoteKind::Continuity,
                                 body: format!(
                                     "{}'s sheet says \u{201c}{}\u{201d}; here it's \u{201c}{}\u{201d}.",

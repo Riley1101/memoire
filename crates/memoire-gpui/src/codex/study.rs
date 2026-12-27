@@ -60,14 +60,14 @@ fn guesses(texts: &[(String, String)]) -> HashMap<BookScope, Guessed> {
     scopes
         .into_iter()
         .map(|scope| {
-            let texts: Vec<(String, String)> = texts
+            let texts: Vec<&str> = texts
                 .iter()
                 .filter(|(name, _)| scope.covers(name))
-                .cloned()
+                .map(|(_, text)| text.as_str())
                 .collect();
             let guessed = Guessed {
                 chapters: texts.len(),
-                guesses: codex::guess_book(&texts),
+                guesses: codex::guess_book(texts),
             };
             (scope, guessed)
         })

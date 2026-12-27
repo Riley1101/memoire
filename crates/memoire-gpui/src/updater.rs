@@ -1,5 +1,5 @@
-//! Updates from GitHub Releases: a look shortly after launch and every few hours after, a download in
-//! the background, and a toast offering a restart once it's on disk. Nothing
+//! Updates from GitHub Releases: a look shortly after launch and every few
+//! hours after, a download in the background, and a toast offering a restart once it's on disk. Nothing
 //! installs until the writer says so. Settings' Updates pane shows the state
 //! and looks again on demand.
 //!

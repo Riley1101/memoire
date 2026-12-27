@@ -160,6 +160,16 @@ actions!(
     ]
 );
 
+#[derive(Clone, Copy, Default)]
+struct Size {
+    words: usize,
+    #[cfg_attr(
+        not(feature = "desktop"),
+        expect(dead_code, reason = "only the companion asks how long a selection is")
+    )]
+    bytes: usize,
+}
+
 pub struct EditorView {
     editor: Editor,
     path: Option<PathBuf>,
@@ -186,7 +196,7 @@ pub struct EditorView {
     words: Cell<Option<(u64, usize)>>,
     pages: Cell<Option<(u64, f32)>>,
     block_words: RefCell<HashMap<BlockId, (Block, usize)>>,
-    selection_words: Cell<Option<(u64, SelectionRange, usize)>>,
+    selection_size: Cell<Option<(u64, SelectionRange, Size)>>,
     chars: Cell<Option<(u64, usize)>>,
     decorate: Cell<Decorate>,
     decorations: RefCell<Option<(u64, Decorate, Decorations)>>,
@@ -337,7 +347,7 @@ impl EditorView {
             words: Cell::new(None),
             pages: Cell::new(None),
             block_words: RefCell::default(),
-            selection_words: Cell::new(None),
+            selection_size: Cell::new(None),
             chars: Cell::new(None),
             decorate: Cell::new((true, false)),
             decorations: RefCell::new(None),
@@ -695,23 +705,30 @@ impl EditorView {
     }
 
     pub fn selection_word_count(&self) -> usize {
+        self.selection_size().words
+    }
+
+    fn selection_size(&self) -> Size {
         let selection = self.editor.selection();
         if selection.is_collapsed() || self.selected_figure().is_some() {
-            return 0;
+            return Size::default();
         }
         let revision = self.editor.revision();
-        if let Some((at, of, count)) = self.selection_words.get()
+        if let Some((at, of, size)) = self.selection_size.get()
             && at == revision
             && of == selection
         {
-            return count;
+            return size;
         }
-        let count = self
-            .editor
-            .copy()
-            .map_or(0, |fragment| text::word_count(&fragment.to_plain_text()));
-        self.selection_words.set(Some((revision, selection, count)));
-        count
+        let size = self.editor.copy().map_or(Size::default(), |fragment| {
+            let text = fragment.to_plain_text();
+            Size {
+                words: text::word_count(&text),
+                bytes: text.len(),
+            }
+        });
+        self.selection_size.set(Some((revision, selection, size)));
+        size
     }
 
     fn block(&self, id: BlockId) -> Option<&Block> {

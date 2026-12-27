@@ -2,7 +2,8 @@
 //! full-text search (FTS5, BM25 ranking), so the companion can recall what the
 //! writer wrote elsewhere. It lives in `~/.memorie/ai.db` and can always be
 //! rebuilt from the files: a sync re-reads only writings whose modified time
-//! moved and forgets the ones that are gone.
+//! moved and forgets the ones that are gone, and a damaged file is thrown away
+//! and begun again.
 //!
 //! A passage never spans two sections: each heading starts one, and a long
 //! section is cut between paragraphs near `PASSAGE_LIMIT` bytes, or between
@@ -16,7 +17,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use memoire_core::library::discover_files;
-use rusqlite::{Connection, params};
+use memoire_core::name;
+use rusqlite::{Connection, ErrorCode, params};
 
 use crate::error::AiError;
 use crate::event::Passage;
@@ -38,8 +40,23 @@ pub struct SyncStats {
 
 impl Index {
     pub fn open(path: &Path) -> Result<Self, AiError> {
+        match Self::open_file(path) {
+            Err(AiError::Index(error)) if is_damaged(&error) => {
+                for end in ["", "-wal", "-shm"] {
+                    let mut file = path.as_os_str().to_owned();
+                    file.push(end);
+                    let _ = std::fs::remove_file(file);
+                }
+                Self::open_file(path)
+            }
+            opened => opened,
+        }
+    }
+
+    fn open_file(path: &Path) -> Result<Self, AiError> {
         let conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_secs(5))?;
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
         Self::with(conn)
     }
 
@@ -125,7 +142,9 @@ impl Index {
     pub fn put(&self, name: &str, modified: u64, text: &str) -> Result<(), AiError> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        tx.execute("DELETE FROM passages WHERE name = ?1", params![name])?;
+        if tx.execute("DELETE FROM writings WHERE name = ?1", params![name])? > 0 {
+            tx.execute("DELETE FROM passages WHERE name = ?1", params![name])?;
+        }
         for p in split(text) {
             tx.execute(
                 "INSERT INTO passages (name, section, start_line, end_line, text)
@@ -140,8 +159,7 @@ impl Index {
             )?;
         }
         tx.execute(
-            "INSERT INTO writings (name, modified) VALUES (?1, ?2)
-             ON CONFLICT(name) DO UPDATE SET modified = excluded.modified",
+            "INSERT INTO writings (name, modified) VALUES (?1, ?2)",
             params![name, i64::try_from(modified).unwrap_or(i64::MAX)],
         )?;
         tx.commit()?;
@@ -177,7 +195,7 @@ impl Index {
             params![matcher, prefix, i64::try_from(limit).unwrap_or(i64::MAX)],
             |row| {
                 Ok(Passage {
-                    title: title_of(&row.get::<_, String>(0)?),
+                    title: name::title(&row.get::<_, String>(0)?).to_string(),
                     writing: row.get(0)?,
                     section: row.get(1)?,
                     start_line: usize::try_from(row.get::<_, i64>(2)?).unwrap_or_default(),
@@ -202,9 +220,11 @@ fn line(n: usize) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
 
-fn title_of(name: &str) -> String {
-    let base = name.rsplit('/').next().unwrap_or(name);
-    base.strip_suffix(".md").unwrap_or(base).to_string()
+fn is_damaged(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt)
+    )
 }
 
 fn fts_query(query: &str) -> Option<String> {
@@ -381,6 +401,18 @@ mod tests {
         assert_eq!(index.sync_dir(dir.path()).unwrap().read, 0);
         std::fs::remove_file(dir.path().join("One.md")).unwrap();
         assert_eq!(index.sync_dir(dir.path()).unwrap().removed, 1);
+    }
+
+    #[test]
+    fn a_damaged_index_is_begun_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ai.db");
+        std::fs::write(&path, "not a database ".repeat(100)).unwrap();
+        let index = Index::open(&path).unwrap();
+        index.put("A.md", 1, "gulls").unwrap();
+        drop(index);
+        let index = Index::open(&path).unwrap();
+        assert_eq!(index.search("gulls", 5, None).unwrap().len(), 1);
     }
 
     #[test]

@@ -164,7 +164,7 @@ impl CodexScreen {
                     .child(
                         crate::ui::menu_item(
                             "more-pinned",
-                            "Always tell the assistant",
+                            "Always tell the companion",
                             tick(sheet.pinned),
                             false,
                             &theme,

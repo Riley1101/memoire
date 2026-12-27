@@ -7,7 +7,8 @@
 //! The mode is one of proofread, clarity, story, poem, essay, chat; the
 //! text is read as the selection. `MEMOIRE_MODEL` picks the model. With
 //! `MEMOIRE_CLAUDE=1` or `MEMOIRE_CODEX=1` the Claude Code or OpenAI Codex on
-//! this computer answers instead, and no key is needed. More messages after the first carry the conversation on.
+//! this computer answers instead, and no key is needed. More messages after the
+//! first carry the conversation on.
 
 use memoire_ai::context::Turn;
 use memoire_ai::provider::{DEFAULT_MODEL, Settings};

@@ -1,5 +1,7 @@
 //! What the companion reads of the open writing.
 
+use memoire_core::codex::Entity;
+
 use super::{BlockId, EditorView, Position, text, text_block_refs};
 
 impl EditorView {
@@ -8,6 +10,15 @@ impl EditorView {
             return None;
         }
         Some(self.editor.copy().ok()?.to_plain_text())
+    }
+
+    pub fn selection_bytes(&self) -> usize {
+        self.selection_size().bytes
+    }
+
+    pub fn pinned_entries(&self) -> Vec<Entity> {
+        let entries = self.codex.iter().flat_map(|codex| &codex.entities);
+        entries.filter(|entry| entry.pinned).cloned().collect()
     }
 
     pub fn selection_start(&self) -> Position {

@@ -50,12 +50,12 @@ enum Mark {
     Dash,
 }
 
-pub fn guess_book(texts: &[(String, String)]) -> Vec<BookGuess> {
+pub fn guess_book<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<BookGuess> {
     let mut views = Vec::new();
     let mut tenses = Vec::new();
     let mut marks: HashMap<Mark, usize> = HashMap::new();
     let (mut british, mut american) = (HashMap::new(), HashMap::new());
-    for (_, content) in texts {
+    for content in texts {
         let (_, body) = split_front_matter(content);
         let mut narration = String::new();
         for paragraph in body.split("\n\n").map(str::trim) {

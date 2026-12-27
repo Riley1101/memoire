@@ -25,10 +25,10 @@ pub enum AiError {
     #[error("Couldn't reach the saved key: {0}")]
     Keyring(#[from] memoire_core::secret::SecretError),
 
-    #[error("Network error: {0}")]
+    #[error("{}", unreached(.0))]
     Http(#[from] reqwest::Error),
 
-    #[error("OpenRouter error: {0}")]
+    #[error("{0}")]
     Api(String),
 
     #[error("The model's answer couldn't be read. Try again, or use a larger model.")]
@@ -39,6 +39,16 @@ pub enum AiError {
 
     #[error("{0}")]
     Agent(String),
+}
+
+fn unreached(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        "OpenRouter took too long to answer. Try again in a moment."
+    } else if error.is_decode() {
+        "OpenRouter's answer couldn't be read. Try again."
+    } else {
+        "Couldn't reach OpenRouter. Check your internet connection, then try again."
+    }
 }
 
 impl From<adk_rust::AdkError> for AiError {

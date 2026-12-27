@@ -25,7 +25,7 @@ use memoire_core::codex::{self, Entity, Matcher, SnippetPart};
 use super::{EditorView, Placed, figure, range_rects, text, text_block_refs};
 
 pub(super) struct Codex {
-    entities: Vec<Entity>,
+    pub(super) entities: Vec<Entity>,
     matcher: Matcher,
 }
 

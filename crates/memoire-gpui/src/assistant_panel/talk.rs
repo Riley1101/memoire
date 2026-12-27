@@ -312,13 +312,25 @@ impl Conversation {
 }
 
 impl AssistantPanel {
-    pub(super) fn render_talk(&self, theme: &Theme, cx: &Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn render_talk(
+        &self,
+        notes: Option<&OpenNotes>,
+        shown: &[&Note],
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
         let items = self.conversation().map_or(&[][..], |c| c.items.as_slice());
-        self.render_earlier(theme, cx)
+        notes
+            .and_then(|notes| self.render_earlier(notes, shown, theme, cx))
             .into_iter()
             .chain(items.iter().enumerate().map(|(i, item)| {
                 let last = i + 1 == items.len();
-                let drawn = self.render_item(i, item, last, theme, cx);
+                let drawn = match (item, notes) {
+                    (Item::Reading(reading), Some(notes)) => {
+                        self.render_reading(reading, notes, shown, theme, cx)
+                    }
+                    _ => self.render_item(i, item, last, theme, cx),
+                };
                 self.with_cost(i, drawn, theme, cx)
             }))
             .collect()
@@ -392,7 +404,7 @@ impl AssistantPanel {
             Item::Text(reply) => text(reply).into_any_element(),
             Item::Status(status) => text(status).text_color(muted).into_any_element(),
             Item::Question(question) => card(i, theme).child(question.clone()).into_any_element(),
-            Item::Reading(reading) => self.render_reading(reading, theme, cx),
+            Item::Reading(_) => div().into_any_element(),
             Item::Failed(problem, message) => {
                 self.render_failed(*problem, message, last, theme, cx)
             }

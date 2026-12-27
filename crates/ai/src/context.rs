@@ -11,6 +11,10 @@
 //! selection stays in the middle. Anything else the agent wants it asks for
 //! with a tool (`recall`), rather than having it loaded up front.
 //!
+//! Models tend to copy curly quotation marks as straight ones, so a quote is
+//! looked for either way and [`WritingContext::as_written`] gives it back in
+//! the writer's own.
+//!
 //! A follow-up question comes with the last few turns of the talk ([`recent`]),
 //! not all of it, so a long one doesn't cost more with every question.
 
@@ -23,6 +27,7 @@ const CHARS_PER_TOKEN: usize = 4;
 const STYLE_BUDGET: usize = memoire_core::codex::READ_LIMIT / CHARS_PER_TOKEN;
 const BOOK_BUDGET: usize = memoire_core::codex::READ_LIMIT / CHARS_PER_TOKEN;
 const SELECTION_BUDGET: usize = 3_000;
+pub const SELECTION_LIMIT: usize = SELECTION_BUDGET * CHARS_PER_TOKEN;
 const WINDOW_BUDGET: usize = 2_500;
 const SYNOPSIS_BUDGET: usize = 400;
 const CODEX_BUDGET: usize = 800;
@@ -99,13 +104,22 @@ impl WritingContext {
         }
     }
 
-    pub fn contains(&self, quote: &str) -> bool {
-        !quote.is_empty()
-            && (self.window.contains(quote)
-                || self
-                    .selection
-                    .as_ref()
-                    .is_some_and(|s| s.text.contains(quote)))
+    pub fn as_written(&self, quote: &str) -> Option<String> {
+        if quote.is_empty() {
+            return None;
+        }
+        let selection = self.selection.as_ref().map(|s| s.text.as_str());
+        let texts = || selection.into_iter().chain([self.window.as_str()]);
+        if texts().any(|text| text.contains(quote)) {
+            return Some(quote.to_string());
+        }
+        let plain: String = quote.chars().map(plain).collect();
+        texts().find_map(|text| {
+            let folded: String = text.chars().map(self::plain).collect();
+            let start = folded[..folded.find(&plain)?].chars().count();
+            let len = plain.chars().count();
+            Some(text.chars().skip(start).take(len).collect())
+        })
     }
 
     pub fn render(&self, mode: Mode) -> String {
@@ -153,7 +167,10 @@ impl WritingContext {
             let codex = self
                 .codex
                 .iter()
-                .map(|e| format!("- {} ({}): {}", e.name, e.kind, e.summary))
+                .map(|e| match e.summary.trim() {
+                    "" => format!("- {} ({})", e.name, e.kind),
+                    summary => format!("- {} ({}): {summary}", e.name, e.kind),
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
             section("Codex entries mentioned", cut_end(&codex, CODEX_BUDGET));
@@ -184,6 +201,29 @@ impl WritingContext {
 
         out
     }
+}
+
+fn plain(c: char) -> char {
+    match c {
+        '‘' | '’' => '\'',
+        '“' | '”' => '"',
+        '\u{a0}' => ' ',
+        c => c,
+    }
+}
+
+pub fn quoted_like(written: &str, text: &str) -> Option<String> {
+    let is_mark = |c: &char| matches!(plain(*c), '\'' | '"');
+    let mut marks = written.chars().filter(is_mark);
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        out.push(if is_mark(&c) {
+            marks.next().filter(|mark| plain(*mark) == plain(c))?
+        } else {
+            c
+        });
+    }
+    marks.next().is_none().then_some(out)
 }
 
 fn lines(items: &[String]) -> String {
@@ -303,11 +343,25 @@ mod tests {
     }
 
     #[test]
-    fn contains_checks_both_texts() {
+    fn a_quote_is_looked_for_in_both_texts() {
         let c = context();
-        assert!(c.contains("map moved"));
-        assert!(!c.contains("lighthouse"));
-        assert!(!c.contains(""));
+        assert_eq!(c.as_written("map moved").as_deref(), Some("map moved"));
+        assert_eq!(c.as_written("Before.").as_deref(), Some("Before."));
+        assert_eq!(c.as_written("lighthouse"), None);
+        assert_eq!(c.as_written(""), None);
+    }
+
+    #[test]
+    fn a_quote_with_straight_marks_is_found_as_the_writer_typed_it() {
+        let mut c = context();
+        c.window = "É. “It’s here,” she said.".into();
+        let written = c.as_written("\"It's here,\" she").unwrap();
+        assert_eq!(written, "“It’s here,” she");
+        assert_eq!(
+            quoted_like(&written, "\"It's hear,\" she").as_deref(),
+            Some("“It’s hear,” she")
+        );
+        assert_eq!(quoted_like(&written, "\"Its here,\" she"), None);
     }
 
     #[test]

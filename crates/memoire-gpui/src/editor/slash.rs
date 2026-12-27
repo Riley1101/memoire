@@ -1,5 +1,6 @@
 //! The slash menu's vocabulary: what it offers, how a query picks from it, and
-//! the trigger that opens it. Items are the engine's commands; the view draws the list and runs the choice.
+//! the trigger that opens it. Items are the engine's commands; the view draws
+//! the list and runs the choice.
 
 use editor_core::{EditorCommand, MarkSet};
 

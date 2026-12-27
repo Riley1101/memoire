@@ -1,6 +1,7 @@
 //! The codex's sidebar, in the library's place as Settings has one: the way
-//! back (home, or the writing it was opened from), the binder whose codex shows, the overview, the page about the book, and every entry by kind
-//! with how often the writing names it.
+//! back (home, or the writing it was opened from), the binder whose codex shows,
+//! the overview, the page about the book, and every entry by kind with how often
+//! the writing names it.
 
 use gpui::{
     AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,

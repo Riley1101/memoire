@@ -1,9 +1,8 @@
 //! One-off jobs the UI asks for with a button: drafting what a codex sheet
 //! leaves empty from the passages that mention it, the same for the page about
-//! the whole book, and checking a scene
-//! against the sheets of what it names. Each answers in typed JSON. The
-//! companion's agents use the continuity check too, so the button and the
-//! story reader agree.
+//! the whole book, and checking a scene against the sheets of what it names.
+//! Each answers in typed JSON. The companion's agents use the continuity check
+//! too, so the button and the story reader agree.
 
 use memoire_core::codex::{Book, BookDraft, BookField, Continuity, Entity, Passage, SheetDraft};
 use memoire_core::codex::{book_message, continuity_message, draft_message};

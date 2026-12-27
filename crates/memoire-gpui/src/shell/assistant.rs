@@ -165,20 +165,29 @@ mod tests {
     use super::*;
     use gpui::TestAppContext;
 
-    #[gpui::test]
-    fn the_side_panel_button_closes_whichever_panel_is_open(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("One.md");
+    fn shell_on<'a>(
+        dir: &Path,
+        cx: &'a mut TestAppContext,
+    ) -> (PathBuf, Entity<Shell>, &'a mut gpui::VisualTestContext) {
+        let path = dir.join("One.md");
         std::fs::write(&path, "The map moved.").unwrap();
         cx.update(|cx| {
             cx.set_global(Store::default());
             theme::refresh(cx);
             crate::toast::init(cx);
+            crate::keymap::bind(cx);
             cx.set_global(Versions::load(None));
         });
-        let root = dir.path().to_path_buf();
+        let root = dir.to_path_buf();
         let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(Some(root), None, window, cx));
         cx.simulate_resize(gpui::size(px(1800.), px(900.)));
+        (path, shell, cx)
+    }
+
+    #[gpui::test]
+    fn the_side_panel_button_closes_whichever_panel_is_open(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, shell, cx) = shell_on(dir.path(), cx);
         shell.update_in(cx, |shell, window, cx| {
             shell.open(path, "One.md".into(), window, cx);
             let open = |shell: &Shell| (shell.scene.is_some(), shell.assistant_open);
@@ -216,18 +225,7 @@ mod tests {
     #[gpui::test]
     fn text_size_changes_where_the_cursor_is(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("One.md");
-        std::fs::write(&path, "The map moved.").unwrap();
-        cx.update(|cx| {
-            cx.set_global(Store::default());
-            theme::refresh(cx);
-            crate::toast::init(cx);
-            crate::keymap::bind(cx);
-            cx.set_global(Versions::load(None));
-        });
-        let root = dir.path().to_path_buf();
-        let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(Some(root), None, window, cx));
-        cx.simulate_resize(gpui::size(px(1800.), px(900.)));
+        let (path, shell, cx) = shell_on(dir.path(), cx);
         shell.update_in(cx, |shell, window, cx| {
             shell.open(path, "One.md".into(), window, cx);
             shell.toggle_assistant(window, cx);
@@ -258,18 +256,7 @@ mod tests {
     #[gpui::test]
     fn the_tabs_switch_back_and_forth_while_a_reply_comes_in(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("One.md");
-        std::fs::write(&path, "The map moved.").unwrap();
-        cx.update(|cx| {
-            cx.set_global(Store::default());
-            theme::refresh(cx);
-            crate::toast::init(cx);
-            crate::keymap::bind(cx);
-            cx.set_global(Versions::load(None));
-        });
-        let root = dir.path().to_path_buf();
-        let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(Some(root), None, window, cx));
-        cx.simulate_resize(gpui::size(px(1800.), px(900.)));
+        let (path, shell, cx) = shell_on(dir.path(), cx);
         shell.update_in(cx, |shell, window, cx| {
             shell.open(path, "One.md".into(), window, cx);
             shell.toggle_assistant(window, cx);
@@ -298,17 +285,7 @@ mod tests {
     #[gpui::test]
     fn a_new_writing_never_gets_what_was_said_about_a_deleted_one(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("One.md");
-        std::fs::write(&path, "The map moved.").unwrap();
-        cx.update(|cx| {
-            cx.set_global(Store::default());
-            theme::refresh(cx);
-            crate::toast::init(cx);
-            cx.set_global(Versions::load(None));
-        });
-        let root = dir.path().to_path_buf();
-        let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(Some(root), None, window, cx));
-        cx.simulate_resize(gpui::size(px(1800.), px(900.)));
+        let (path, shell, cx) = shell_on(dir.path(), cx);
         shell.update_in(cx, |shell, window, cx| {
             shell.open(path.clone(), "One.md".into(), window, cx);
             shell.toggle_assistant(window, cx);

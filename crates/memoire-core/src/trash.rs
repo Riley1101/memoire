@@ -233,10 +233,10 @@ pub fn restore(content_dir: &Path, id: &str) -> Result<String, FileError> {
         fs::create_dir_all(parent)?;
     }
 
+    crate::codex::unstash_book(content_dir, &restored, &entry_dir)?;
     if fs::rename(&source, &target).is_err() {
         copy_recursive(&source, &target)?;
     }
-    crate::codex::unstash_book(content_dir, &restored, &entry_dir)?;
     fs::remove_dir_all(&entry_dir)?;
     Ok(restored)
 }

@@ -200,6 +200,7 @@ impl WritingScreen {
     }
 
     #[cfg(not(feature = "desktop"))]
+    #[expect(clippy::unused_self, reason = "the web build has no notes to close")]
     fn close_note(&self, _: &mut Context<Self>) -> bool {
         false
     }

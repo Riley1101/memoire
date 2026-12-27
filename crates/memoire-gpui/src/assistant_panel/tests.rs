@@ -334,6 +334,10 @@ fn a_talk_is_there_after_a_restart_and_goes_with_the_next_question(cx: &mut Test
         assert!(!panel.has_earlier(cx), "its notes are still its own");
 
         panel.clear(cx);
+        assert!(panel.conversations.is_empty());
+        panel.put_back(cx);
+        assert_eq!(panel.conversations.len(), 1, "clearing can be undone");
+        panel.clear(cx);
         panel.name.clear();
         panel.show_writing("One.md".into(), &editor, &notes, cx);
         assert!(panel.conversations.is_empty());
@@ -503,6 +507,27 @@ fn the_snapshot_has_the_writing(cx: &mut TestAppContext) {
         assert_eq!(context.binder.as_deref(), Some("Novel"));
         assert_eq!(context.window, TEXT);
         assert!(context.selection.is_none());
+    });
+}
+
+#[gpui::test]
+fn what_the_companion_is_always_told_comes_before_what_is_named(cx: &mut TestAppContext) {
+    let (_, editor, _, cx) = open(cx);
+    let entry = |name: &str, pinned: bool| {
+        let path = format!("Novel/Codex/Characters/{name}.md");
+        let mut entry = memoire_core::codex::parse_entity(&path, "---\ntype: character\n---\n");
+        entry.name = name.into();
+        entry.pinned = pinned;
+        entry
+    };
+    let first = TEXT.split_whitespace().nth(1).unwrap();
+    editor.update(cx, |editor, cx| {
+        editor.set_codex(vec![entry(first, false), entry("Zzyzx", true)], cx);
+        let context = snapshot("Novel/One.md", editor);
+        let told: Vec<_> = context.codex.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(told, ["Zzyzx", first]);
+        assert_eq!(context.codex[0].kind, "character");
+        assert_eq!(context.sheets.len(), 1, "only what is named is checked");
     });
 }
 

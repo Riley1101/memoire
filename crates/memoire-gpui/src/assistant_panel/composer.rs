@@ -345,7 +345,7 @@ impl AssistantPanel {
         };
         head.when(!said.is_empty(), |card| card.child(said))
             .child(div().text_color(muted).child(format!(
-                "That text goes to {} through {which}, and counts toward your {} plan.",
+                "What it reads goes to {} through {which}, and counts toward your {} plan.",
                 which.maker(),
                 which.account()
             )))
@@ -363,7 +363,7 @@ impl AssistantPanel {
         let has_key = memoire_ai::provider::has_key();
         let ready = has_key || !self.key.read(cx).text().trim().is_empty();
         head.child(div().text_color(muted).child(format!(
-            "That text goes to OpenRouter, and you pay them for what you use. Your key stays {}.",
+            "What it reads goes to OpenRouter, and you pay them for what you use. Your key stays {}.",
             memoire_core::secret::PLACE
         )))
         .when(!has_key, |card| card.child(field_well(&self.key, theme)))

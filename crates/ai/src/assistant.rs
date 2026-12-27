@@ -17,8 +17,8 @@
 //! restart just carries on. The passages looked up on the way aren't sent again.
 //!
 //! Claude Code and OpenAI Codex run their turns themselves ([`crate::local`]);
-//! they are given the same page, tools and earlier turns, so the talk goes on when the writer
-//! changes who answers.
+//! they are given the same page, tools and earlier turns, so the talk goes on
+//! when the writer changes who answers.
 //!
 //! What a run used is sent once, just before it ends ([`crate::usage`]). Where
 //! that is kept is opened when a run starts, not before.
@@ -237,68 +237,79 @@ struct Job {
     tx: UnboundedSender<AgentEvent>,
 }
 
+struct Ready {
+    mode: Mode,
+    message: String,
+    earlier: Vec<Turn>,
+    env: ToolEnv,
+    quiet: Duration,
+}
+
 impl Job {
-    async fn run_local(self, local: Local, program: &Path) -> std::result::Result<(), Failure> {
-        let AgentRequest {
-            mode,
-            message,
-            context,
-            earlier,
-        } = self.request;
+    async fn prepare(self) -> Ready {
+        let mode = self.request.mode;
         let index = match self.library.filter(|_| agents::toolbox(mode).recall) {
             Some(library) => synced(library).await,
             None => None,
         };
-        let model = self.settings.model.clone();
+        Ready {
+            mode,
+            message: self.request.message,
+            earlier: recent(&self.request.earlier),
+            env: ToolEnv {
+                events: self.tx,
+                context: Arc::new(self.request.context),
+                index,
+                settings: self.settings,
+                meter: self.meter,
+            },
+            quiet: self.quiet,
+        }
+    }
+
+    async fn run_local(self, local: Local, program: &Path) -> std::result::Result<(), Failure> {
+        let Ready {
+            mode,
+            message,
+            earlier,
+            env,
+            quiet,
+        } = self.prepare().await;
+        let (events, meter) = (env.events.clone(), env.meter.clone());
+        let model = env.settings.model.clone();
         let message = Message {
             program,
             model: &model,
             system: &agents::instruction(mode),
-            context: context.render(mode),
-            earlier: recent(&earlier),
+            context: env.context.render(mode),
+            earlier,
             text: message,
-            quiet: self.quiet,
-        };
-        let env = ToolEnv {
-            events: self.tx.clone(),
-            context: Arc::new(context),
-            index,
-            settings: self.settings,
-            meter: self.meter.clone(),
+            quiet,
         };
         let author = agents::author(mode);
         let tools = agents::tools(mode, env);
         let heard = |text: &str| {
-            let _ = self.tx.unbounded_send(AgentEvent::Text {
+            let _ = events.unbounded_send(AgentEvent::Text {
                 author: author.clone(),
                 delta: text.to_string(),
             });
         };
         match local {
-            Local::Claude => claude::talk::say(message, tools, &self.meter, heard).await?,
-            Local::Codex => codex_cli::talk::say(message, tools, &self.meter, heard).await?,
+            Local::Claude => claude::talk::say(message, tools, &meter, heard).await?,
+            Local::Codex => codex_cli::talk::say(message, tools, &meter, heard).await?,
         };
         Ok(())
     }
 
     async fn run(self, model: Arc<dyn Llm>) -> Result<()> {
-        let AgentRequest {
+        let Ready {
             mode,
             message,
-            context,
             earlier,
-        } = self.request;
-        let index = match self.library.filter(|_| agents::toolbox(mode).recall) {
-            Some(library) => synced(library).await,
-            None => None,
-        };
-        let env = ToolEnv {
-            events: self.tx.clone(),
-            context: Arc::new(context),
-            index,
-            settings: self.settings,
-            meter: self.meter,
-        };
+            env,
+            quiet,
+        } = self.prepare().await;
+        let events = env.events.clone();
         let agent = agents::build(mode, model, env)?;
 
         let sessions = Arc::new(InMemorySessionService::new());
@@ -311,7 +322,7 @@ impl Job {
                 state: HashMap::new(),
             })
             .await?;
-        for (n, turn) in recent(&earlier).into_iter().enumerate() {
+        for (n, turn) in earlier.into_iter().enumerate() {
             let turns = [
                 (USER_ROLE, "user", turn.asked),
                 (agent.name(), "model", turn.answered),
@@ -338,7 +349,7 @@ impl Job {
             .await?;
         let mut deltas = EventTextDeltas::default();
         loop {
-            let next = tokio::time::timeout(self.quiet, stream.next()).await;
+            let next = tokio::time::timeout(quiet, stream.next()).await;
             let Some(event) = next.map_err(|_| went_quiet())? else {
                 break;
             };
@@ -352,7 +363,7 @@ impl Job {
             };
             for text in content.parts.iter().filter_map(|p| p.text()) {
                 if !text.is_empty() {
-                    let _ = self.tx.unbounded_send(AgentEvent::Text {
+                    let _ = events.unbounded_send(AgentEvent::Text {
                         author: event.author.clone(),
                         delta: text.to_string(),
                     });
@@ -499,6 +510,25 @@ mod tests {
         let summary = store.summary(0, 0).unwrap();
         assert_eq!(&summary.all, run);
         assert_eq!(summary.jobs[0].runs, 1);
+    }
+
+    #[test]
+    fn a_fix_keeps_the_curly_marks_the_writer_typed() {
+        let model = Arc::new(ScriptedLlm::new(
+            "scripted",
+            vec![
+                fix("\"Their's a map\"", "\"There's a map\""),
+                ScriptedResponse::text("One slip."),
+            ],
+        ));
+        let mut asked = request(Mode::Proofread, "Proofread this.");
+        asked.context.window = "“Their’s a map” he said.".into();
+        let events = collect(Assistant::default().start(Ok(model), settings(), asked));
+        let AgentEvent::Fix(fix) = &events[0] else {
+            panic!("{events:?}");
+        };
+        assert_eq!(fix.original, "“Their’s a map”");
+        assert_eq!(fix.replacement, "“There’s a map”");
     }
 
     #[test]

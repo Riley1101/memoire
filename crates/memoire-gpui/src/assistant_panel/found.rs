@@ -6,7 +6,6 @@ use super::talk::Reading;
 use super::*;
 use crate::companion::{fix_label, note_label};
 use crate::icons::IconName;
-use crate::open_notes::Note;
 use crate::ui::tb_btn;
 use gpui::MouseButton;
 
@@ -90,12 +89,16 @@ impl AssistantPanel {
         })
     }
 
-    pub(super) fn render_earlier(&self, theme: &Theme, cx: &Context<Self>) -> Option<AnyElement> {
-        let notes = self.notes.upgrade()?;
-        let notes = notes.read(cx);
-        let earlier: Vec<&Note> = notes
-            .shown(cx)
-            .into_iter()
+    pub(super) fn render_earlier(
+        &self,
+        notes: &OpenNotes,
+        shown: &[&Note],
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let earlier: Vec<&Note> = shown
+            .iter()
+            .copied()
             .filter(|note| !self.in_talk(note.reading))
             .collect();
         if earlier.is_empty() {
@@ -108,16 +111,14 @@ impl AssistantPanel {
     pub(super) fn render_reading(
         &self,
         reading: &Reading,
+        notes: &OpenNotes,
+        shown: &[&Note],
         theme: &Theme,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let Some(notes) = self.notes.upgrade() else {
-            return div().into_any_element();
-        };
-        let notes = notes.read(cx);
-        let open: Vec<&Note> = notes
-            .shown(cx)
-            .into_iter()
+        let open: Vec<&Note> = shown
+            .iter()
+            .copied()
             .filter(|note| note.reading == reading.id)
             .collect();
         let going = self
@@ -336,10 +337,12 @@ impl AssistantPanel {
             .child(actions)
     }
 
-    pub(super) fn render_strip(&self, theme: &Theme, cx: &Context<Self>) -> Option<AnyElement> {
-        let notes = self.notes.upgrade()?;
-        let notes = notes.read(cx);
-        let shown = notes.shown(cx);
+    pub(super) fn render_strip(
+        notes: &OpenNotes,
+        shown: &[&Note],
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         if shown.is_empty() {
             return None;
         }

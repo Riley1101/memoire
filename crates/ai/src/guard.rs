@@ -4,8 +4,13 @@
 //! format, and nothing more: a "fix" that rewrites the sentence is the
 //! companion writing for the writer. A fix passes when it changes only a few
 //! words, each of them only a little (a misspelling, "is" for "are", an added
-//! article), adds no sentence and keeps about the same length. Anything bigger
-//! is turned back, and the agent is told to leave a note instead.
+//! article), adds no sentence and keeps about the same length. One that leaves
+//! every letter in place ("alot", a comma splice, "Mr Smith") passes too, as
+//! only the spacing and punctuation move. Anything bigger is turned back, and
+//! the agent is told to leave a note instead.
+//!
+//! "Not" isn't among the small words that may come and go: with it a sentence
+//! says the opposite.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotMechanical {
@@ -39,7 +44,7 @@ const FUNCTION_WORDS: &[&str] = &[
     "a", "an", "the", "is", "are", "was", "were", "be", "been", "has", "have", "had", "do", "does",
     "did", "to", "of", "in", "on", "at", "for", "with", "by", "and", "or", "that", "which", "who",
     "whom", "it", "its", "it's", "their", "there", "they're", "than", "then", "your", "you're",
-    "whose", "who's", "not",
+    "whose", "who's",
 ];
 
 pub fn check_mechanical(original: &str, replacement: &str) -> Result<(), NotMechanical> {
@@ -48,6 +53,9 @@ pub fn check_mechanical(original: &str, replacement: &str) -> Result<(), NotMech
     }
     if original == replacement {
         return Err(NotMechanical::Unchanged);
+    }
+    if letters(original).eq(letters(replacement)) {
+        return Ok(());
     }
     if sentence_count(original) != sentence_count(replacement) {
         return Err(NotMechanical::SentencesChanged);
@@ -85,6 +93,12 @@ pub fn check_mechanical(original: &str, replacement: &str) -> Result<(), NotMech
         }
     }
     Ok(())
+}
+
+fn letters(text: &str) -> impl Iterator<Item = char> {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
 }
 
 fn is_function_word(word: &str) -> bool {
@@ -216,6 +230,24 @@ mod tests {
     #[test]
     fn punctuation_passes() {
         assert!(check_mechanical("However the map moved.", "However, the map moved.").is_ok());
+    }
+
+    #[test]
+    fn spacing_and_punctuation_alone_pass() {
+        for (was, with) in [
+            ("It happened alot.", "It happened a lot."),
+            ("She was dark haired.", "She was dark-haired."),
+            ("Mr Smith left.", "Mr. Smith left."),
+            ("It was dark, he ran.", "It was dark. He ran."),
+        ] {
+            assert_eq!(check_mechanical(was, with), Ok(()), "{was}");
+        }
+    }
+
+    #[test]
+    fn a_fix_cannot_say_the_opposite() {
+        assert!(check_mechanical("He was guilty.", "He was not guilty.").is_err());
+        assert!(check_mechanical("He was not guilty.", "He was guilty.").is_err());
     }
 
     #[test]

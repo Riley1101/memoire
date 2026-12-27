@@ -8,7 +8,8 @@
 //! them all up (`settings/usage.rs`).
 //!
 //! In a binder it also reads what the writer said about the book
-//! (`codex/book.rs`), or about this piece of it, fresh from its file for each message.
+//! (`codex/book.rs`), or about this piece of it, fresh from its file for each
+//! message.
 //!
 //! Its text has a size of its own, set in Settings or with the text size
 //! shortcuts while the cursor is in the panel; anywhere else those resize the
@@ -20,8 +21,8 @@
 //! again after a restart. It is saved when a message goes out and when its reply
 //! ends. Notes that arrive while their writing is closed wait
 //! for it to be opened again. A message not sent yet waits for its writing too.
-//! Turning AI off or removing the key stops every
-//! run at once.
+//! A cleared conversation can be put back for as long as the toast is up.
+//! Turning AI off or removing the key stops every run at once.
 
 mod composer;
 mod found;
@@ -44,7 +45,7 @@ use std::path::PathBuf;
 use crate::actions::{LargerText, ResetText, SmallerText};
 use crate::companion::{self, AROUND_CARET, preview, snapshot};
 use crate::editor::{EditorView, Saved};
-use crate::open_notes::{self, Added, OpenNotes};
+use crate::open_notes::{self, Added, Note, OpenNotes};
 use crate::theme::{self, Theme};
 use crate::toast::{self, Toast};
 use crate::ui::field::{FieldEvent, TextField};
@@ -81,6 +82,7 @@ pub struct AssistantPanel {
     editor: WeakEntity<EditorView>,
     notes: WeakEntity<OpenNotes>,
     conversations: HashMap<String, Conversation>,
+    cleared: Option<(String, Conversation)>,
     drafts: HashMap<String, Draft>,
     reader: Option<Mode>,
     guess: Mode,
@@ -144,6 +146,7 @@ impl AssistantPanel {
             editor: WeakEntity::new_invalid(),
             notes: WeakEntity::new_invalid(),
             conversations: HashMap::new(),
+            cleared: None,
             drafts: HashMap::new(),
             reader: None,
             guess: Mode::Story,
@@ -505,6 +508,11 @@ impl AssistantPanel {
             .into_iter()
             .map(|(name, conversation)| (follow(&name).unwrap_or(name), conversation))
             .collect();
+        if let Some((name, _)) = &mut self.cleared
+            && let Some(new) = follow(name)
+        {
+            *name = new;
+        }
         if let Some(name) = follow(&self.name) {
             self.name = name;
         }
@@ -520,11 +528,38 @@ impl AssistantPanel {
     }
 
     fn clear(&mut self, cx: &mut Context<Self>) {
-        self.conversations.remove(&self.name);
+        let Some(conversation) = self.conversations.remove(&self.name) else {
+            return;
+        };
+        self.cleared = Some((self.name.clone(), conversation));
         self.hovered = None;
         self.topic = None;
         self.keep(&self.name, cx);
         self.placeholder(cx);
+        let panel = cx.weak_entity();
+        toast::show(
+            Toast::success("Conversation cleared").action("Undo", move |_, cx| {
+                panel.update(cx, Self::put_back).ok();
+            }),
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn put_back(&mut self, cx: &mut Context<Self>) {
+        let Some((name, conversation)) = self.cleared.take() else {
+            return;
+        };
+        if self.conversations.contains_key(&name) {
+            toast::show(
+                Toast::error("You've already started a new conversation"),
+                cx,
+            );
+            return;
+        }
+        self.conversations.insert(name.clone(), conversation);
+        self.keep(&name, cx);
+        self.scroll.scroll_to_bottom();
         cx.notify();
     }
 
@@ -589,7 +624,10 @@ impl Render for AssistantPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme::theme(cx);
         let ready = crate::ai::available(cx);
-        let blocks = self.render_talk(&theme, cx);
+        let notes = self.notes.upgrade();
+        let notes = notes.as_ref().map(|notes| notes.read(cx));
+        let shown = notes.map(|notes| notes.shown(cx)).unwrap_or_default();
+        let blocks = self.render_talk(notes, &shown, &theme, cx);
         let empty = blocks.is_empty();
         let muted = theme.colors().muted_foreground;
         let untold = self
@@ -604,7 +642,7 @@ impl Render for AssistantPanel {
                 )
             })
             .flatten();
-        let strip = self.render_strip(&theme, cx);
+        let strip = notes.and_then(|notes| Self::render_strip(notes, &shown, &theme, cx));
         let stripped = strip.is_some();
         div()
             .id("assistant-panel")

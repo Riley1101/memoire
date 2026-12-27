@@ -13,7 +13,7 @@ pub enum EntityKind {
 }
 
 impl EntityKind {
-    pub(super) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             EntityKind::Character => "character",
             EntityKind::Location => "location",

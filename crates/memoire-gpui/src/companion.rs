@@ -1,9 +1,11 @@
 //! What the companion's panel is built from: the companion itself, the
-//! snapshot of the writing a request goes with, which reader suits a writing
+//! snapshot of the writing a request goes with (the codex entries always told
+//! come first, then those the writing names), which reader suits a writing
 //! and what it is asked, the names of the kinds of note, and what to say when
 //! a request fails.
 
 use gpui::App;
+use memoire_ai::context::SELECTION_LIMIT;
 use memoire_ai::index::Index;
 use memoire_ai::provider::Settings;
 use memoire_ai::usage::UsageStore;
@@ -16,7 +18,6 @@ use std::sync::LazyLock;
 use crate::editor::EditorView;
 
 pub const AROUND_CARET: usize = 9_000;
-const SELECTION_LIMIT: usize = 12_000;
 const PREVIEW_CHARS: usize = 160;
 
 pub const KEYS_URL: &str = "https://openrouter.ai/keys";
@@ -92,7 +93,7 @@ pub fn explain(problem: Problem, message: &str) -> (&'static str, String) {
             "Couldn't reach OpenAI",
             "Check your internet connection, then try again.".into(),
         ),
-        Problem::Other => ("The reading stopped", preview(message)),
+        Problem::Other => ("The companion stopped", preview(message)),
     }
 }
 
@@ -149,7 +150,13 @@ pub fn craft(editor: &EditorView) -> Mode {
 }
 
 pub fn snapshot(name: &str, editor: &EditorView) -> WritingContext {
-    let entries = editor.named_entries();
+    let named = editor.named_entries();
+    let mut told = editor.pinned_entries();
+    for (entry, _) in named.iter() {
+        if !told.iter().any(|pinned| pinned.path == entry.path) {
+            told.push(entry.clone());
+        }
+    }
     WritingContext {
         writing_id: name.to_string(),
         title: memoire_core::name::title(name).to_string(),
@@ -157,15 +164,15 @@ pub fn snapshot(name: &str, editor: &EditorView) -> WritingContext {
         selection: editor.selected_text().map(|text| Selection { text }),
         window: editor.text_around_caret(AROUND_CARET),
         synopsis: Some(editor.meta().get("synopsis").to_string()).filter(|s| !s.is_empty()),
-        codex: entries
-            .iter()
-            .map(|(entry, _)| CodexEntry {
-                name: entry.name.clone(),
-                kind: format!("{:?}", entry.kind).to_lowercase(),
-                summary: entry.summary.clone(),
+        codex: told
+            .into_iter()
+            .map(|entry| CodexEntry {
+                name: entry.name,
+                kind: entry.kind.as_str().to_string(),
+                summary: entry.summary,
             })
             .collect(),
-        sheets: entries.iter().map(|(entry, _)| entry.clone()).collect(),
+        sheets: named.iter().map(|(entry, _)| entry.clone()).collect(),
         ..WritingContext::default()
     }
 }
@@ -173,11 +180,9 @@ pub fn snapshot(name: &str, editor: &EditorView) -> WritingContext {
 pub fn scope(editor: &EditorView) -> String {
     match editor.selection_word_count() {
         0 if editor.plain_text().len() <= AROUND_CARET => "Reads the whole writing".into(),
-        0 => "Reads the text around your caret".into(),
+        0 => "Reads the text around your cursor".into(),
         words => {
-            let long = editor
-                .selected_text()
-                .is_some_and(|text| text.chars().count() > SELECTION_LIMIT);
+            let long = editor.selection_bytes() > SELECTION_LIMIT;
             let unit = if words == 1 { "word" } else { "words" };
             if long {
                 format!("Reads the start of your selection ({words} {unit} is too long)")
