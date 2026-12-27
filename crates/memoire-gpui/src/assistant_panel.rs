@@ -7,6 +7,10 @@
 //! In a binder it also reads what the writer said about the book
 //! (`codex/book.rs`), fresh from its file for each message.
 //!
+//! Its text has a size of its own, set in Settings or with the text size
+//! shortcuts while the cursor is in the panel; anywhere else those resize the
+//! writing.
+//!
 //! The shell keeps one panel for the whole window. Each writing has its own
 //! conversation, which carries on while another writing is open and lasts
 //! until the app quits. Notes that arrive while their writing is closed wait
@@ -30,6 +34,7 @@ use memoire_core::codex::{self, Book};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use crate::actions::{LargerText, ResetText, SmallerText};
 use crate::companion::{self, AROUND_CARET, preview, snapshot};
 use crate::editor::{EditorView, Saved};
 use crate::open_notes::{Added, OpenNotes};
@@ -409,6 +414,15 @@ impl AssistantPanel {
         cx.notify();
     }
 
+    fn resize_text(&mut self, resize: impl FnOnce(&mut App), cx: &mut Context<Self>) {
+        let left = self.scroll.max_offset().y + self.scroll.offset().y;
+        resize(cx);
+        if left <= px(NEAR_BOTTOM) {
+            self.scroll.scroll_to_bottom();
+        }
+        cx.notify();
+    }
+
     fn turn_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.key.read(cx).text().trim().to_string();
         if !key.is_empty() {
@@ -464,6 +478,17 @@ impl Render for AssistantPanel {
         let stripped = strip.is_some();
         div()
             .id("assistant-panel")
+            .on_action(cx.listener(|panel, _: &LargerText, _, cx| {
+                panel.resize_text(|cx| theme::step_companion_size(1., cx), cx);
+            }))
+            .on_action(cx.listener(|panel, _: &SmallerText, _, cx| {
+                panel.resize_text(|cx| theme::step_companion_size(-1., cx), cx);
+            }))
+            .on_action(cx.listener(|panel, _: &ResetText, _, cx| {
+                panel.resize_text(theme::reset_companion_size, cx);
+            }))
+            .text_size(theme.companion_px(13.))
+            .line_height(theme.companion_px(18.))
             .size_full()
             .flex()
             .flex_col()
@@ -491,7 +516,7 @@ impl Render for AssistantPanel {
                                 .gap(px(6.))
                                 .child(
                                     div()
-                                        .text_size(px(15.))
+                                        .text_size(theme.companion_px(15.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child("What are you working out?"),
                                 )

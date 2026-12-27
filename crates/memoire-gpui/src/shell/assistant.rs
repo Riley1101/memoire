@@ -181,6 +181,48 @@ mod tests {
     }
 
     #[gpui::test]
+    fn text_size_changes_where_the_cursor_is(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("One.md");
+        std::fs::write(&path, "The map moved.").unwrap();
+        cx.update(|cx| {
+            cx.set_global(Store::default());
+            theme::refresh(cx);
+            crate::toast::init(cx);
+            crate::keymap::bind(cx);
+            cx.set_global(Versions::load(None));
+        });
+        let root = dir.path().to_path_buf();
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(Some(root), None, window, cx));
+        cx.simulate_resize(gpui::size(px(1800.), px(900.)));
+        shell.update_in(cx, |shell, window, cx| {
+            shell.open(path, "One.md".into(), window, cx);
+            shell.toggle_assistant(window, cx);
+        });
+        cx.run_until_parked();
+        let sizes = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let theme = theme::theme(cx);
+                (theme.font_size, theme.companion_size)
+            })
+        };
+        let (page, talk) = sizes(cx);
+        cx.dispatch_action(LargerText);
+        assert_eq!(sizes(cx), (page, talk + 1.));
+        for _ in 0..30 {
+            cx.dispatch_action(LargerText);
+        }
+        assert_eq!(sizes(cx), (page, theme::COMPANION_SIZES.1));
+        cx.dispatch_action(ResetText);
+        assert_eq!(sizes(cx), (page, talk));
+
+        shell.update_in(cx, |shell, window, cx| shell.focus(window, cx));
+        cx.run_until_parked();
+        cx.dispatch_action(LargerText);
+        assert_eq!(sizes(cx), (page + 2., talk));
+    }
+
+    #[gpui::test]
     fn the_tabs_switch_back_and_forth_while_a_reply_comes_in(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("One.md");

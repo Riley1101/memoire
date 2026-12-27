@@ -134,7 +134,7 @@ impl AssistantPanel {
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .text_size(px(12.))
+                .text_size(theme.companion_px(12.))
                 .text_color(muted)
                 .child(
                     div()
@@ -196,8 +196,8 @@ impl AssistantPanel {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(12.))
-                                    .line_height(px(16.))
+                                    .text_size(theme.companion_px(12.))
+                                    .line_height(theme.companion_px(16.))
                                     .text_color(muted)
                                     .child(scope)
                                     .children(told),
@@ -229,7 +229,7 @@ impl AssistantPanel {
             .gap(px(10.))
             .child(
                 div()
-                    .text_size(px(15.))
+                    .text_size(theme.companion_px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Turn on the companion"),
             )

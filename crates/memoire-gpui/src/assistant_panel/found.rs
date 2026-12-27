@@ -159,7 +159,7 @@ impl AssistantPanel {
                     .gap(px(8.))
                     .px(px(11.))
                     .py(px(8.))
-                    .text_size(px(12.))
+                    .text_size(theme.companion_px(12.))
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -238,7 +238,7 @@ impl AssistantPanel {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(12.))
+                    .text_size(theme.companion_px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c.primary)
                     .child(label(&note.remark)),
@@ -313,7 +313,7 @@ impl AssistantPanel {
                 div()
                     .id(("note-fold", id))
                     .cursor_pointer()
-                    .text_size(px(12.))
+                    .text_size(theme.companion_px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c.primary)
                     .child(label(&note.remark))
@@ -326,7 +326,7 @@ impl AssistantPanel {
             .when(changed, |note| {
                 note.child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(theme.companion_px(12.))
                         .text_color(muted)
                         .child("You've changed these words since."),
                 )
@@ -369,7 +369,7 @@ impl AssistantPanel {
                 .py(px(3.))
                 .flex()
                 .items_center()
-                .text_size(px(12.))
+                .text_size(theme.companion_px(12.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(div().flex_1().child(count))
                 .child(step(

@@ -101,6 +101,7 @@ pub struct Theme {
     pub density: Density,
     pub page_width: PageWidth,
     pub font_size: f32,
+    pub companion_size: f32,
     pub indented: bool,
 }
 
@@ -113,6 +114,7 @@ impl Default for Theme {
             density: Density::default(),
             page_width: PageWidth::default(),
             font_size: 20.,
+            companion_size: COMPANION_SIZE,
             indented: false,
         }
     }
@@ -153,6 +155,13 @@ impl Theme {
             .get(key::FONT_SIZE)
             .and_then(|s| s.parse::<f32>().ok())
             .unwrap_or(density.font_size());
+        let companion_size = store
+            .get(key::COMPANION_SIZE)
+            .and_then(|s| s.parse::<f32>().ok())
+            .filter(|size| size.is_finite())
+            .map_or(COMPANION_SIZE, |size| {
+                size.clamp(COMPANION_SIZES.0, COMPANION_SIZES.1)
+            });
         let indented = store.object(key::WRITING).get("paragraphStyle")
             == Some(&serde_json::Value::from("indented"));
         Self {
@@ -162,6 +171,7 @@ impl Theme {
             density,
             page_width: PageWidth::from_store(store),
             font_size,
+            companion_size,
             indented,
         }
     }
@@ -210,6 +220,10 @@ impl Theme {
         tokens::layout(self.flavour, self.density)
     }
 
+    pub fn companion_px(&self, at_usual_size: f32) -> gpui::Pixels {
+        gpui::px((at_usual_size * self.companion_size / COMPANION_SIZE).round())
+    }
+
     pub fn rem(&self) -> f32 {
         match self.density {
             Density::Default => 18.,
@@ -228,6 +242,8 @@ pub fn refresh(cx: &mut App) {
 }
 
 const FONT_SIZES: (f32, f32) = (12., 40.);
+const COMPANION_SIZE: f32 = 13.;
+pub const COMPANION_SIZES: (f32, f32) = (11., 24.);
 
 pub fn step_font_size(delta: f32, cx: &mut App) {
     let size = (theme(cx).font_size + delta).clamp(FONT_SIZES.0, FONT_SIZES.1);
@@ -240,6 +256,21 @@ pub fn reset_font_size(cx: &mut App) {
     let size = theme(cx).density.font_size();
     cx.global_mut::<Store>()
         .set(key::FONT_SIZE, size.to_string());
+    refresh(cx);
+}
+
+pub fn step_companion_size(delta: f32, cx: &mut App) {
+    set_companion_size(theme(cx).companion_size + delta, cx);
+}
+
+pub fn reset_companion_size(cx: &mut App) {
+    set_companion_size(COMPANION_SIZE, cx);
+}
+
+fn set_companion_size(size: f32, cx: &mut App) {
+    let size = size.clamp(COMPANION_SIZES.0, COMPANION_SIZES.1);
+    cx.global_mut::<Store>()
+        .set(key::COMPANION_SIZE, size.to_string());
     refresh(cx);
 }
 

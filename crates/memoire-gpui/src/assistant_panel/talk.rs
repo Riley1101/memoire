@@ -233,7 +233,7 @@ impl AssistantPanel {
                         .cursor_pointer()
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(theme.companion_px(12.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(place),
                         )
@@ -270,14 +270,14 @@ impl AssistantPanel {
                     .bg(gpui::Hsla::from(c.primary).opacity(0.13))
                     .children(label.map(|label| {
                         div()
-                            .text_size(px(12.))
+                            .text_size(theme.companion_px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c.primary)
                             .child(label)
                     }))
                     .children(request.topic.as_ref().map(|topic| {
                         div()
-                            .text_size(px(12.))
+                            .text_size(theme.companion_px(12.))
                             .text_color(c.muted_foreground)
                             .child(topic.quote())
                     }))

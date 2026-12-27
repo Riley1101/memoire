@@ -59,6 +59,31 @@ impl SettingsScreen {
                 screen.with_sync(cx, |sync, cx| sync.set_ai_enabled(!enabled, cx));
             }));
 
+        let size = theme.companion_size;
+        let (smallest, largest) = theme::COMPANION_SIZES;
+        let step = |id: &'static str, glyph: IconName, by: f32, can: bool| {
+            button(id, Some(glyph), "", ButtonKind::Secondary, can, theme)
+                .w(px(28.))
+                .px(px(0.))
+                .gap(px(0.))
+                .when(can, |b| {
+                    b.on_click(move |_, _, cx| theme::step_companion_size(by, cx))
+                })
+        };
+        let sizes = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .child(step(
+                "companion-smaller",
+                IconName::Minus,
+                -1.,
+                size > smallest,
+            ))
+            .child(div().w(px(24.)).text_center().child(size.to_string()))
+            .child(step("companion-larger", IconName::Plus, 1., size < largest));
+
         let status = if has_key {
             format!("A key is saved {PLACE}. Paste a new one to replace it.")
         } else {
@@ -95,7 +120,8 @@ impl SettingsScreen {
             group_head(theme, "Companion").into_any_element(),
             inset_group(
                 theme,
-                [inset_row(theme)
+                [
+                    inset_row(theme)
                     .child(row_label(
                         theme,
                         "Use AI",
@@ -107,7 +133,19 @@ impl SettingsScreen {
                         ),
                     ))
                     .child(toggle)
-                    .into_any_element()],
+                    .into_any_element(),
+                    inset_row(theme)
+                        .child(row_label(
+                            theme,
+                            "Text size",
+                            Some(
+                                "For the companion's side panel. The text size shortcuts \
+                                 change it too, while the cursor is in its message box.",
+                            ),
+                        ))
+                        .child(sizes)
+                        .into_any_element(),
+                ],
             )
             .into_any_element(),
             group_head(theme, "OpenRouter").into_any_element(),
