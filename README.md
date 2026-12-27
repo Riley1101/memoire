@@ -184,8 +184,8 @@ turn on GitHub or Dropbox sync, or the companion.
 
 With the companion on, what you ask it to read, the text around it and what it
 looks up in your library go to OpenRouter, to Anthropic if it runs on Claude
-Code, or to OpenAI if it runs on OpenAI Codex. Your conversations and its notes are kept on your computer, unencrypted, in
-`~/.memorie/notes.db`; they aren't synced.
+Code, or to OpenAI if it runs on OpenAI Codex. Your conversations and its notes are
+kept on your computer, unencrypted, in `~/.memorie/notes.db`; they aren't synced.
 
 ## Feedback
 

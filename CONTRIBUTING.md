@@ -43,8 +43,8 @@ an encrypted file (see `crates/memoire-core/src/secret.rs`).
 
 ```sh
 cargo fmt
-cargo clippy -p memoire-gpui -p memoire-core -p editor-core --all-targets
-cargo test -p memoire-gpui -p memoire-core -p editor-core
+cargo clippy -p memoire-gpui -p memoire-core -p memoire-ai -p editor-core --all-targets
+cargo test -p memoire-gpui -p memoire-core -p memoire-ai -p editor-core
 ```
 
 ## How the code is laid out
@@ -53,6 +53,7 @@ cargo test -p memoire-gpui -p memoire-core -p editor-core
 crates/
   editor-core/    the document engine: model, commands, history, Markdown
   memoire-core/   the library, version history, codex, search, import, export, sync
+  ai/             the companion: prompts, tools, providers, what it costs
   memoire-gpui/   the app: screens, editor view, theme, updater
   web/            the app in a web page (WebAssembly)
 vendor/           patched GPUI crates; see vendor/README.md
@@ -63,7 +64,8 @@ Two conventions worth knowing before you write anything:
 
 - **Colours come from the theme** (`crates/memoire-gpui/src/theme/`). Do not hardcode colour
   values in a screen: it will look wrong in another flavour or in dark mode.
-- **The core has no UI in it.** `editor-core` and `memoire-core` don't depend on GPUI.
+- **The core has no UI in it.** `editor-core`, `memoire-core` and
+  `memoire-ai` don't depend on GPUI.
 
 Icons are generated: add the Lucide name to `scripts/gpui-icons/names.txt` and follow the
 usage note in `scripts/gpui-icons/generate.py`.
