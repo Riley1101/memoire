@@ -3,6 +3,10 @@
 //! skipped, a note replied to or marked done, and what is left open is there
 //! again after a restart. The companion's panel draws them
 //! (`assistant_panel.rs`).
+//!
+//! The notes on a deleted writing are kept under its name in the trash, so a
+//! new writing with the old name doesn't get them, and go when it is gone for
+//! good.
 
 use editor_core::Position;
 use gpui::{App, Context, Entity, EventEmitter, Global, Subscription};
@@ -74,6 +78,21 @@ pub fn renamed(from: &str, to: &str, folder: bool, cx: &App) {
         && let Err(error) = store.rename(from, to, folder)
     {
         eprintln!("The companion's notes on {from} didn't follow its new name: {error}");
+    }
+}
+
+pub fn tidy(content_dir: &std::path::Path, cx: &App) {
+    use memoire_core::trash::{self, TRASH_DIR};
+    let (Some(Saves(store)), Ok(entries)) = (cx.try_global::<Saves>(), trash::list(content_dir))
+    else {
+        return;
+    };
+    let kept = |name: &str| match name.split('/').collect::<Vec<_>>()[..] {
+        [TRASH_DIR, id, ..] => entries.iter().any(|entry| entry.id == id),
+        _ => true,
+    };
+    if let Err(error) = store.retain(kept) {
+        eprintln!("The companion's notes on deleted writings weren't cleared: {error}");
     }
 }
 

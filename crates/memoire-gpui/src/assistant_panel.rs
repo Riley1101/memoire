@@ -17,7 +17,8 @@
 //! The shell keeps one panel for the whole window. Each writing has its own
 //! conversation, which carries on while another writing is open and lasts
 //! until the app quits. Notes that arrive while their writing is closed wait
-//! for it to be opened again. Turning AI off or removing the key stops every
+//! for it to be opened again. A message not sent yet waits for its writing too.
+//! Turning AI off or removing the key stops every
 //! run at once.
 
 mod composer;
@@ -55,6 +56,20 @@ pub enum AssistantEvent {
     Leave,
 }
 
+struct Draft {
+    text: String,
+    topic: Option<Topic>,
+    reader: Option<Mode>,
+}
+
+fn followed(name: &str, from: &str, to: &str, folder: bool) -> Option<String> {
+    if !folder {
+        return (name == from).then(|| to.to_string());
+    }
+    let rest = name.strip_prefix(from)?;
+    rest.starts_with('/').then(|| format!("{to}{rest}"))
+}
+
 pub struct AssistantPanel {
     assistant: Assistant,
     content_dir: Option<PathBuf>,
@@ -63,6 +78,7 @@ pub struct AssistantPanel {
     editor: WeakEntity<EditorView>,
     notes: WeakEntity<OpenNotes>,
     conversations: HashMap<String, Conversation>,
+    drafts: HashMap<String, Draft>,
     reader: Option<Mode>,
     guess: Mode,
     all_readers: bool,
@@ -121,6 +137,7 @@ impl AssistantPanel {
             editor: WeakEntity::new_invalid(),
             notes: WeakEntity::new_invalid(),
             conversations: HashMap::new(),
+            drafts: HashMap::new(),
             reader: None,
             guess: Mode::Story,
             all_readers: false,
@@ -148,10 +165,8 @@ impl AssistantPanel {
             return;
         }
         if self.name != name {
-            self.field.update(cx, |field, cx| field.set_text("", cx));
-            self.topic = None;
+            self.swap_draft(&name, cx);
             self.hovered = None;
-            self.pick(None, cx);
         }
         self.name = name;
         self.editor = editor.downgrade();
@@ -176,6 +191,27 @@ impl AssistantPanel {
         self.scroll.scroll_to_bottom();
         self.show_lit(cx);
         cx.notify();
+    }
+
+    fn swap_draft(&mut self, next: &str, cx: &mut Context<Self>) {
+        let text = self.field.read(cx).text().to_string();
+        let (topic, reader) = (self.topic.take(), self.reader.take());
+        if !text.trim().is_empty() {
+            let draft = Draft {
+                text,
+                topic,
+                reader,
+            };
+            self.drafts.insert(self.name.clone(), draft);
+        }
+        let draft = self.drafts.remove(next);
+        let (text, topic, reader) = draft.map_or_else(Default::default, |draft| {
+            (draft.text, draft.topic, draft.reader)
+        });
+        self.field.update(cx, |field, cx| field.set_text(&text, cx));
+        self.pick(reader, cx);
+        self.topic = topic;
+        self.placeholder(cx);
     }
 
     fn read_book(&mut self, writing: &str) {
@@ -387,14 +423,24 @@ impl AssistantPanel {
         cx.notify();
     }
 
+    pub fn stop_inside(&mut self, path: &str, folder: bool) {
+        self.conversations
+            .iter_mut()
+            .filter(|(name, _)| followed(name, path, "", folder).is_some())
+            .for_each(|(_, conversation)| conversation.stop());
+    }
+
     pub fn renamed(&mut self, from: &str, to: &str, folder: bool) {
-        let follow = |name: &str| {
-            if !folder {
-                return (name == from).then(|| to.to_string());
+        let follow = |name: &str| followed(name, from, to, folder);
+        for name in self.conversations.keys() {
+            if let Some(new) = follow(name) {
+                self.assistant.rename(name, &new);
             }
-            let rest = name.strip_prefix(from)?;
-            rest.starts_with('/').then(|| format!("{to}{rest}"))
-        };
+        }
+        self.drafts = std::mem::take(&mut self.drafts)
+            .into_iter()
+            .map(|(name, draft)| (follow(&name).unwrap_or(name), draft))
+            .collect();
         self.conversations = std::mem::take(&mut self.conversations)
             .into_iter()
             .map(|(name, conversation)| (follow(&name).unwrap_or(name), conversation))

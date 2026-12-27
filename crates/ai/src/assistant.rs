@@ -15,7 +15,8 @@
 //! follow-up about the same chapter carries on where it left off. It's kept in
 //! memory for now: a restart starts afresh. A run that fails or is stopped
 //! part-way forgets its conversation, since it may end in a tool call nothing
-//! answered, which a provider would refuse next time.
+//! answered, which a provider would refuse next time. When a writing is renamed
+//! its conversation goes along, so a new writing with the old name starts clean.
 //!
 //! What a run used is sent once, just before it ends ([`crate::usage`]). Where
 //! that is kept is opened when a run starts, not before.
@@ -87,6 +88,15 @@ impl Sessions {
         let id = known.unwrap_or_else(|| SessionId::generate().to_string());
         ids.insert(key, id.clone());
         Session { id, new }
+    }
+
+    fn rename(&self, from: &str, to: &str) {
+        let mut ids = self.lock();
+        for mode in Mode::ALL {
+            if let Some(id) = ids.remove(&(from.to_string(), mode)) {
+                ids.insert((to.to_string(), mode), id);
+            }
+        }
     }
 
     fn forget(&self, gone: impl Fn(&SessionKey, &str) -> bool) {
@@ -240,6 +250,10 @@ impl Assistant {
             finished: false,
             ended: false,
         }
+    }
+
+    pub fn rename(&self, from: &str, to: &str) {
+        self.sessions.rename(from, to);
     }
 
     pub fn forget(&self, writing_id: &str) {
@@ -550,6 +564,31 @@ mod tests {
             .collect();
         assert!(seen[1].contains("alpha") && seen[1].contains("First."));
         assert!(!seen[2].contains("alpha"));
+    }
+
+    #[test]
+    fn a_renamed_writing_keeps_its_talk_and_a_new_one_starts_clean() {
+        let model = Arc::new(ScriptedLlm::new(
+            "scripted",
+            Vec::from(["First.", "Second.", "Third."].map(ScriptedResponse::text)),
+        ));
+        let assistant = Assistant::default();
+        let ask = |writing: &str, message: &str| {
+            let mut request = request(Mode::Chat, message);
+            request.context.writing_id = writing.into();
+            collect(assistant.start(Ok(model.clone()), settings(), request));
+        };
+        ask("Untitled.md", "alpha");
+        assistant.rename("Untitled.md", "Salt.md");
+        ask("Untitled.md", "beta");
+        ask("Salt.md", "gamma");
+        let seen: Vec<String> = model
+            .requests()
+            .iter()
+            .map(|r| format!("{:?}", r.contents))
+            .collect();
+        assert!(!seen[1].contains("alpha"));
+        assert!(seen[2].contains("alpha") && !seen[2].contains("beta"));
     }
 
     #[test]

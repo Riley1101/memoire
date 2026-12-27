@@ -212,7 +212,8 @@ pub fn move_book(content_dir: &Path, from: &str, to: &str) -> Result<(), CodexEr
     let (Some(old), Some(new)) = (whole_piece(from), whole_piece(to)) else {
         return Ok(());
     };
-    if old == new || !old.is_written(content_dir) || new.is_written(content_dir) {
+    let taken = BookScope::written(content_dir, &new.binder).contains(&new);
+    if old == new || taken || !old.is_written(content_dir) {
         return Ok(());
     }
     new.check()?;
@@ -882,6 +883,20 @@ mod tests {
         assert_eq!(moved.label(), "Ragtime");
         assert_eq!(Book::load(root, &moved).unwrap(), book);
         assert!(!root.join("Essays/Codex").exists());
+
+        move_book(root, "Stage/Ragtime", "Stage/ragtime").unwrap();
+        let cased = BookScope::piece_of("Stage/ragtime/01 Opening.md").unwrap();
+        assert_eq!(
+            BookScope::written(root, "Stage").as_slice(),
+            std::slice::from_ref(&cased)
+        );
+        let other = BookScope::piece_of("Stage/Other.md").unwrap();
+        let mut kept = Book::default();
+        kept.set(BookField::Genre, "Comedy");
+        kept.save(root, &other).unwrap();
+        move_book(root, "Stage/ragtime", "Stage/Other.md").unwrap();
+        assert_eq!(Book::load(root, &other).unwrap(), kept, "never overwritten");
+        assert_eq!(Book::load(root, &cased).unwrap(), book);
     }
 
     #[test]

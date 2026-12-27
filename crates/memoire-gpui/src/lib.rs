@@ -103,7 +103,12 @@ pub fn init(
     theme::refresh(cx);
     cx.set_global(history(content_dir, history_dir));
     #[cfg(feature = "desktop")]
-    open_notes::init(cx);
+    {
+        open_notes::init(cx);
+        if let Some(dir) = content_dir {
+            open_notes::tidy(dir, cx);
+        }
+    }
     keymap::bind(cx);
 }
 

@@ -106,6 +106,18 @@ impl NoteStore {
         Ok(())
     }
 
+    pub fn retain(&self, keep: impl Fn(&str) -> bool) -> Result<(), AiError> {
+        let mut names = self.conn.prepare("SELECT writing FROM notes")?;
+        let names = names
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        for name in names.iter().filter(|name| !keep(name)) {
+            self.conn
+                .execute("DELETE FROM notes WHERE writing = ?1", [name])?;
+        }
+        Ok(())
+    }
+
     pub fn rename(&self, from: &str, to: &str, folder: bool) -> Result<(), AiError> {
         if folder {
             let (from, to) = (format!("{from}/"), format!("{to}/"));
@@ -167,5 +179,8 @@ mod tests {
         store.rename("Book/One.md", "Two.md", false).unwrap();
         assert_eq!(store.load("Two.md").unwrap(), notes("1"));
         assert_eq!(store.load("Book/One.md").unwrap(), SavedNotes::default());
+        store.retain(|name| name != "Two.md").unwrap();
+        assert_eq!(store.load("Two.md").unwrap(), SavedNotes::default());
+        assert_eq!(store.load("Novella/One.md").unwrap(), notes("2"));
     }
 }

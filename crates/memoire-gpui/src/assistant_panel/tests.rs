@@ -302,6 +302,26 @@ fn a_run_follows_its_writing_to_a_new_name_and_can_be_stopped(cx: &mut TestAppCo
     });
 }
 
+#[gpui::test]
+fn a_message_not_sent_waits_for_its_writing(cx: &mut TestAppContext) {
+    let (panel, editor, notes, cx) = open(cx);
+    let (two, two_notes) = cx.update(|_, cx| writing("Two.md", cx));
+    let typed = |panel: &AssistantPanel, cx: &App| panel.field.read(cx).text().to_string();
+    panel.update(cx, |panel, cx| {
+        panel
+            .field
+            .update(cx, |field, cx| field.set_text("Whose map?", cx));
+        panel.pick(Some(Mode::Story), cx);
+        panel.show_writing("Two.md".into(), &two, &two_notes, cx);
+        assert_eq!((typed(panel, cx).as_str(), panel.reader), ("", None));
+        panel.renamed("One.md", "Three.md", false);
+        panel.show_writing("Three.md".into(), &editor, &notes, cx);
+        assert_eq!(typed(panel, cx), "Whose map?");
+        assert_eq!(panel.reader, Some(Mode::Story));
+        assert!(panel.drafts.is_empty());
+    });
+}
+
 #[test]
 fn a_message_carries_its_reader_or_the_note_it_is_about() {
     assert_eq!(asked(Mode::Chat, "Who is Ilse?").message(), "Who is Ilse?");
@@ -357,6 +377,13 @@ fn the_snapshot_has_the_writing(cx: &mut TestAppContext) {
 }
 
 impl AssistantPanel {
+    pub(crate) fn talks(&self) -> Vec<(String, bool)> {
+        self.conversations
+            .iter()
+            .map(|(name, talk)| (name.clone(), talk.running.is_some()))
+            .collect()
+    }
+
     pub(crate) fn pretend_reply(&mut self, name: &str, said: &str, cx: &mut Context<Self>) {
         let conversation = self.conversations.entry(name.into()).or_default();
         if conversation.running.is_none() {

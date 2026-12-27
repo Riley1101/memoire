@@ -309,10 +309,8 @@ impl Shell {
             if let Err(error) = memoire_core::codex::move_book(&root, from, to) {
                 toast::error("Couldn't move its page in the codex", error, cx);
             }
-            crate::open_notes::renamed(from, to, folder, cx);
-            if let Some((panel, _)) = &self.assistant {
-                panel.update(cx, |panel, _| panel.renamed(from, to, folder));
-            }
+            crate::codex::book_moved(from, to, cx);
+            self.companion_moved(from, to, folder, cx);
         }
         relink_images(&root, from, to, folder, cx);
         self.sidebar.follow(from, to, folder);
@@ -375,6 +373,8 @@ impl Shell {
         cx.update_global::<Versions, _>(|versions, _| {
             versions.update(|history| memoire_core::trash::stash_history(&entry, history));
         });
+        #[cfg(feature = "desktop")]
+        self.companion_trashed(&entry, cx);
         self.sidebar.forget(name, folder);
         self.save_sidebar(cx);
         self.reload_library(cx);
@@ -409,7 +409,13 @@ impl Shell {
         let Some(root) = self.content_dir.clone() else {
             return;
         };
-        let said = crate::trash::put_back(&root, entry, cx);
+        let said = crate::trash::put_back(&root, entry, cx).map(|(said, path)| {
+            #[cfg(feature = "desktop")]
+            self.companion_put_back(entry, &path, cx);
+            #[cfg(not(feature = "desktop"))]
+            let _ = path;
+            said
+        });
         self.reload_library(cx);
         if let Some(Page::Trash { screen, .. }) = &self.page {
             screen.update(cx, crate::trash::TrashScreen::reload);

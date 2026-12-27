@@ -12,6 +12,8 @@
 //! finds them in the writing.
 
 mod book;
+#[cfg(feature = "desktop")]
+pub use book::book_moved;
 mod entry;
 mod overview;
 mod sheet;

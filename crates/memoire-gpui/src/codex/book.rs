@@ -103,6 +103,31 @@ fn dismissed(scope: &BookScope, cx: &App) -> Vec<String> {
         .unwrap_or_default()
 }
 
+#[cfg(feature = "desktop")]
+pub fn book_moved(from: &str, to: &str, cx: &mut App) {
+    let bare = |name: &str| name.strip_suffix(".md").unwrap_or(name).to_string();
+    let (from, to) = (bare(from), bare(to));
+    cx.update_global::<Store, _>(|store, _| {
+        let old = store.object(key::BOOK_DISMISSED);
+        let moved: serde_json::Map<_, _> = old
+            .iter()
+            .map(|(scope, list)| {
+                let rest = scope
+                    .strip_prefix(&from)
+                    .filter(|rest| rest.is_empty() || rest.starts_with('/'));
+                let scope = rest.map_or_else(|| scope.clone(), |rest| format!("{to}{rest}"));
+                (scope, list.clone())
+            })
+            .collect();
+        if moved != old {
+            store.set(
+                key::BOOK_DISMISSED,
+                serde_json::Value::Object(moved).to_string(),
+            );
+        }
+    });
+}
+
 fn dismissal(field: BookField, value: &str) -> String {
     format!("{}: {value}", field.label())
 }
@@ -811,6 +836,22 @@ mod tests {
             assert!(shown(screen, cx).is_empty(), "a dismissed guess stays away");
         });
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_dismissed_guess_stays_dismissed_under_a_new_name(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let mut store = Store::default();
+            store.set_in(key::BOOK_DISMISSED, "Novel", vec!["Tense: Past"].into());
+            store.set_in(key::BOOK_DISMISSED, "Novel/One", vec!["Tense: Past"].into());
+            store.set_in(key::BOOK_DISMISSED, "Novella", vec!["Tense: Past"].into());
+            cx.set_global(store);
+            book_moved("Novel/One.md", "Novel/Two.md", cx);
+            book_moved("Novel", "Book", cx);
+            let keys = cx.global::<Store>().object(key::BOOK_DISMISSED);
+            let keys: Vec<&str> = keys.keys().map(String::as_str).collect();
+            assert_eq!(keys, ["Book", "Book/Two", "Novella"]);
+        });
     }
 
     #[gpui::test]

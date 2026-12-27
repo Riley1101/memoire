@@ -1,10 +1,12 @@
 //! The companion's tab of the side panel (`shell/side.rs`): opening it, the
 //! notes of the writing on screen, and where its links lead. It stays open from
-//! one writing to the next.
+//! one writing to the next. What it knows of a writing goes along when that is
+//! renamed, deleted or put back.
 
 use super::*;
 use crate::assistant_panel::{AssistantEvent, AssistantPanel};
 use crate::open_notes::{OpenNotes, Picked};
+use memoire_core::trash::{self, TrashEntry, TrashKind};
 
 impl Shell {
     pub(super) fn toggle_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -50,6 +52,37 @@ impl Shell {
         self.focus_assistant(window, cx);
         self.sync_toolbar(cx);
         cx.notify();
+    }
+
+    pub(super) fn companion_moved(
+        &self,
+        from: &str,
+        to: &str,
+        folder: bool,
+        cx: &mut Context<Self>,
+    ) {
+        crate::open_notes::renamed(from, to, folder, cx);
+        if let Some((panel, _)) = &self.assistant {
+            panel.update(cx, |panel, _| panel.renamed(from, to, folder));
+        }
+    }
+
+    pub(super) fn companion_trashed(&self, entry: &TrashEntry, cx: &mut Context<Self>) {
+        let (path, folder) = (&entry.original_path, entry.kind == TrashKind::Folder);
+        if let Some((panel, _)) = &self.assistant {
+            panel.update(cx, |panel, _| panel.stop_inside(path, folder));
+        }
+        self.companion_moved(path, &trash::history_name(entry), folder, cx);
+    }
+
+    pub(super) fn companion_put_back(
+        &self,
+        entry: &TrashEntry,
+        path: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = entry.kind == TrashKind::Folder;
+        self.companion_moved(&trash::history_name(entry), path, folder, cx);
     }
 
     pub(super) fn notes_for(
@@ -260,5 +293,38 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[gpui::test]
+    fn a_new_writing_never_gets_what_was_said_about_a_deleted_one(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("One.md");
+        std::fs::write(&path, "The map moved.").unwrap();
+        cx.update(|cx| {
+            cx.set_global(Store::default());
+            theme::refresh(cx);
+            crate::toast::init(cx);
+            cx.set_global(Versions::load(None));
+        });
+        let root = dir.path().to_path_buf();
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(Some(root), None, window, cx));
+        cx.simulate_resize(gpui::size(px(1800.), px(900.)));
+        shell.update_in(cx, |shell, window, cx| {
+            shell.open(path.clone(), "One.md".into(), window, cx);
+            shell.toggle_assistant(window, cx);
+            let panel = shell.assistant.as_ref().unwrap().0.clone();
+            panel.update(cx, |panel, cx| panel.pretend_reply("One.md", "Alpha.", cx));
+            let talks = |cx: &App| panel.read(cx).talks();
+
+            shell.trash_writing(window, cx);
+            let [(name, running)] = &talks(cx)[..] else {
+                panic!("one conversation");
+            };
+            assert!(name.starts_with(".trash/") && !running, "{name}");
+            let entry = trash::list(dir.path()).unwrap().remove(0);
+            shell.put_back(&entry, cx);
+            assert_eq!(talks(cx), [("One.md".to_string(), false)]);
+        });
+        cx.run_until_parked();
     }
 }

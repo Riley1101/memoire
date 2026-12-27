@@ -166,11 +166,11 @@ impl Index {
         let Some(matcher) = fts_query(query) else {
             return Ok(Vec::new());
         };
-        let prefix = binder.map(|b| format!("{}/%", b.trim_end_matches('/')));
+        let prefix = binder.map(|b| format!("{}/", b.trim_end_matches('/')));
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT name, section, start_line, end_line, text FROM passages
-             WHERE passages MATCH ?1 AND (?2 IS NULL OR name LIKE ?2)
+             WHERE passages MATCH ?1 AND (?2 IS NULL OR substr(name, 1, length(?2)) = ?2)
              ORDER BY bm25(passages) LIMIT ?3",
         )?;
         let rows = stmt.query_map(
@@ -348,6 +348,17 @@ mod tests {
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].title, "One");
         assert_eq!(one[0].section, "One");
+    }
+
+    #[test]
+    fn a_binder_is_matched_by_its_exact_name() {
+        let index = Index::in_memory().unwrap();
+        for name in ["Act_ One/A.md", "Acts One/B.md", "act_ one/C.md"] {
+            index.put(name, 1, "A lighthouse.").unwrap();
+        }
+        let found = index.search("lighthouse", 10, Some("Act_ One")).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].writing, "Act_ One/A.md");
     }
 
     #[test]

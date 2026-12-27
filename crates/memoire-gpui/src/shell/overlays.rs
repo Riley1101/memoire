@@ -451,7 +451,15 @@ impl Shell {
         let screen = cx.new(|cx| TrashScreen::new(root, cx));
         let subscription =
             cx.subscribe_in(&screen, window, |shell, _, event, window, cx| match event {
-                TrashEvent::Restored => shell.reload_library(cx),
+                #[cfg_attr(
+                    not(feature = "desktop"),
+                    expect(unused_variables, reason = "the web build has no companion")
+                )]
+                TrashEvent::Restored(entry, path) => {
+                    #[cfg(feature = "desktop")]
+                    shell.companion_put_back(entry, path, cx);
+                    shell.reload_library(cx);
+                }
                 TrashEvent::Close => {
                     let dir = shell.home.read(cx).dir().map(str::to_string);
                     shell.go_home(dir, window, cx);
