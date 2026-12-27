@@ -302,3 +302,15 @@ fn the_snapshot_has_the_writing(cx: &mut TestAppContext) {
         assert!(context.selection.is_none());
     });
 }
+
+impl AssistantPanel {
+    pub(crate) fn pretend_reply(&mut self, name: &str, said: &str, cx: &mut Context<Self>) {
+        let conversation = self.conversations.entry(name.into()).or_default();
+        if conversation.running.is_none() {
+            let from = self.editor.upgrade().unwrap().read(cx).passage_start(9_000);
+            conversation.ask(asked(Mode::Chat, "What now?"), from);
+            conversation.running = Some(Task::ready(()));
+        }
+        self.receive(name, text(said), cx);
+    }
+}

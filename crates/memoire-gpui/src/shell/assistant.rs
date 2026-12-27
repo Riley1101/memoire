@@ -144,7 +144,7 @@ mod tests {
             cx.set_global(Versions::load(None));
         });
         let root = dir.path().to_path_buf();
-        let (shell, cx) = cx.add_window_view(|_, cx| Shell::new(Some(root), None, cx));
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(Some(root), None, window, cx));
         cx.simulate_resize(gpui::size(px(1800.), px(900.)));
         shell.update_in(cx, |shell, window, cx| {
             shell.open(path, "One.md".into(), window, cx);
@@ -178,5 +178,45 @@ mod tests {
         cx.simulate_mouse_up(gpui::point(px(300.), edge.y), MouseButton::Left, none);
         cx.run_until_parked();
         assert_eq!(width(cx), px(720.), "two fifths of the window");
+    }
+
+    #[gpui::test]
+    fn the_tabs_switch_back_and_forth_while_a_reply_comes_in(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("One.md");
+        std::fs::write(&path, "The map moved.").unwrap();
+        cx.update(|cx| {
+            cx.set_global(Store::default());
+            theme::refresh(cx);
+            crate::toast::init(cx);
+            crate::keymap::bind(cx);
+            cx.set_global(Versions::load(None));
+        });
+        let root = dir.path().to_path_buf();
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(Some(root), None, window, cx));
+        cx.simulate_resize(gpui::size(px(1800.), px(900.)));
+        shell.update_in(cx, |shell, window, cx| {
+            shell.open(path, "One.md".into(), window, cx);
+            shell.toggle_assistant(window, cx);
+        });
+        cx.run_until_parked();
+        let panel = shell.read_with(cx, |shell, _| shell.assistant.as_ref().unwrap().0.clone());
+        panel.update(cx, |panel, cx| panel.pretend_reply("One.md", "Half a ", cx));
+        for round in 0..3 {
+            for companion in [false, true] {
+                cx.run_until_parked();
+                let side = cx.debug_bounds("side-panel").expect("the panel is there");
+                let x = if companion { 0.75 } else { 0.25 };
+                let tab = gpui::point(side.left() + side.size.width * x, side.top() + px(26.));
+                cx.simulate_click(tab, gpui::Modifiers::none());
+                cx.run_until_parked();
+                panel.update(cx, |panel, cx| panel.pretend_reply("One.md", "word ", cx));
+                cx.run_until_parked();
+                shell.read_with(cx, |shell, _| {
+                    let open = (shell.scene.is_some(), shell.assistant_open);
+                    assert_eq!(open, (!companion, companion), "round {round}");
+                });
+            }
+        }
     }
 }

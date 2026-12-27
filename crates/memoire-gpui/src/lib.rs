@@ -188,7 +188,7 @@ pub fn run() {
                 window
                     .observe_window_appearance(|_, cx| theme::refresh(cx))
                     .detach();
-                let shell = cx.new(|cx| shell::Shell::new(content_dir, history_dir, cx));
+                let shell = cx.new(|cx| shell::Shell::new(content_dir, history_dir, window, cx));
                 shell.update(cx, |shell, cx| shell.focus(window, cx));
                 let inbox = shell.downgrade();
                 window

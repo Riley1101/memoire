@@ -1,6 +1,9 @@
 //! The window: the desk, the library panel on it, and the one
 //! screen showing beside it, home or a writing. Moving between them goes
 //! through here, so an open writing is always saved before it is left.
+//!
+//! When the focused field goes away with its panel, focus returns to the
+//! screen: with nothing focused, no button or shortcut would reach the shell.
 
 use gpui::{
     App, AppContext, BorrowAppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
@@ -85,8 +88,11 @@ impl Shell {
     pub fn new(
         content_dir: Option<PathBuf>,
         history_dir: Option<PathBuf>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.on_focus_lost(window, |shell, window, cx| shell.focus(window, cx))
+            .detach();
         let library = Rc::new(Library::load(
             content_dir.as_deref(),
             history_dir.as_deref(),
