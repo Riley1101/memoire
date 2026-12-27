@@ -1,8 +1,10 @@
 //! What has been said about one writing, and how it is drawn: questions and
 //! answers, passages found elsewhere, what went wrong, and a place for each
-//! reading's notes. The notes themselves are the writing's (`open_notes.rs`).
+//! reading's notes. Room is kept under a finished reply for what it cost, so
+//! nothing moves when that shows. The notes themselves are the writing's (`open_notes.rs`).
 
 use super::*;
+use crate::spent;
 
 const CREDITS_URL: &str = "https://openrouter.ai/settings/credits";
 
@@ -70,6 +72,8 @@ pub(super) struct Conversation {
     pub run: u64,
     turn: i64,
     from: Option<Position>,
+    used: Option<Usage>,
+    costs: Vec<(usize, Usage)>,
 }
 
 impl Conversation {
@@ -77,6 +81,7 @@ impl Conversation {
         self.turn = chrono::Utc::now().timestamp_millis().max(self.turn + 1);
         self.from = Some(from);
         self.last = Some(request.clone());
+        self.used = None;
         let mode = request.mode;
         self.items.push(Item::Asked(request));
         if mode != Mode::Chat {
@@ -127,6 +132,7 @@ impl Conversation {
             AgentEvent::Recall { query, passages } => {
                 self.items.push(Item::Recall(query, passages));
             }
+            AgentEvent::Usage(used) => self.used = Some(used),
             AgentEvent::Done => {
                 self.running = None;
                 if let Some(reading) = self.reading(self.turn) {
@@ -135,6 +141,7 @@ impl Conversation {
                 if matches!(self.items.last(), Some(Item::Asked(_))) {
                     self.items.push(Item::Status("Nothing to add."));
                 }
+                self.settle();
             }
             AgentEvent::Error { message, problem } => self.fail(problem, message),
         }
@@ -165,6 +172,20 @@ impl Conversation {
             self.items.pop();
         }
         self.items.push(Item::Failed(problem, message));
+        self.settle();
+    }
+
+    fn settle(&mut self) {
+        if let Some(used) = self.used.take() {
+            self.costs.push((self.items.len().saturating_sub(1), used));
+        }
+    }
+
+    pub fn cost_of(&self, item: usize) -> Option<(usize, Usage)> {
+        let (end, used) = *self.costs.iter().find(|(end, _)| *end >= item)?;
+        let asked = |item: &Item| matches!(item, Item::Asked(_));
+        let reply = self.items.get(item..=end)?;
+        (!reply.iter().any(asked)).then_some((end, used))
     }
 
     pub fn stop(&mut self) {
@@ -181,9 +202,57 @@ impl AssistantPanel {
             .into_iter()
             .chain(items.iter().enumerate().map(|(i, item)| {
                 let last = i + 1 == items.len();
-                self.render_item(i, item, last, theme, cx)
+                let drawn = self.render_item(i, item, last, theme, cx);
+                self.with_cost(i, drawn, theme, cx)
             }))
             .collect()
+    }
+
+    fn with_cost(
+        &self,
+        i: usize,
+        item: AnyElement,
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Some(conversation) = self.conversation() else {
+            return item;
+        };
+        let Some((end, used)) = conversation.cost_of(i) else {
+            return item;
+        };
+        let shown = self
+            .hovered
+            .and_then(|hovered| conversation.cost_of(hovered))
+            .is_some_and(|(hovered, _)| hovered == end);
+        div()
+            .id(("reply", i))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(item)
+            .when(i == end, |reply| {
+                reply.child(
+                    div()
+                        .debug_selector(|| "reply-cost".into())
+                        .px(px(theme.layout().row_pad_x))
+                        .text_size(theme.companion_px(11.))
+                        .line_height(theme.companion_px(14.))
+                        .text_color(theme.colors().muted_foreground)
+                        .when(!shown, |line| line.opacity(0.))
+                        .child(spent::line(&used)),
+                )
+            })
+            .on_hover(cx.listener(move |panel, over: &bool, _, cx| {
+                if *over {
+                    panel.hovered = Some(i);
+                } else if panel.hovered == Some(i) {
+                    panel.hovered = None;
+                }
+                cx.notify();
+            }))
+            .into_any_element()
     }
 
     fn render_item(

@@ -13,6 +13,7 @@ use crate::guard;
 use crate::index::Index;
 use crate::provider::Settings;
 use crate::tasks;
+use crate::usage::Meter;
 use adk_rust::prelude::*;
 use adk_rust::serde_json::{Value, json};
 use futures_channel::mpsc::UnboundedSender;
@@ -28,6 +29,7 @@ pub struct ToolEnv {
     pub context: Arc<WritingContext>,
     pub index: Option<Arc<Index>>,
     pub settings: Settings,
+    pub meter: Meter,
 }
 
 impl ToolEnv {
@@ -244,6 +246,7 @@ pub fn check_continuity(env: ToolEnv) -> Arc<dyn Tool> {
                     }
                     let found = tasks::check_continuity(
                         &env.settings,
+                        &env.meter,
                         &env.context.sheets,
                         &env.context.window,
                     )

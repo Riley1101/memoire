@@ -154,6 +154,43 @@ fn a_reading_gathers_its_notes_and_opens_the_one_picked(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn what_a_reply_cost_shows_while_the_pointer_is_on_it(cx: &mut TestAppContext) {
+    let (panel, editor, _notes, cx) = open(cx);
+    let used = Usage {
+        input: 9_000,
+        ..Usage::call(Some(0.004))
+    };
+    start(&panel, &editor, Mode::Chat, cx);
+    panel.update(cx, |panel, cx| {
+        panel.receive("One.md", text("Stopped half"), cx);
+        panel.stop(cx);
+    });
+    start(&panel, &editor, Mode::Story, cx);
+    panel.update(cx, |panel, cx| {
+        for event in [text("One slip."), AgentEvent::Usage(used), AgentEvent::Done] {
+            panel.receive("One.md", event, cx);
+        }
+        let conversation = &panel.conversations["One.md"];
+        let end = conversation.items.len() - 1;
+        let costs: Vec<bool> = (0..=end)
+            .map(|item| conversation.cost_of(item) == Some((end, used)))
+            .collect();
+        assert_eq!(costs, [false, false, false, false, true, true]);
+        assert_eq!(panel.hovered, None);
+    });
+    cx.run_until_parked();
+    let line = cx.debug_bounds("reply-cost").expect("its room is kept");
+    let none = gpui::Modifiers::none();
+    cx.simulate_mouse_move(line.center(), None, none);
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, _| assert_eq!(panel.hovered, Some(5)));
+    assert_eq!(cx.debug_bounds("reply-cost"), Some(line), "nothing moves");
+    cx.simulate_mouse_move(gpui::point(px(1.), px(1.)), None, none);
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, _| assert_eq!(panel.hovered, None));
+}
+
+#[gpui::test]
 fn notes_left_by_a_question_get_a_block_of_their_own(cx: &mut TestAppContext) {
     let (panel, editor, _notes, cx) = open(cx);
     start(&panel, &editor, Mode::Chat, cx);

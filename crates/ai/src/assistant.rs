@@ -17,6 +17,9 @@
 //! part-way forgets its conversation, since it may end in a tool call nothing
 //! answered, which a provider would refuse next time.
 //!
+//! What a run used is sent once, just before it ends ([`crate::usage`]). Where
+//! that is kept is opened when a run starts, not before.
+//!
 //! A reader that can recall has the library index brought up to date first.
 
 use crate::agents;
@@ -28,6 +31,7 @@ use crate::mode::Mode;
 use crate::provider::Settings;
 use crate::runtime::runtime;
 use crate::tools::ToolEnv;
+use crate::usage::{self, Meter, Metered, UsageStore};
 use adk_rust::futures::StreamExt;
 use adk_rust::model::HttpTimeouts;
 use adk_rust::prelude::*;
@@ -47,6 +51,7 @@ const INDEXING: Duration = Duration::from_secs(20);
 const WENT_QUIET: &str = "memoire.went_quiet";
 const USER: &str = "writer";
 
+type OpenUsage = Box<dyn Fn() -> Option<Arc<UsageStore>> + Send + Sync>;
 type SessionKey = (String, Mode);
 
 #[derive(Debug, Clone)]
@@ -136,6 +141,7 @@ impl Library {
 pub struct Assistant {
     sessions: Arc<Sessions>,
     library: Option<Arc<Library>>,
+    usage: OpenUsage,
     quiet: Duration,
 }
 
@@ -144,6 +150,7 @@ impl Default for Assistant {
         Self {
             sessions: Arc::default(),
             library: None,
+            usage: Box::new(|| None),
             quiet: QUIET,
         }
     }
@@ -170,6 +177,14 @@ impl Assistant {
         self
     }
 
+    pub fn with_usage(
+        mut self,
+        open: impl Fn() -> Option<Arc<UsageStore>> + Send + Sync + 'static,
+    ) -> Self {
+        self.usage = Box::new(open);
+        self
+    }
+
     pub fn run(&self, settings: Settings, request: AgentRequest) -> Run {
         self.start(open_router(&settings, None), settings, request)
     }
@@ -180,8 +195,10 @@ impl Assistant {
             .sessions
             .claim((request.context.writing_id.clone(), request.mode));
         let session_id = session.id.clone();
+        let meter = Meter::new(usage::Job::Read(request.mode), (self.usage)());
         let job = Job {
             settings,
+            meter: meter.clone(),
             sessions: self.sessions.clone(),
             session,
             library: self.library.clone(),
@@ -192,7 +209,10 @@ impl Assistant {
         let (sessions, id) = (self.sessions.clone(), session_id.clone());
         let task = runtime().spawn(async move {
             let result = match model {
-                Ok(model) => job.run(model).await,
+                Ok(model) => {
+                    let meter = meter.clone();
+                    job.run(Arc::new(Metered { model, meter })).await
+                }
                 Err(error) => Err(error),
             };
             let last = match result {
@@ -206,6 +226,10 @@ impl Assistant {
                     message: error.to_string(),
                 },
             };
+            let used = meter.total();
+            if used.tokens() > 0 {
+                let _ = tx.unbounded_send(AgentEvent::Usage(used));
+            }
             let _ = tx.unbounded_send(last);
         });
         Run {
@@ -263,6 +287,7 @@ impl Drop for Run {
 
 struct Job {
     settings: Settings,
+    meter: Meter,
     sessions: Arc<Sessions>,
     session: Session,
     library: Option<Arc<Library>>,
@@ -287,6 +312,7 @@ impl Job {
             context: Arc::new(context),
             index,
             settings: self.settings,
+            meter: self.meter,
         };
         let agent = agents::build(mode, model, env)?;
 
@@ -449,6 +475,36 @@ mod tests {
         );
         assert!(matches!(&events[1], AgentEvent::Text { delta, .. } if delta == "One slip."));
         assert_eq!(events.last(), Some(&AgentEvent::Done));
+    }
+
+    #[test]
+    fn a_run_says_what_all_its_calls_used_before_it_ends() {
+        let used = |cost| adk_rust::UsageMetadata {
+            prompt_token_count: 100,
+            candidates_token_count: 10,
+            cost: Some(cost),
+            is_byok: Some(false),
+            ..Default::default()
+        };
+        let model = Arc::new(ScriptedLlm::new(
+            "scripted",
+            vec![
+                fix("Their was", "There was").with_usage(used(0.25)),
+                ScriptedResponse::text("One slip.").with_usage(used(0.5)),
+            ],
+        ));
+        let store = Arc::new(UsageStore::in_memory().unwrap());
+        let kept = store.clone();
+        let assistant = Assistant::default().with_usage(move || Some(kept.clone()));
+        let events =
+            collect(assistant.start(Ok(model), settings(), request(Mode::Proofread, "Read.")));
+        let [.., AgentEvent::Usage(run), AgentEvent::Done] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert_eq!((run.calls, run.tokens(), run.cost), (2, 220, 0.75));
+        let summary = store.summary(0, 0).unwrap();
+        assert_eq!(&summary.all, run);
+        assert_eq!(summary.jobs[0].runs, 1);
     }
 
     #[test]

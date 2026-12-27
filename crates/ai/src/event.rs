@@ -4,8 +4,51 @@
 //! than by offsets: models count characters badly, and the text may have moved
 //! on by the time the note arrives. The editor finds the quote near the
 //! selection and drops a note whose quote it can't find.
+//!
+//! [`Usage`] comes once, just before the end: the whole run's tokens and what
+//! OpenRouter charged. `cached` is part of `input` and `reasoning` of `output`;
+//! `unpriced` counts the calls whose charge isn't known, which `cost` leaves out.
 
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    pub calls: u64,
+    pub input: u64,
+    pub output: u64,
+    pub cached: u64,
+    pub reasoning: u64,
+    pub cost: f64,
+    pub unpriced: u64,
+}
+
+impl Usage {
+    pub fn call(cost: Option<f64>) -> Self {
+        Self {
+            calls: 1,
+            cost: cost.unwrap_or(0.),
+            unpriced: u64::from(cost.is_none()),
+            ..Self::default()
+        }
+    }
+
+    pub fn tokens(&self) -> u64 {
+        self.input + self.output
+    }
+}
+
+impl std::ops::AddAssign for Usage {
+    fn add_assign(&mut self, other: Self) {
+        self.calls += other.calls;
+        self.input += other.input;
+        self.output += other.output;
+        self.cached += other.cached;
+        self.reasoning += other.reasoning;
+        self.cost += other.cost;
+        self.unpriced += other.unpriced;
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -23,6 +66,7 @@ pub enum AgentEvent {
         passages: Vec<Passage>,
     },
     Fix(MechanicalFix),
+    Usage(Usage),
     Done,
     Error {
         message: String,

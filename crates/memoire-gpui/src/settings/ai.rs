@@ -1,6 +1,7 @@
 //! The AI pane: turning the assistant on, the OpenRouter key and the model.
 //! The key is kept by `memoire_core::secret`, never in `config.yaml`;
-//! the switch and the model are saved there under the names 0.3 used.
+//! the switch and the model are saved there under the names 0.3 used. What it
+//! has cost so far comes last (`usage.rs`).
 
 use super::sync::field_box;
 use super::*;
@@ -44,7 +45,7 @@ impl SettingsScreen {
 
     pub(super) fn ai_pane(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(sync) = self.sync.clone() else {
-            return Vec::new();
+            return self.usage_section(theme, cx);
         };
         let c = theme.colors();
         let config = sync.read(cx).config.clone();
@@ -246,6 +247,7 @@ impl SettingsScreen {
                     .into_any_element(),
             );
         }
+        out.extend(self.usage_section(theme, cx));
         out
     }
 }

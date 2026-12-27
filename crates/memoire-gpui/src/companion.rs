@@ -6,6 +6,7 @@
 use gpui::App;
 use memoire_ai::index::Index;
 use memoire_ai::provider::Settings;
+use memoire_ai::usage::UsageStore;
 use memoire_ai::{
     AiError, Assistant, CodexEntry, FixKind, Mode, NoteKind, Problem, Selection, WritingContext,
 };
@@ -21,9 +22,10 @@ const PREVIEW_CHARS: usize = 160;
 pub const KEYS_URL: &str = "https://openrouter.ai/keys";
 
 pub fn assistant(content_dir: Option<PathBuf>) -> Assistant {
+    let assistant = Assistant::default().with_usage(UsageStore::open_default);
     match (content_dir, Index::default_path()) {
-        (Some(dir), Some(index)) => Assistant::default().with_library(dir, index),
-        _ => Assistant::default(),
+        (Some(dir), Some(index)) => assistant.with_library(dir, index),
+        _ => assistant,
     }
 }
 

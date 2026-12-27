@@ -11,6 +11,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use crate::error::AiError;
+use crate::usage::{Meter, from_answer};
 
 const API_BASE: &str = "https://openrouter.ai/api/v1";
 
@@ -79,27 +80,50 @@ impl Settings {
     }
 }
 
-pub async fn complete(settings: &Settings, system: &str, message: &str) -> Result<String, AiError> {
+pub async fn complete(
+    settings: &Settings,
+    meter: &Meter,
+    system: &str,
+    message: &str,
+) -> Result<String, AiError> {
+    complete_at(API_BASE, settings, meter, system, message).await
+}
+
+async fn complete_at(
+    base: &str,
+    settings: &Settings,
+    meter: &Meter,
+    system: &str,
+    message: &str,
+) -> Result<String, AiError> {
     let mut messages = Vec::with_capacity(2);
     if !system.is_empty() {
         messages.push(json!({ "role": "system", "content": system }));
     }
     messages.push(json!({ "role": "user", "content": message }));
 
-    let res = CLIENT
-        .post(format!("{API_BASE}/chat/completions"))
+    let mut call = meter.call(&settings.model);
+    let sent = CLIENT
+        .post(format!("{base}/chat/completions"))
         .bearer_auth(&settings.api_key)
         .header("HTTP-Referer", "https://www.memoirewriter.app")
         .header("X-Title", "Memoire")
         .json(&json!({ "model": settings.model, "messages": messages, "max_tokens": MAX_ANSWER_TOKENS }))
         .send()
-        .await?;
+        .await;
+    let res = sent.inspect_err(|error| {
+        if error.is_connect() {
+            call.not_billed();
+        }
+    })?;
     if !res.status().is_success() {
+        call.not_billed();
         let status = res.status();
         let body = res.text().await.unwrap_or_default();
         return Err(AiError::Api(format!("{status}: {body}")));
     }
     let body: serde_json::Value = res.json().await?;
+    call.report(from_answer(&body["usage"]));
     body["choices"][0]["message"]["content"]
         .as_str()
         .map(str::to_string)
@@ -108,10 +132,11 @@ pub async fn complete(settings: &Settings, system: &str, message: &str) -> Resul
 
 pub async fn complete_json<T: DeserializeOwned>(
     settings: &Settings,
+    meter: &Meter,
     system: &str,
     message: &str,
 ) -> Result<T, AiError> {
-    let reply = complete(settings, system, message).await?;
+    let reply = complete(settings, meter, system, message).await?;
     parse_json_reply(&reply).ok_or(AiError::Unreadable)
 }
 
@@ -160,6 +185,37 @@ mod tests {
             want
         );
         assert_eq!(parse_json_reply::<Reply>("no json here"), None);
+    }
+
+    fn answers(body: &'static str) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let _ = socket.read(&mut [0; 65_536]);
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close";
+            let _ = write!(
+                socket,
+                "{head}\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        });
+        url
+    }
+
+    #[test]
+    fn an_answer_is_paid_for_even_when_it_cannot_be_read() {
+        let url = answers(r#"{"choices":[],"usage":{"prompt_tokens":7,"cost":0.5}}"#);
+        let settings = Settings {
+            api_key: "test".into(),
+            model: "m".into(),
+        };
+        let meter = Meter::new(crate::usage::Job::Draft, None);
+        let sent = complete_at(&url, &settings, &meter, "", "Hi");
+        let answer = crate::runtime::runtime().block_on(sent);
+        assert!(matches!(answer, Err(AiError::Api(_))), "{answer:?}");
+        assert_eq!((meter.total().input, meter.total().cost), (7, 0.5));
     }
 
     #[test]

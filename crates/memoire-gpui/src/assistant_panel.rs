@@ -4,6 +4,9 @@
 //! each marked on the page. Nothing here writes into the writing but a fix the
 //! writer accepts.
 //!
+//! What a reply cost shows under it while the pointer is on it; Settings adds
+//! them all up (`settings/usage.rs`).
+//!
 //! In a binder it also reads what the writer said about the book
 //! (`codex/book.rs`), or about this piece of it, fresh from its file for each message.
 //!
@@ -29,7 +32,7 @@ use gpui::{
     px,
 };
 use memoire_ai::notes::Remark;
-use memoire_ai::{AgentEvent, AgentRequest, Assistant, Mode, Passage, Problem};
+use memoire_ai::{AgentEvent, AgentRequest, Assistant, Mode, Passage, Problem, Usage};
 use memoire_core::codex::{Book, BookScope};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -65,6 +68,7 @@ pub struct AssistantPanel {
     all_readers: bool,
     topic: Option<Topic>,
     lit: Option<u64>,
+    hovered: Option<usize>,
     runs: u64,
     field: Entity<TextField>,
     key: Entity<TextField>,
@@ -122,6 +126,7 @@ impl AssistantPanel {
             all_readers: false,
             topic: None,
             lit: None,
+            hovered: None,
             runs: 0,
             field,
             key,
@@ -145,6 +150,7 @@ impl AssistantPanel {
         if self.name != name {
             self.field.update(cx, |field, cx| field.set_text("", cx));
             self.topic = None;
+            self.hovered = None;
             self.pick(None, cx);
         }
         self.name = name;
@@ -409,6 +415,7 @@ impl AssistantPanel {
 
     fn clear(&mut self, cx: &mut Context<Self>) {
         self.conversations.remove(&self.name);
+        self.hovered = None;
         self.topic = None;
         self.assistant.forget(&self.name);
         self.placeholder(cx);

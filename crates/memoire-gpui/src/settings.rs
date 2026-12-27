@@ -36,6 +36,8 @@ mod appearance;
 mod sync;
 #[cfg(feature = "desktop")]
 mod updates;
+#[cfg(feature = "desktop")]
+mod usage;
 mod writing;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -90,6 +92,8 @@ pub struct SettingsScreen {
     ai_key: Entity<TextField>,
     #[cfg(feature = "desktop")]
     ai_model: Entity<TextField>,
+    #[cfg(feature = "desktop")]
+    used: usage::Used,
     daily: Entity<TextField>,
     _subscriptions: Vec<Subscription>,
 }
@@ -100,6 +104,10 @@ impl SettingsScreen {
         #[cfg(feature = "desktop")]
         if pane == Pane::Sync {
             self.with_sync(cx, super::sync::Sync::refresh);
+        }
+        #[cfg(feature = "desktop")]
+        if pane == Pane::Ai {
+            self.read_usage();
         }
         cx.notify();
     }
@@ -185,6 +193,8 @@ impl SettingsScreen {
             ai_key,
             #[cfg(feature = "desktop")]
             ai_model,
+            #[cfg(feature = "desktop")]
+            used: usage::Used::default(),
             daily,
             _subscriptions: subscriptions,
         }

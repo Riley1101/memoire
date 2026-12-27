@@ -45,6 +45,8 @@ mod settings;
 mod shell;
 mod shortcuts;
 pub mod spell;
+#[cfg(feature = "desktop")]
+mod spent;
 pub mod stats;
 pub mod store;
 #[cfg(feature = "desktop")]
