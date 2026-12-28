@@ -11,6 +11,13 @@ impl Shell {
         }
     }
 
+    pub fn open_ai_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(window, cx);
+        if let Some(Page::Settings(screen)) = &self.page {
+            screen.update(cx, crate::settings::SettingsScreen::show_ai);
+        }
+    }
+
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.leave_pages(cx) {
             return;
@@ -113,6 +120,10 @@ impl Shell {
             Choice::ToggleLibrary => self.toggle_library(window, cx),
             Choice::ToggleHistory => self.toggle_history(window, cx),
             Choice::ToggleScene => self.toggle_scene(window, cx),
+            #[cfg(feature = "desktop")]
+            Choice::ToggleAssistant => self.toggle_assistant(window, cx),
+            #[cfg(feature = "desktop")]
+            Choice::ReadAs(mode) => self.read_as(mode, window, cx),
             Choice::ToggleFocusMode => {
                 let on = !self.focus_mode;
                 self.set_focus_mode(on, window, cx);
@@ -179,6 +190,11 @@ impl Shell {
     }
 
     pub fn open_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = self.current_dir(cx);
+        self.export_folder(&dir, window, cx);
+    }
+
+    pub fn export_folder(&mut self, dir: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.content_dir.clone() else {
             return;
         };
@@ -189,10 +205,9 @@ impl Shell {
             }
         }
         let writing = self.open_name.clone();
-        let dir = self.current_dir(cx);
         let library = self.library.clone();
         let dialog =
-            cx.new(|cx| ExportDialog::new(root, writing.as_deref(), &dir, library, window, cx));
+            cx.new(|cx| ExportDialog::new(root, writing.as_deref(), dir, library, window, cx));
         let subscription = cx.subscribe_in(&dialog, window, |shell, _, event, window, cx| {
             let ExportEvent::Close = event;
             shell.close_export(window, cx);
@@ -375,6 +390,9 @@ impl Shell {
             .as_ref()
             .map(|(name, _)| memoire_core::name::title(name).to_string());
         let screen = cx.new(|cx| CodexScreen::new(root, library, binder, title, window, cx));
+        if let Some((name, _)) = &came_from {
+            screen.update(cx, |screen, _| screen.opened_from(name.clone()));
+        }
         let subscription =
             cx.subscribe_in(&screen, window, |shell, _, event, window, cx| match event {
                 CodexEvent::Close => shell.leave_codex(window, cx),
@@ -437,7 +455,15 @@ impl Shell {
         let screen = cx.new(|cx| TrashScreen::new(root, cx));
         let subscription =
             cx.subscribe_in(&screen, window, |shell, _, event, window, cx| match event {
-                TrashEvent::Restored => shell.reload_library(cx),
+                #[cfg_attr(
+                    not(feature = "desktop"),
+                    expect(unused_variables, reason = "the web build has no companion")
+                )]
+                TrashEvent::Restored(entry, path) => {
+                    #[cfg(feature = "desktop")]
+                    shell.companion_put_back(entry, path, cx);
+                    shell.reload_library(cx);
+                }
                 TrashEvent::Close => {
                     let dir = shell.home.read(cx).dir().map(str::to_string);
                     shell.go_home(dir, window, cx);

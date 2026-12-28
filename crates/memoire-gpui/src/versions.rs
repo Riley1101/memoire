@@ -1,4 +1,6 @@
 //! The writings' version history: an `UndoTree`, kept in the folder 0.3 used.
+//! What the writer does on purpose is recorded as a version; autosaves share
+//! one (`memoire_core::undotree`).
 
 use gpui::Global;
 use memoire_core::undotree::{HistorySummary, UndoTree};
@@ -32,6 +34,20 @@ impl Versions {
 
     pub fn record(&mut self, name: &str, content: &str) {
         self.0.add_change(name, content);
+        self.persist();
+    }
+
+    pub fn autosave(&mut self, name: &str, content: &str) {
+        self.0.autosave(name, content);
+        self.persist();
+    }
+
+    pub fn seal(&mut self, name: &str) {
+        self.0.seal(name);
+    }
+
+    pub fn catch_up(&mut self, name: &str, on_disk: &str) {
+        self.0.catch_up(name, on_disk);
         self.persist();
     }
 

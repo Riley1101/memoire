@@ -537,3 +537,14 @@ fn a_tight_items_marks_stay_in_one_paragraph() {
     assert!(matches!(blocks[1].kind, BlockKind::List { .. }));
     assert_canonical(source);
 }
+
+#[test]
+fn a_break_written_as_html_is_told_from_other_html() {
+    for html in ["<br>", "<br />", "<BR/>", "<br />\n<br />\n"] {
+        assert!(editor_core::is_line_break(html), "{html:?}");
+    }
+    for html in ["", "<b>", "<br /> words", "<!-- br -->"] {
+        assert!(!editor_core::is_line_break(html), "{html:?}");
+    }
+    assert_canonical("one\n\n<br />\n\ntwo\n");
+}

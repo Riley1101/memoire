@@ -19,14 +19,10 @@ pub mod name;
 pub mod paths;
 #[cfg(feature = "pdf")]
 pub mod pdf;
-pub mod prompts;
-#[cfg(feature = "desktop")]
-pub mod providers;
-pub mod responses;
 pub mod rtf;
 pub mod search;
 #[cfg(feature = "desktop")]
-mod secret;
+pub mod secret;
 pub mod trash;
 pub mod undotree;
 pub mod url;

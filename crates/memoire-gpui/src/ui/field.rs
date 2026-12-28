@@ -1,5 +1,10 @@
-//! A one-line text field: GPUI has none. Typing goes through the platform
-//! input method, as in the editor, so composed scripts work in it too.
+//! A text field: GPUI has none. Typing goes through the platform input
+//! method, as in the editor, so composed scripts work in it too.
+//!
+//! It comes in three kinds: one line; an area, where Enter starts a new line;
+//! and a message, where Enter sends and Shift-Enter starts a new line. A
+//! message grows with its text up to [`MESSAGE_LINES`], then scrolls, keeping
+//! the caret in view as it moves.
 //!
 //! The field draws only its text, caret and selection; the caller wraps it in
 //! whatever box it sits in and inherits its font from there. It tells its
@@ -11,7 +16,7 @@ use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, LayoutId,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    ShapedLine, SharedString, Style, StyledText, TextLayout, TextRun, UTF16Selection,
+    ScrollHandle, ShapedLine, SharedString, Style, StyledText, TextRun, UTF16Selection,
     UnderlineStyle, Window, actions, canvas, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -48,6 +53,8 @@ actions!(
     ]
 );
 
+const MESSAGE_LINES: f32 = 8.;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldEvent {
     Changed,
@@ -70,7 +77,10 @@ pub struct TextField {
     scroll_x: Pixels,
     selecting: bool,
     rows: Option<usize>,
-    layout: Option<TextLayout>,
+    layout: Option<text_layout::Placed>,
+    message: Option<ScrollHandle>,
+    follow_caret: bool,
+    secret: bool,
 }
 
 impl EventEmitter<FieldEvent> for TextField {}
@@ -90,6 +100,16 @@ impl TextField {
             selecting: false,
             rows: None,
             layout: None,
+            message: None,
+            follow_caret: false,
+            secret: false,
+        }
+    }
+
+    pub fn secret(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        Self {
+            secret: true,
+            ..Self::new(placeholder, cx)
         }
     }
 
@@ -101,6 +121,13 @@ impl TextField {
         Self {
             rows: Some(rows),
             ..Self::new(placeholder, cx)
+        }
+    }
+
+    pub fn message(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        Self {
+            message: Some(ScrollHandle::new()),
+            ..Self::multiline(placeholder, 1, cx)
         }
     }
 
@@ -121,7 +148,16 @@ impl TextField {
         self.selected = 0..self.content.len();
         self.reversed = false;
         self.marked = None;
+        self.follow_caret = true;
         cx.notify();
+    }
+
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let text = text.into();
+        if self.placeholder != text {
+            self.placeholder = text;
+            cx.notify();
+        }
     }
 
     fn cursor(&self) -> usize {
@@ -135,6 +171,7 @@ impl TextField {
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.selected = offset..offset;
         self.reversed = false;
+        self.follow_caret = true;
         cx.notify();
     }
 
@@ -148,6 +185,7 @@ impl TextField {
             self.reversed = !self.reversed;
             self.selected = self.selected.end..self.selected.start;
         }
+        self.follow_caret = true;
         cx.notify();
     }
 
@@ -190,6 +228,7 @@ impl TextField {
         self.selected = at..at;
         self.reversed = false;
         self.marked = None;
+        self.follow_caret = true;
         cx.emit(FieldEvent::Changed);
         cx.notify();
     }
@@ -273,14 +312,14 @@ impl TextField {
         }
     }
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected.is_empty() {
+        if !self.selected.is_empty() && !self.secret {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected.clone()].to_string(),
             ));
         }
     }
     fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected.is_empty() {
+        if !self.selected.is_empty() && !self.secret {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected.clone()].to_string(),
             ));
@@ -389,7 +428,12 @@ impl EntityInputHandler for TextField {
     ) -> Option<String> {
         let range = self.bytes_of_utf16(&range);
         actual.replace(self.utf16_of_bytes(&range));
-        Some(self.content[range].to_string())
+        let text = &self.content[range];
+        Some(if self.secret {
+            masked(text)
+        } else {
+            text.to_string()
+        })
     }
 
     fn selected_text_range(
@@ -464,6 +508,7 @@ impl EntityInputHandler for TextField {
                 at..at
             });
         self.reversed = false;
+        self.follow_caret = true;
         cx.emit(FieldEvent::Changed);
         cx.notify();
     }
@@ -518,10 +563,10 @@ impl Render for TextField {
         };
         div()
             .id("field")
-            .key_context(if self.rows.is_some() {
-                "TextArea"
-            } else {
-                "TextField"
+            .key_context(match (&self.message, self.rows) {
+                (Some(_), _) => "TextMessage",
+                (None, Some(_)) => "TextArea",
+                (None, None) => "TextField",
             })
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
@@ -600,12 +645,15 @@ impl TextField {
             _ => vec![run(text.len(), false)],
         };
         let styled = StyledText::new(text).with_runs(runs);
-        let layout = styled.layout().clone();
+        let layout = text_layout::Placed::from(styled.layout().clone());
         self.layout = Some(layout.clone());
 
         let focus = self.focus.clone();
         let focused = focus.is_focused(window);
         let entity = cx.entity();
+        let follow = std::mem::take(&mut self.follow_caret)
+            .then(|| self.message.clone())
+            .flatten();
         let (selected, cursor) = if empty {
             (0..0, 0)
         } else {
@@ -616,10 +664,22 @@ impl TextField {
             |_, _, _| {},
             move |bounds, _, window, cx| {
                 window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
+                let line_height = layout.line_height();
+                if let Some(scroll) = follow
+                    && let Some(caret) = text_layout::caret_origin(&layout, cursor)
+                {
+                    let shown = scroll.bounds();
+                    let below = (caret.y + line_height - shown.bottom()).max(px(0.));
+                    let above = (shown.top() - caret.y).max(px(0.));
+                    if below > px(0.5) || above > px(0.5) {
+                        let offset = scroll.offset();
+                        scroll.set_offset(point(offset.x, offset.y + above - below));
+                        window.defer(cx, |window, _| window.refresh());
+                    }
+                }
                 if !focused {
                     return;
                 }
-                let line_height = layout.line_height();
                 if !selected.is_empty() {
                     for rect in text_layout::range_rects(&layout, selected, bounds, line_height) {
                         window.paint_quad(fill(rect, selection));
@@ -638,13 +698,24 @@ impl TextField {
         )
         .absolute()
         .inset_0();
-        div()
+        let area = div()
             .relative()
             .w_full()
             .min_h(window.line_height() * rows as f32)
             .child(overlay)
-            .child(styled)
-            .into_any_element()
+            .child(styled);
+        match &self.message {
+            Some(scroll) => div()
+                .id("message")
+                .debug_selector(|| "message".into())
+                .w_full()
+                .max_h(window.line_height() * MESSAGE_LINES)
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .child(area)
+                .into_any_element(),
+            None => area.into_any_element(),
+        }
     }
 }
 
@@ -699,6 +770,8 @@ impl Element for Line {
         let empty = field.content.is_empty();
         let (text, color): (SharedString, gpui::Hsla) = if empty {
             (field.placeholder.clone(), colors.muted_foreground.into())
+        } else if field.secret {
+            (masked(&field.content).into(), style.color)
         } else {
             (field.content.clone().into(), style.color)
         };
@@ -843,12 +916,74 @@ fn one_line(text: &str) -> String {
     text.replace("\r\n", " ").replace(['\r', '\n'], " ")
 }
 
+fn masked(text: &str) -> String {
+    text.chars().map(|c| "*".repeat(c.len_utf8())).collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::one_line;
+    use super::*;
+    use crate::store::Store;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn a_message_takes_new_lines_grows_and_keeps_the_caret_in_view(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Store::default());
+            theme::refresh(cx);
+            crate::keymap::bind(cx);
+        });
+        let (field, cx) = cx.add_window_view(|_, cx| TextField::message("Ask", cx));
+        let sent = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = sent.clone();
+        cx.update(|window, cx| {
+            cx.subscribe(&field, move |_, event, _| {
+                if *event == FieldEvent::Submit {
+                    count.set(count.get() + 1);
+                }
+            })
+            .detach();
+            field.focus_handle(cx).focus(window, cx);
+        });
+        let height = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.debug_bounds("message").unwrap().size.height
+        };
+        let one = height(cx);
+        cx.simulate_keystrokes("a shift-enter b");
+        assert_eq!(field.read_with(cx, |f, _| f.text().to_string()), "a\nb");
+        assert_eq!(height(cx), one * 2.);
+        assert_eq!(sent.get(), 0);
+
+        for _ in 0..20 {
+            cx.simulate_keystrokes("shift-enter c");
+        }
+        assert_eq!(height(cx), one * MESSAGE_LINES);
+        let offset = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            field.read_with(cx, |f, _| f.message.as_ref().unwrap().offset().y)
+        };
+        assert_eq!(offset(cx), -one * (22. - MESSAGE_LINES));
+        for _ in 0..21 {
+            cx.simulate_keystrokes("up");
+        }
+        assert_eq!(offset(cx), px(0.));
+
+        cx.simulate_keystrokes("enter");
+        assert_eq!(sent.get(), 1);
+        field.update(cx, |field, cx| field.set_text("", cx));
+        assert_eq!(height(cx), one, "it shrinks back once sent");
+    }
 
     #[test]
     fn line_breaks_of_any_platform_become_spaces() {
         assert_eq!(one_line("a\r\nb\nc\rd"), "a b c d");
+    }
+
+    #[test]
+    fn masking_keeps_byte_offsets() {
+        for text in ["sk-or-v1-abc", "kéy", ""] {
+            assert_eq!(masked(text).len(), text.len());
+        }
     }
 }

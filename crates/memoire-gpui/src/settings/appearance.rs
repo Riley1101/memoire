@@ -196,21 +196,21 @@ pub(super) const FLAVOURS: [(&str, &str, &str); 4] = [
     (
         "paper",
         "Paper",
-        "A warm page with a soft shadow and ornamental quotes. Reads like a printed manuscript.",
+        "A warm page with a title page, centred headings and ornamental quotes. Reads like a printed book.",
     ),
     (
         "default",
         "Classic",
-        "Serif type on a plain background. Understated and book-like without the page effect.",
+        "Italic titles and headings on a plain background. Book-like without the page effect.",
     ),
     (
         "minimal",
         "Minimal",
-        "Sans-serif and airy. Closer to a plain document than a book.",
+        "One quiet serif, with small titles and headings. The writing comes first.",
     ),
     (
         "technical",
         "Technical",
-        "Compact sans-serif with code-friendly quotes. Built for notes and docs, not prose.",
+        "Bold sans-serif headings and code-friendly quotes. Built for notes and docs, not prose.",
     ),
 ];

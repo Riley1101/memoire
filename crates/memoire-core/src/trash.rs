@@ -13,6 +13,7 @@
 //!   <id>/
 //!     meta.json      original path, kind and the time it was deleted
 //!     payload/       the file, or the folder with everything in it
+//!     about.md       its page in the codex, if it had one of its own
 //! ```
 //!
 //! The id keeps two writings of the same name, deleted at different times,
@@ -146,6 +147,9 @@ pub fn send_to_trash(
         item_count,
     };
     write_meta(&entry_dir, &entry)?;
+    if let Err(error) = crate::codex::stash_book(content_dir, relative, &entry_dir) {
+        eprintln!("The page about {relative} stayed in the codex: {error}");
+    }
     Ok(entry)
 }
 
@@ -190,7 +194,7 @@ pub fn list(content_dir: &Path) -> Result<Vec<TrashEntry>, FileError> {
     Ok(entries)
 }
 
-fn free_restore_path(content_dir: &Path, original: &str) -> String {
+fn free_restore_path(content_dir: &Path, original: &str, entry_dir: &Path) -> String {
     let (dir, file) = match original.rsplit_once('/') {
         Some((dir, file)) => (Some(dir), file),
         None => (None, original),
@@ -210,7 +214,9 @@ fn free_restore_path(content_dir: &Path, original: &str) -> String {
         }
     };
     path_for(&crate::library::first_free(stem, |stem| {
-        crate::disk::exists(content_dir.join(path_for(stem)))
+        let path = path_for(stem);
+        crate::disk::exists(content_dir.join(&path))
+            || crate::codex::page_in_the_way(content_dir, &path, entry_dir)
     }))
 }
 
@@ -223,12 +229,13 @@ pub fn restore(content_dir: &Path, id: &str) -> Result<String, FileError> {
         return Err(FileError::InvalidPath(entry.original_path));
     }
 
-    let restored = free_restore_path(content_dir, &entry.original_path);
+    let restored = free_restore_path(content_dir, &entry.original_path, &entry_dir);
     let target = crate::library::resolve_in(content_dir, &restored)?;
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
 
+    crate::codex::unstash_book(content_dir, &restored, &entry_dir)?;
     if fs::rename(&source, &target).is_err() {
         copy_recursive(&source, &target)?;
     }

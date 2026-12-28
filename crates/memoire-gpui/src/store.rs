@@ -39,11 +39,13 @@ pub mod key {
     pub const DENSITY: &str = "density";
     pub const PAGE_WIDTH: &str = "pageWidth";
     pub const FONT_SIZE: &str = "fontSize";
+    pub const COMPANION_SIZE: &str = "companionSize";
     pub const LIBRARY_OPEN: &str = "libraryOpen";
     pub const OUTLINE_OPEN: &str = "outlineOpen";
     pub const SCENE_WIDTH: &str = "sceneWidth";
     pub const LAST_WRITING: &str = "lastWriting";
     pub const CODEX_IGNORED: &str = "codexIgnored";
+    pub const BOOK_DISMISSED: &str = "bookDismissed";
     pub const WRITING: &str = "writing";
 }
 

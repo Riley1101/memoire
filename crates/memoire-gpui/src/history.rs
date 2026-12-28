@@ -1,12 +1,13 @@
 //! The history panel: every saved version of the open
-//! writing, newest first, on a git-style graph. Clicking one goes back to it.
+//! writing, newest first, on a git-style graph. Clicking one goes back to it. Autosaves
+//! from before they shared a version are folded into the last of their sitting.
 
 use gpui::{
     Bounds, Context, EventEmitter, Hsla, InteractiveElement, IntoElement, ParentElement,
     PathBuilder, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Window, canvas,
     div, fill, point, prelude::*, px, size, uniform_list,
 };
-use memoire_core::undotree::HistorySummary;
+use memoire_core::undotree::{HistorySummary, NodeSummary};
 use std::rc::Rc;
 
 use crate::theme;
@@ -31,8 +32,26 @@ pub struct Row {
     pub passthrough: Vec<usize>,
 }
 
-pub fn layout(history: &HistorySummary) -> (Vec<Row>, usize) {
+fn unfolded(history: &HistorySummary) -> Vec<NodeSummary> {
     let nodes = &history.nodes;
+    let mut shown = nodes.clone();
+    for (id, node) in nodes.iter().enumerate() {
+        let mut parent = node.parent;
+        while let Some(p) = parent.filter(|p| nodes[p.0].folded) {
+            parent = nodes[p.0].parent;
+        }
+        shown[id].parent = parent;
+        for child in &mut shown[id].children {
+            while nodes[child.0].folded {
+                *child = nodes[child.0].children[0];
+            }
+        }
+    }
+    shown
+}
+
+pub fn layout(history: &HistorySummary) -> (Vec<Row>, usize) {
+    let nodes = &unfolded(history);
     let Some(root) = nodes.iter().position(|n| n.parent.is_none()) else {
         return (Vec::new(), 0);
     };
@@ -361,7 +380,7 @@ fn paint_rail(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memoire_core::undotree::{NodeIndex, NodeSummary};
+    use memoire_core::undotree::NodeIndex;
 
     fn history(parents: &[Option<usize>], current: usize) -> HistorySummary {
         let mut nodes: Vec<NodeSummary> = parents
@@ -371,6 +390,7 @@ mod tests {
                 children: Vec::new(),
                 created_at: None,
                 preview: String::new(),
+                folded: false,
             })
             .collect();
         for (id, p) in parents.iter().enumerate() {
@@ -391,6 +411,18 @@ mod tests {
         assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [2, 1, 0]);
         assert!(rows[0].current && !rows[0].has_incoming);
         assert!(rows[2].root && rows[2].has_incoming);
+    }
+
+    #[test]
+    fn folded_versions_leave_no_gap_in_the_line() {
+        let mut history = history(&[None, Some(0), Some(1), Some(2), Some(0)], 3);
+        history.nodes[1].folded = true;
+        history.nodes[2].folded = true;
+        let (rows, lanes) = layout(&history);
+        assert_eq!(lanes, 2);
+        assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [4, 3, 0]);
+        assert!(rows[1].current && rows[1].parent_lane == Some(0));
+        assert!(rows[0].branch_start && rows[2].has_incoming);
     }
 
     #[test]

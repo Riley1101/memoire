@@ -163,6 +163,9 @@ fn pieces(block: &Block, drawn: bool) -> Option<Vec<(String, Span)>> {
                         },
                     ),
                     Inline::HardBreak => ("\n".into(), Span::default()),
+                    Inline::Html(html) if drawn && editor_core::is_line_break(html) => {
+                        ("\n".into(), Span::default())
+                    }
                     Inline::Image(_) if drawn => ("\u{1F5BC}".into(), Span::default()),
                     Inline::Image(_) | Inline::Html(_) => ("\u{FFFC}".into(), Span::default()),
                 });

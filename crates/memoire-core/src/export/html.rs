@@ -15,7 +15,8 @@ pub(super) fn html_escape(text: &str) -> String {
 }
 
 pub(super) fn markdown_to_html(markdown: &str, source: PictureSource) -> String {
-    let events = draw_pictures(clean_events(markdown), |picture, file, alt| {
+    let events = screenplay::draw_scripts(clean_events(markdown));
+    let events = draw_pictures(events, |picture, file, alt| {
         let alt = html_escape(alt);
         let style = picture
             .width
@@ -94,6 +95,7 @@ pub(super) fn render_html(request: &ExportRequest, book: &Book) -> String {
     if !title.is_empty() {
         front.push_str(&format!("<h1 class=\"book-title\">{title}</h1>\n"));
         if !request.author.trim().is_empty() {
+            front.push_str(credit_html(book));
             front.push_str(&format!(
                 "<p class=\"book-author\">{}</p>\n",
                 html_escape(request.author.trim())
@@ -109,8 +111,28 @@ pub(super) fn render_html(request: &ExportRequest, book: &Book) -> String {
     }
 
     format!(
-        "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>{title}</title>\n<style>{BOOK_CSS}{PRINT_CSS}</style>\n</head>\n<body>\n{front}{body}</body>\n</html>\n"
+        "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>{title}</title>\n<style>{PRINT_CSS}{}</style>\n</head>\n<body>\n{front}{body}</body>\n</html>\n",
+        book_css(book)
     )
+}
+
+pub(super) fn credit_html(book: &Book) -> &'static str {
+    if book.is_screenplay() {
+        "<p class=\"book-credit\">Written by</p>\n"
+    } else {
+        ""
+    }
+}
+
+pub(super) fn book_css(book: &Book) -> String {
+    let mut css = BOOK_CSS.to_string();
+    if book.has_screenplay() {
+        css.push_str(screenplay::CSS);
+    }
+    if book.is_screenplay() {
+        css.push_str(screenplay::WHOLE_CSS);
+    }
+    css
 }
 
 pub(super) fn matter_html(m: &Matter, source: PictureSource) -> String {

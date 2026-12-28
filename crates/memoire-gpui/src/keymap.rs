@@ -70,6 +70,8 @@ pub fn bind(cx: &mut App) {
             ("cmd-alt-shift-h", "ctrl-alt-shift-h", shell::ToggleHistory),
             ("cmd-alt-z", "ctrl-alt-z", shell::PreviousVersion),
             ("cmd-alt-shift-z", "ctrl-alt-shift-z", shell::NextVersion),
+            ("cmd-alt-up", "ctrl-pageup", shell::PreviousWriting),
+            ("cmd-alt-down", "ctrl-pagedown", shell::NextWriting),
             ("cmd-shift-o", "ctrl-shift-o", shell::ToggleScene),
             ("cmd-.", "ctrl-.", shell::ToggleFocusMode),
             ("cmd-shift-e", "ctrl-shift-e", shell::Export),
@@ -79,6 +81,13 @@ pub fn bind(cx: &mut App) {
             ("cmd--", "ctrl--", shell::SmallerText),
             ("cmd-0", "ctrl-0", shell::ResetText),
             ("escape", "escape", shell::Escape),
+        );
+    }
+
+    #[cfg(feature = "desktop")]
+    {
+        keys!("Shell";
+            ("cmd-shift-a", "ctrl-shift-a", shell::ToggleAssistant),
         );
     }
 
@@ -199,7 +208,7 @@ pub fn bind(cx: &mut App) {
         );
     }
 
-    for context in ["TextField", "TextArea"] {
+    for context in ["TextField", "TextArea", "TextMessage"] {
         keys!(context;
             ("backspace", "backspace", field::Backspace),
             ("delete", "delete", field::Delete),
@@ -229,6 +238,15 @@ pub fn bind(cx: &mut App) {
         ("enter", "enter", field::Newline),
         ("shift-enter", "shift-enter", field::Newline),
         ("cmd-enter", "ctrl-enter", field::Submit),
+        ("up", "up", field::LineUp),
+        ("down", "down", field::LineDown),
+    );
+
+    keys!("TextMessage";
+        ("enter", "enter", field::Submit),
+        ("cmd-enter", "ctrl-enter", field::Submit),
+        ("shift-enter", "shift-enter", field::Newline),
+        ("alt-enter", "alt-enter", field::Newline),
         ("up", "up", field::LineUp),
         ("down", "down", field::LineDown),
     );

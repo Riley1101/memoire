@@ -18,6 +18,9 @@
 //! Free notes...
 //! ```
 //!
+//! One file in a binder's codex isn't an entry: `About this book.md`, what the
+//! companion should know about the whole book (`codex/book.rs`).
+//!
 //! Keys the codex doesn't know are kept as they were. Being plain files, entries
 //! sync and version like any other writing; `library` keeps them out of the
 //! writing lists.
@@ -31,12 +34,15 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 mod assistant;
+mod book;
 mod entity;
 mod insights;
 mod matcher;
 mod snippets;
 
 pub use assistant::*;
+pub use book::*;
+pub(crate) use book::{page_in_the_way, stash_book, unstash_book};
 pub use entity::*;
 pub use insights::{
     NameCandidate, NearMiss, PresenceNote, near_misses, presence_notes, unknown_names,
@@ -126,7 +132,7 @@ mod tests {
         assert!(message.contains("Scar: left hand"));
         assert!(message.contains("[1] One.\n\n[2] Two, with her right hand."));
         assert!(!message.contains("status"));
-        let parsed: Continuity = crate::responses::parse_json_reply(
+        let parsed: Continuity = serde_json::from_str(
             r#"{"clashes":[{"entry":"Aria","sheet":"left hand","writing":"right hand","paragraph":2}]}"#,
         )
         .unwrap();

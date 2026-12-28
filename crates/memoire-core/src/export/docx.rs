@@ -2,11 +2,13 @@
 
 use docx_rs::{
     AlignmentType, BreakType, Docx, FieldCharType, Header, InstrPAGE, InstrText, LineSpacing,
-    PageMargin, Paragraph, Run, RunFonts, SpecialIndentType, Style, StyleType, TableOfContents,
-    TableOfContentsItem,
+    LineSpacingType, PageMargin, PageNumType, Paragraph, Run, RunFonts, SectionProperty,
+    SpecialIndentType, Style, StyleType, TableOfContents, TableOfContentsItem,
 };
 
+use super::screenplay::{COLUMN_INCHES, Piece};
 use super::*;
+use editor_core::{Inline, InlineContent, MarkSet, ScriptElement};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Marks {
@@ -26,6 +28,7 @@ pub(super) struct DocxWriter {
     quote_depth: usize,
     lists: Vec<Option<u64>>,
     in_code_block: bool,
+    in_script: bool,
     code_block: String,
     seen_top_heading: bool,
     matter: Option<MatterStyle>,
@@ -39,8 +42,11 @@ pub(super) const EMU_PER_PIXEL: u32 = 9525;
 pub(super) const TWIPS_PER_INCH: i32 = 1440;
 
 impl DocxWriter {
-    fn new(manuscript: bool, chapter_page_breaks: bool) -> Self {
-        let body_font = if manuscript {
+    fn new(manuscript: bool, chapter_page_breaks: bool, book: &Book) -> Self {
+        let screenplay = book.is_screenplay();
+        let body_font = if screenplay {
+            SCRIPT_FONT
+        } else if manuscript {
             "Times New Roman"
         } else {
             "Georgia"
@@ -64,6 +70,18 @@ impl DocxWriter {
         let heading_sizes = [40usize, 32, 28, 26, 24, 24];
         for (i, size) in heading_sizes.iter().enumerate() {
             let level = i + 1;
+            if screenplay {
+                docx = docx.add_style(
+                    Style::new(format!("Heading{level}"), StyleType::Paragraph)
+                        .name(format!("Heading {level}"))
+                        .size(24)
+                        .underline("single")
+                        .align(AlignmentType::Center)
+                        .outline_lvl(i)
+                        .line_spacing(script_spacing(2).after(240)),
+                );
+                continue;
+            }
             let mut style = Style::new(format!("Heading{level}"), StyleType::Paragraph)
                 .name(format!("Heading {level}"))
                 .size(*size)
@@ -77,6 +95,12 @@ impl DocxWriter {
             docx = docx.add_style(style);
         }
 
+        if book.has_screenplay() {
+            for element in ScriptElement::ALL {
+                docx = docx.add_style(script_style(element));
+            }
+        }
+
         DocxWriter {
             docx,
             manuscript,
@@ -87,6 +111,7 @@ impl DocxWriter {
             quote_depth: 0,
             lists: Vec::new(),
             in_code_block: false,
+            in_script: false,
             code_block: String::new(),
             seen_top_heading: false,
             matter: None,
@@ -220,6 +245,67 @@ impl DocxWriter {
         self.flush_paragraph();
     }
 
+    fn write_script(&mut self, fountain: &str) {
+        let mut new_page = false;
+        for piece in screenplay::read(fountain) {
+            let turn = std::mem::take(&mut new_page);
+            match piece {
+                Piece::Line {
+                    element,
+                    content,
+                    gap,
+                } => self.script_line(element, &content, gap, turn),
+                Piece::Speech { cue, rows, gap } => {
+                    self.script_line(ScriptElement::Character, &cue, gap, turn);
+                    for (element, content) in &rows {
+                        self.script_line(*element, content, 0, false);
+                    }
+                }
+                Piece::PageBreak => new_page = true,
+            }
+        }
+    }
+
+    fn script_line(
+        &mut self,
+        element: ScriptElement,
+        content: &InlineContent,
+        gap: u32,
+        new_page: bool,
+    ) {
+        let keep = matches!(
+            element,
+            ScriptElement::SceneHeading | ScriptElement::Character | ScriptElement::Parenthetical
+        );
+        let mut p = Paragraph::new()
+            .style(script_style_id(element))
+            .keep_next(keep)
+            .widow_control(true)
+            .line_spacing(script_spacing(gap));
+        if new_page {
+            p = p.page_break_before(true);
+        }
+        for piece in content.pieces() {
+            match piece {
+                Inline::Text { text, marks, .. } => {
+                    let mut run = Run::new().add_text(text);
+                    if marks.contains(MarkSet::BOLD) {
+                        run = run.bold();
+                    }
+                    if marks.contains(MarkSet::ITALIC) {
+                        run = run.italic();
+                    }
+                    p = p.add_run(run);
+                }
+                Inline::HardBreak => {
+                    p = p.add_run(Run::new().add_break(BreakType::TextWrapping));
+                }
+                Inline::Image(_) | Inline::Html(_) => {}
+            }
+        }
+        self.docx = std::mem::take(&mut self.docx).add_paragraph(p);
+    }
+
     fn write_picture(&mut self, picture: &Picture, alt: &str) {
         let png = picture.read().and_then(|file| {
             let bytes = if file.format == image::ImageFormat::Png {
@@ -311,6 +397,7 @@ impl DocxWriter {
                 }
                 Tag::CodeBlock(_) => {
                     self.flush_paragraph();
+                    self.in_script = screenplay::is_fence(&tag);
                     self.in_code_block = true;
                     self.code_block.clear();
                 }
@@ -354,6 +441,10 @@ impl DocxWriter {
                 TagEnd::CodeBlock => {
                     self.in_code_block = false;
                     let code = std::mem::take(&mut self.code_block);
+                    if std::mem::take(&mut self.in_script) {
+                        self.write_script(&code);
+                        return;
+                    }
                     for line in code.trim_end_matches('\n').lines() {
                         let p = Paragraph::new()
                             .line_spacing(LineSpacing::new().line(240).after(0))
@@ -417,6 +508,141 @@ impl DocxWriter {
     }
 }
 
+const SCRIPT_FONT: &str = "Courier New";
+
+fn script_fonts() -> RunFonts {
+    RunFonts::new()
+        .ascii(SCRIPT_FONT)
+        .hi_ansi(SCRIPT_FONT)
+        .cs(SCRIPT_FONT)
+}
+
+fn script_spacing(gap: u32) -> LineSpacing {
+    LineSpacing::new()
+        .line_rule(LineSpacingType::Exact)
+        .line(240)
+        .before(gap * 240)
+        .after(0)
+}
+
+fn script_style_id(element: ScriptElement) -> &'static str {
+    match element {
+        ScriptElement::SceneHeading => "SceneHeading",
+        ScriptElement::Action => "Action",
+        ScriptElement::Character => "Character",
+        ScriptElement::Parenthetical => "Parenthetical",
+        ScriptElement::Dialogue => "Dialogue",
+        ScriptElement::Transition => "Transition",
+        ScriptElement::Centered => "Centered",
+    }
+}
+
+fn script_style(element: ScriptElement) -> Style {
+    let twips = |inches: f32| (inches * TWIPS_PER_INCH as f32).round() as i32;
+    let (left, right) = screenplay::indents(element);
+    let hang = (element == ScriptElement::Parenthetical).then_some(144);
+    let style = Style::new(script_style_id(element), StyleType::Paragraph)
+        .name(element.label())
+        .size(24)
+        .fonts(script_fonts())
+        .indent(
+            Some(twips(left) + hang.unwrap_or(0)),
+            hang.map(SpecialIndentType::Hanging),
+            Some(twips(right)),
+            None,
+        )
+        .line_spacing(script_spacing(0));
+    match element {
+        ScriptElement::Transition => style.align(AlignmentType::Right),
+        ScriptElement::Centered => style.align(AlignmentType::Center),
+        _ => style,
+    }
+}
+
+fn script_page(size: PageSize) -> ((u32, u32), PageMargin) {
+    let (width, height): (u32, u32) = match size {
+        PageSize::A4 => (11906, 16838),
+        PageSize::Letter => (12240, 15840),
+    };
+    let left = TWIPS_PER_INCH * 3 / 2;
+    let column = (COLUMN_INCHES * TWIPS_PER_INCH as f32) as i32;
+    let margin = PageMargin::new()
+        .top(TWIPS_PER_INCH)
+        .bottom(TWIPS_PER_INCH)
+        .left(left)
+        .right(width as i32 - left - column)
+        .header(TWIPS_PER_INCH / 2)
+        .footer(TWIPS_PER_INCH / 2);
+    ((width, height), margin)
+}
+
+fn page_number(run: Run) -> Run {
+    run.add_field_char(FieldCharType::Begin, false)
+        .add_instr_text(InstrText::PAGE(InstrPAGE::new()))
+        .add_field_char(FieldCharType::Separate, false)
+        .add_text("1")
+        .add_field_char(FieldCharType::End, false)
+}
+
+impl DocxWriter {
+    fn script_opening(&mut self, request: &ExportRequest, front: &[Matter]) {
+        let ((width, height), margin) = script_page(request.page_size);
+        let centered = |text: &str, before: u32| {
+            Paragraph::new()
+                .align(AlignmentType::Center)
+                .line_spacing(LineSpacing::new().before(before))
+                .add_run(Run::new().add_text(text).fonts(script_fonts()))
+        };
+        let (title, author) = (request.title.trim(), request.author.trim());
+        let mut docx = std::mem::take(&mut self.docx);
+        if !title.is_empty() {
+            docx = docx.add_paragraph(
+                Paragraph::new()
+                    .align(AlignmentType::Center)
+                    .line_spacing(LineSpacing::new().before(TWIPS_PER_INCH as u32 * 5 / 2))
+                    .add_run(
+                        Run::new()
+                            .add_text(title.to_uppercase())
+                            .underline("single")
+                            .fonts(script_fonts()),
+                    ),
+            );
+            if !author.is_empty() {
+                docx = docx
+                    .add_paragraph(centered("Written by", 960))
+                    .add_paragraph(centered(author, 240));
+            }
+        }
+        self.docx = docx;
+        for (i, m) in front.iter().enumerate() {
+            if i > 0 || !title.is_empty() {
+                self.page_break();
+            }
+            self.write_matter(m);
+        }
+        let mut docx = std::mem::take(&mut self.docx);
+        if !title.is_empty() || !front.is_empty() {
+            docx = docx.add_paragraph(
+                Paragraph::new().section_property(
+                    SectionProperty::new()
+                        .page_size(docx_rs::PageSize::new().size(width, height))
+                        .page_margin(margin.clone()),
+                ),
+            );
+        }
+        let number = page_number(Run::new().fonts(script_fonts())).add_text(".");
+        self.docx = docx
+            .page_size(width, height)
+            .page_margin(margin)
+            .page_num_type(PageNumType::new().start(1))
+            .header(
+                Header::new()
+                    .add_paragraph(Paragraph::new().align(AlignmentType::Right).add_run(number)),
+            )
+            .first_header(Header::new());
+    }
+}
+
 pub(super) fn heading_number(level: HeadingLevel) -> usize {
     match level {
         HeadingLevel::H1 => 1,
@@ -430,10 +656,15 @@ pub(super) fn heading_number(level: HeadingLevel) -> usize {
 
 pub(super) fn render_docx(request: &ExportRequest, book: &Book) -> Result<Vec<u8>, ExportError> {
     let parts = &book.parts;
-    let mut writer = DocxWriter::new(request.manuscript_format, request.chapter_page_breaks);
+    let mut writer = DocxWriter::new(request.manuscript_format, request.chapter_page_breaks, book);
+
+    let screenplay = book.is_screenplay();
+    if screenplay {
+        writer.script_opening(request, &book.front);
+    }
 
     let title = request.title.trim();
-    if !title.is_empty() {
+    if !title.is_empty() && !screenplay {
         let mut p = Paragraph::new()
             .align(AlignmentType::Center)
             .line_spacing(
@@ -455,7 +686,7 @@ pub(super) fn render_docx(request: &ExportRequest, book: &Book) -> Result<Vec<u8
         writer.page_break();
     }
 
-    for m in &book.front {
+    for m in book.front.iter().filter(|_| !screenplay) {
         writer.write_matter(m);
         writer.page_break();
     }
@@ -490,12 +721,7 @@ pub(super) fn render_docx(request: &ExportRequest, book: &Book) -> Result<Vec<u8
         if !head.is_empty() {
             run = run.add_text(format!("{head} / "));
         }
-        let run = run
-            .add_field_char(FieldCharType::Begin, false)
-            .add_instr_text(InstrText::PAGE(InstrPAGE::new()))
-            .add_field_char(FieldCharType::Separate, false)
-            .add_text("1")
-            .add_field_char(FieldCharType::End, false);
+        let run = page_number(run);
         let header =
             Header::new().add_paragraph(Paragraph::new().align(AlignmentType::Right).add_run(run));
         writer.docx = std::mem::take(&mut writer.docx).header(header);

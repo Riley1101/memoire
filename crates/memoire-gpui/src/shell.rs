@@ -1,6 +1,9 @@
 //! The window: the desk, the library panel on it, and the one
 //! screen showing beside it, home or a writing. Moving between them goes
 //! through here, so an open writing is always saved before it is left.
+//!
+//! When the focused field goes away with its panel, focus returns to the
+//! screen: with nothing focused, no button or shortcut would reach the shell.
 
 use gpui::{
     App, AppContext, BorrowAppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
@@ -17,7 +20,7 @@ use crate::home::HomeScreen;
 use crate::import_dialog::{ImportDialog, ImportEvent};
 use crate::library::{self, Library, Place};
 use crate::palette::{Choice, Mode, Palette, PaletteEvent};
-use crate::scene_panel::{self, SceneEvent, ScenePanel};
+use crate::scene_panel::{SceneEvent, ScenePanel};
 use crate::settings::SettingsScreen;
 use crate::shortcuts::Shortcuts;
 use crate::store::{Store, key};
@@ -27,10 +30,15 @@ use crate::trash::{TrashEvent, TrashScreen};
 use crate::versions::Versions;
 use crate::writing::{self, WritingScreen};
 
+#[cfg(feature = "desktop")]
+mod assistant;
 mod files;
 mod overlays;
 mod render;
+mod side;
 mod sidebar;
+#[cfg(test)]
+mod version_tests;
 
 pub use crate::actions::*;
 
@@ -47,6 +55,10 @@ pub struct Shell {
     palette: Option<(Entity<Palette>, Subscription)>,
     history: Option<(Entity<HistoryPanel>, Subscription)>,
     scene: Option<(Entity<ScenePanel>, Subscription)>,
+    #[cfg(feature = "desktop")]
+    assistant: Option<(Entity<crate::assistant_panel::AssistantPanel>, Subscription)>,
+    assistant_open: bool,
+    side: side::Side,
     page: Option<Page>,
     export: Option<(Entity<ExportDialog>, Subscription)>,
     import: Option<(Entity<ImportDialog>, Subscription)>,
@@ -78,8 +90,11 @@ impl Shell {
     pub fn new(
         content_dir: Option<PathBuf>,
         history_dir: Option<PathBuf>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.on_focus_lost(window, |shell, window, cx| shell.focus(window, cx))
+            .detach();
         let library = Rc::new(Library::load(
             content_dir.as_deref(),
             history_dir.as_deref(),
@@ -91,7 +106,11 @@ impl Shell {
         #[cfg(feature = "desktop")]
         {
             let sync = crate::sync::init(cx);
+            crate::local_ai::init(cx);
             cx.observe(&sync, |_, _, cx| cx.notify()).detach();
+            for ai in crate::local_ai::all(cx) {
+                cx.observe(&ai, |_, _, cx| cx.notify()).detach();
+            }
         }
         Self {
             content_dir,
@@ -103,6 +122,10 @@ impl Shell {
             palette: None,
             history: None,
             scene: None,
+            #[cfg(feature = "desktop")]
+            assistant: None,
+            assistant_open: false,
+            side: side::Side::default(),
             page: None,
             export: None,
             import: None,
@@ -158,6 +181,29 @@ impl Shell {
         };
         self.open(path, name.to_string(), window, cx);
         true
+    }
+
+    fn step_writing(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.open_name.clone() else {
+            return;
+        };
+        let Some(binder) = memoire_core::name::binder(&name) else {
+            return;
+        };
+        let outline = self.library.outline(binder);
+        if let Some(to) = crate::manuscript::neighbour(&outline, &name, forward) {
+            self.open_named(to, window, cx);
+        }
+    }
+
+    fn sync_binder(&self, cx: &mut Context<Self>) {
+        let (Some(screen), Some(name)) = (&self.writing, &self.open_name) else {
+            return;
+        };
+        let outline = memoire_core::name::binder(name)
+            .map(|binder| self.library.outline(binder))
+            .unwrap_or_default();
+        screen.update(cx, |screen, cx| screen.set_binder(outline, cx));
     }
 
     fn show_writing(
@@ -216,7 +262,11 @@ impl Shell {
             },
         )
         .detach();
+        #[cfg(feature = "desktop")]
+        let notes = Self::notes_for(&name, &editor, window, cx);
         let screen = cx.new(|cx| WritingScreen::new(editor, cx));
+        #[cfg(feature = "desktop")]
+        screen.update(cx, |screen, _| screen.set_notes(notes));
         if let Some((binder, _)) = name.split_once('/') {
             let others = self
                 .library
@@ -234,12 +284,18 @@ impl Shell {
         self.open_name = Some(name.clone());
         self.scene = None;
         let store = cx.global::<Store>();
-        if store.flag(key::OUTLINE_OPEN) && !self.scene_floats(store, window) {
+        let docks = !self.side_floats(store, window);
+        let outline = store.flag(key::OUTLINE_OPEN);
+        self.assistant_open &= docks;
+        #[cfg(feature = "desktop")]
+        self.assistant_follows(cx);
+        if outline && docks && !self.assistant_open {
             self.open_scene(window, cx);
         }
         cx.update_global::<Store, _>(|store, _| store.set(key::LAST_WRITING, name));
         self.refresh_history(cx);
         self.sync_toolbar(cx);
+        self.sync_binder(cx);
         cx.notify();
     }
 
@@ -260,48 +316,6 @@ impl Shell {
             window.toggle_fullscreen();
         }
         cx.notify();
-    }
-
-    fn toggle_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.leave_focus_mode(self.scene.is_some(), window, cx) {
-            return;
-        }
-        let floats = self.scene_floats(cx.global::<Store>(), window);
-        let behind_history = floats && self.history.is_some();
-        let open = self.scene.is_none() || behind_history;
-        if behind_history {
-            self.history = None;
-        }
-        if !floats {
-            cx.update_global::<Store, _>(|store, _| store.set_flag(key::OUTLINE_OPEN, open));
-        }
-        if open {
-            self.open_scene(window, cx);
-        } else {
-            self.save_synopsis(cx);
-            self.scene = None;
-        }
-        self.sync_toolbar(cx);
-        cx.notify();
-    }
-
-    fn scene_floats(&self, store: &Store, window: &Window) -> bool {
-        let beside = if self.history.is_some() || library::docked_beside_writing(store, window) {
-            library::SIDE_PANEL_WIDTH + PANEL_GAP
-        } else {
-            0.
-        };
-        let panels = beside + scene_panel::saved_width(store) + PANEL_GAP * 3.;
-        f32::from(window.viewport_size().width) - panels < MIN_EDITOR_WIDTH
-    }
-
-    fn scene_sheet_open(&self, store: &Store, window: &Window) -> bool {
-        self.writing.is_some()
-            && self.scene.is_some()
-            && !self.focus_mode
-            && self.history.is_none()
-            && !self.library_sheet_open(store, window)
-            && self.scene_floats(store, window)
     }
 
     fn save_synopsis(&self, cx: &mut Context<Self>) {
@@ -341,7 +355,7 @@ impl Shell {
                 }
                 SceneEvent::OpenEntry(path) => shell.open_codex_entry(path, window, cx),
                 SceneEvent::Jumped => {
-                    if shell.scene_sheet_open(cx.global::<Store>(), window) {
+                    if shell.side_sheet_open(cx.global::<Store>(), window) {
                         shell.toggle_scene(window, cx);
                     }
                 }
@@ -377,7 +391,7 @@ impl Shell {
             }
             return;
         }
-        let open = cx.global::<Store>().flag(key::LIBRARY_OPEN) && self.history.is_none();
+        let open = library::library_open(cx.global::<Store>(), window) && self.history.is_none();
         if self.leave_focus_mode(open, window, cx) {
             return;
         }
@@ -415,7 +429,7 @@ impl Shell {
         self.writing.is_some()
             && !self.focus_mode
             && self.history.is_none()
-            && store.flag(key::LIBRARY_OPEN)
+            && library::library_open(store, window)
             && !library::docked_beside_writing(store, window)
     }
 
@@ -478,8 +492,19 @@ impl Shell {
         if self.leave_writing(cx).is_err() {
             return;
         }
-        let text = cx.update_global::<Versions, _>(|versions, _| pick(versions, &name));
+        let on_disk = memoire_core::disk::read_to_string(&path).ok();
+        let text = cx.update_global::<Versions, _>(|versions, _| {
+            if let Some(on_disk) = &on_disk {
+                versions.catch_up(&name, on_disk);
+            }
+            pick(versions, &name).or_else(|| versions.current(&name))
+        });
         let Some(text) = text else { return };
+        if on_disk.as_ref() != Some(&text)
+            && let Err(error) = memoire_core::disk::write_atomic(&path, &text)
+        {
+            toast::error("Couldn't save that version to the file", error, cx);
+        }
         self.show_writing(path, name, text, window, cx);
         if scene && self.scene.is_none() {
             self.open_scene(window, cx);
@@ -491,9 +516,12 @@ impl Shell {
     }
 
     fn sync_toolbar(&self, cx: &mut Context<Self>) {
-        let (history, scene) = (self.history.is_some(), self.scene.is_some());
+        let history = self.history.is_some();
+        let side = self.scene.is_some() || self.assistant_open;
         if let Some(screen) = &self.writing {
-            screen.update(cx, |screen, cx| screen.set_panels_open(history, scene, cx));
+            screen.update(cx, |screen, cx| {
+                screen.set_panels_open(history, side, self.assistant_open, cx);
+            });
         }
     }
 
@@ -562,6 +590,16 @@ impl Shell {
 }
 
 pub(crate) fn read_writing(name: &str, path: &Path, cx: &mut App) -> std::io::Result<String> {
-    let version = cx.update_global::<Versions, _>(|versions, _| versions.current(name));
-    version.map_or_else(|| memoire_core::disk::read_to_string(path), Ok)
+    let on_disk = memoire_core::disk::read_to_string(path);
+    cx.update_global::<Versions, _>(|versions, _| {
+        let known = versions.current(name);
+        match (on_disk, known) {
+            (Ok(text), Some(_)) => {
+                versions.catch_up(name, &text);
+                Ok(text)
+            }
+            (Err(error), Some(known)) if error.kind() == std::io::ErrorKind::NotFound => Ok(known),
+            (read, _) => read,
+        }
+    })
 }

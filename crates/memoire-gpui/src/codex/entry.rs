@@ -516,8 +516,28 @@ impl CodexScreen {
             let empty = sheet.empty_fields(cx).len()
                 + usize::from(sheet.summary.read(cx).text().trim().is_empty());
             let mentions = self.study.total(path);
-            if empty == 0 || mentions == 0 || !crate::ai::available(cx) {
+            if empty == 0 || mentions == 0 {
                 return None;
+            }
+            if !crate::ai::available(cx) {
+                return cfg!(feature = "desktop").then(|| {
+                    div()
+                        .pb(px(6.))
+                        .child(
+                            crate::ui::button(
+                                "draft-turn-on",
+                                Some(IconName::Sparkles),
+                                "Turn on AI to draft what's empty",
+                                ButtonKind::Ghost,
+                                true,
+                                theme,
+                            )
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::shell::OpenAiSettings), cx);
+                            }),
+                        )
+                        .into_any_element()
+                });
             }
             return Some(
                 div()

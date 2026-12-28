@@ -12,6 +12,15 @@ pub enum SyncProvider {
     Dropbox,
 }
 
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AiProvider {
+    #[default]
+    OpenRouter,
+    Claude,
+    Codex,
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct AppConfig {
     pub content_directory: PathBuf,
@@ -26,6 +35,12 @@ pub struct AppConfig {
     pub ai_enabled: bool,
     #[serde(default)]
     pub openrouter_model: Option<String>,
+    #[serde(default)]
+    pub ai_provider: Option<AiProvider>,
+    #[serde(default)]
+    pub claude_model: Option<String>,
+    #[serde(default)]
+    pub codex_model: Option<String>,
     #[serde(default)]
     pub dropbox_folder: Option<String>,
     #[serde(default)]
@@ -44,6 +59,9 @@ impl AppConfig {
             auto_push_on_exit: false,
             ai_enabled: false,
             openrouter_model: None,
+            ai_provider: None,
+            claude_model: None,
+            codex_model: None,
             dropbox_folder: None,
             dropbox_auto_push_on_exit: false,
             sync_provider: SyncProvider::None,
@@ -122,6 +140,7 @@ mod tests {
         assert_eq!(loaded.content_directory, dir.path().join("content"));
         assert_eq!(loaded.undotree_dir, dir.path().join("history"));
         assert!(!loaded.ai_enabled);
+        assert_eq!(loaded.ai_provider, None);
     }
 
     #[test]

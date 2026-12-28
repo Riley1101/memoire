@@ -6,7 +6,6 @@
 
 use crate::store::{Store, key};
 
-const NARROWEST: f32 = 640.;
 const RAIL_CLEARANCE: f32 = 44.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -18,6 +17,7 @@ pub enum PageWidth {
 }
 
 impl PageWidth {
+    pub const NARROWEST: f32 = 640.;
     pub const ALL: [Self; 3] = [Self::Narrow, Self::Default, Self::Full];
 
     pub fn from_store(store: &Store) -> Self {
@@ -52,12 +52,8 @@ impl PageWidth {
         }
     }
 
-    pub fn narrowest(available: f32) -> f32 {
-        NARROWEST.min(available)
-    }
-
     pub fn fit(self, available: f32) -> f32 {
-        (available * self.share()).max(Self::narrowest(available))
+        (available * self.share()).max(Self::NARROWEST.min(available))
     }
 
     pub fn padding(self, usual: f32) -> f32 {

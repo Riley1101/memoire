@@ -1205,3 +1205,31 @@ fn a_quote_over_a_selection_that_leaves_a_container_is_refused() {
         "before\n\n> quoted\n"
     );
 }
+
+#[test]
+fn a_task_is_ticked_where_it_is_and_the_caret_stays() {
+    let source = "- [ ] one\n  - [x] two\n\nThe caret is here.\n";
+    let mut editor = open(source);
+    let caret = editor.document().text_block_ids()[2];
+    select(&mut editor, caret, 4, 4);
+    let before = editor.selection();
+    let inner = editor.document().text_block_ids()[1];
+    let (list, item) = editor.document().list_position(inner).unwrap();
+
+    editor
+        .apply(EditorCommand::ToggleTaskAt { list, item })
+        .unwrap();
+    assert_eq!(
+        markdown::to_markdown(editor.document()),
+        source.replace("[x]", "[ ]")
+    );
+    assert_eq!(editor.selection(), before);
+
+    editor.apply(EditorCommand::Undo).unwrap();
+    assert_eq!(markdown::to_markdown(editor.document()), source);
+    assert!(
+        editor
+            .apply(EditorCommand::ToggleTaskAt { list, item: 9 })
+            .is_err()
+    );
+}

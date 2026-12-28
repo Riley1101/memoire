@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/editor-core", "crates/memoire-core", "crates/memoire-gpui", "crates/web"]
+members = ["crates/editor-core", "crates/memoire-core", "crates/memoire-gpui", "crates/web", "crates/ai"]
 resolver = "3"
 exclude = ["vendor"]
 
@@ -14,6 +14,7 @@ license = "MIT"
 editor-core = { path = "crates/editor-core" }
 memoire-core = { path = "crates/memoire-core", default-features = false }
 memoire-gpui = { path = "crates/memoire-gpui", default-features = false }
+memoire-ai = { path = "crates/ai", default-features = false }
 chrono = "0.4.42"
 dirs = "6"
 futures-channel = "0.3"

@@ -1,7 +1,9 @@
 //! Home and the binders, as folders and pages. Home shows the binders, then
 //! the writings edited last; a binder or a folder in one shows its folders,
 //! then its writings in book order. A page opens its writing, a folder opens
-//! itself; dropping a page on a folder moves the writing there.
+//! itself; dropping a page on a folder moves the writing there. A right click
+//! on a tile acts on it, and one on the space around them makes, imports or
+//! exports here.
 //!
 //! Keys (bound in `keymap`): arrows move between tiles, ↵ opens, ⌫ or esc
 //! goes up a level, F2 renames, Delete moves to the trash.
@@ -96,6 +98,7 @@ pub struct HomeScreen {
     selected: Option<usize>,
     hovered: Option<usize>,
     menu: Option<(usize, Point<Pixels>)>,
+    space_menu: Option<Point<Pixels>>,
     fold: Option<Point<Pixels>>,
     fold_closed_at: Option<Point<Pixels>>,
     drop_at: Option<(usize, bool)>,
@@ -112,6 +115,7 @@ impl HomeScreen {
             selected: None,
             hovered: None,
             menu: None,
+            space_menu: None,
             fold: None,
             fold_closed_at: None,
             drop_at: None,
@@ -130,6 +134,7 @@ impl HomeScreen {
         self.selected = None;
         self.hovered = None;
         self.menu = None;
+        self.space_menu = None;
         self.fold = None;
         cx.notify();
     }
@@ -139,6 +144,7 @@ impl HomeScreen {
         self.selected = None;
         self.hovered = None;
         self.menu = None;
+        self.space_menu = None;
         self.fold = None;
         self.renaming = None;
         cx.notify();
@@ -320,6 +326,14 @@ impl HomeScreen {
         });
     }
 
+    fn export(&mut self, tile: &Tile, window: &mut Window, cx: &mut Context<Self>) {
+        let Tile::Folder(path) = tile else { return };
+        let path = path.clone();
+        self.with_shell(window, cx, move |shell, window, cx| {
+            shell.export_folder(&path, window, cx);
+        });
+    }
+
     fn select(&mut self, tile: &Tile, cx: &mut Context<Self>) {
         self.selected = self.all_tiles().iter().position(|t| t == tile);
         cx.notify();
@@ -391,8 +405,9 @@ impl HomeScreen {
         self.up(window, cx);
     }
     fn escape(&mut self, _: &crate::shell::Escape, window: &mut Window, cx: &mut Context<Self>) {
-        if self.menu.is_some() || self.fold.is_some() {
+        if self.menu.is_some() || self.space_menu.is_some() || self.fold.is_some() {
             self.menu = None;
+            self.space_menu = None;
             self.fold = None;
             cx.notify();
         } else {
@@ -947,6 +962,16 @@ impl HomeScreen {
                 |this, tile, window, cx| this.duplicate(tile, window, cx),
             ));
         }
+        if !writing {
+            items.push((
+                "Export…",
+                String::new(),
+                false,
+                |this, tile, window, cx| {
+                    this.export(tile, window, cx);
+                },
+            ));
+        }
         items.push((
             "Move to…",
             String::new(),
@@ -997,6 +1022,53 @@ impl HomeScreen {
 }
 
 impl HomeScreen {
+    fn space_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let at = self.space_menu?;
+        let inside = self.dir.is_some();
+        let mut making: Vec<(&str, Box<dyn gpui::Action>)> =
+            vec![("New writing", Box::new(crate::shell::NewWriting))];
+        if cx.global::<Store>().screenplays() {
+            making.push(("New screenplay", Box::new(crate::shell::NewScreenplay)));
+        }
+        making.push((
+            if inside { "New folder" } else { "New binder" },
+            Box::new(NewFolder),
+        ));
+        let mut moving: Vec<(&str, Box<dyn gpui::Action>)> =
+            vec![("Import…", Box::new(crate::shell::Import))];
+        if inside {
+            moving.push(("Export…", Box::new(crate::shell::Export)));
+        }
+        let rule_before = making.len();
+        let mut list = crate::ui::menu(theme)
+            .id("space-menu")
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.space_menu = None;
+                cx.notify();
+            }));
+        for (i, (label, action)) in making.into_iter().chain(moving).enumerate() {
+            if i == rule_before {
+                list = list.child(crate::ui::menu_rule(theme));
+            }
+            let key = crate::keymap::hint(action.as_ref(), cx).unwrap_or_default();
+            list = list.child(
+                crate::ui::menu_item(i, label, key, false, theme)
+                    .debug_selector(|| format!("space-{label}"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.space_menu = None;
+                        window.dispatch_action(action.boxed_clone(), cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        Some(
+            deferred(anchored().position(at).snap_to_window().child(list))
+                .with_priority(1)
+                .into_any_element(),
+        )
+    }
+
     fn fold_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let at = self.fold?;
         let parts: Vec<&str> = self.dir.as_deref()?.split('/').collect();
@@ -1138,6 +1210,7 @@ impl Render for HomeScreen {
         let narrow = window.viewport_size().width < px(crate::library::DOCK_WIDTH);
         let top = self.top_bar(narrow, &theme, cx);
         let menu = self.menu(&theme, cx);
+        let space = self.space_menu(&theme, cx);
         let fold = self.fold_menu(&theme, cx);
         div()
             .id("home")
@@ -1183,9 +1256,20 @@ impl Render for HomeScreen {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .debug_selector(|| "home-space".into())
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            this.focus.focus(window, cx);
+                            this.selected = None;
+                            this.space_menu = Some(event.position);
+                            cx.notify();
+                        }),
+                    )
                     .child(body),
             )
             .children(menu)
+            .children(space)
             .children(fold)
     }
 }

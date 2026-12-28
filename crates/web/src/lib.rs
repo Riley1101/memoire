@@ -231,7 +231,8 @@ async fn launch(mount: Option<web_sys::Element>) -> Result<(), String> {
                 window
                     .observe_window_appearance(|_, cx| theme::refresh(cx))
                     .detach();
-                let shell = cx.new(|cx| Shell::new(Some(LIBRARY.into()), Some(HISTORY.into()), cx));
+                let shell =
+                    cx.new(|cx| Shell::new(Some(LIBRARY.into()), Some(HISTORY.into()), window, cx));
                 shell.update(cx, |shell, cx| shell.focus(window, cx));
                 shell
             });

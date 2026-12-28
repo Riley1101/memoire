@@ -191,7 +191,7 @@ impl Shell {
         front.meta.set(key, value);
         let text = format!("{}{body}", front.to_text());
         memoire_core::disk::write_atomic(&path, &text)?;
-        cx.update_global::<Versions, _>(|versions, _| versions.record(name, &text));
+        cx.update_global::<Versions, _>(|versions, _| versions.autosave(name, &text));
         Ok(true)
     }
 
@@ -304,6 +304,14 @@ impl Shell {
                 }
             });
         });
+        #[cfg(feature = "desktop")]
+        {
+            if let Err(error) = memoire_core::codex::move_book(&root, from, to) {
+                toast::error("Couldn't move its page in the codex", error, cx);
+            }
+            crate::codex::book_moved(from, to, cx);
+            self.companion_moved(from, to, folder, cx);
+        }
         relink_images(&root, from, to, folder, cx);
         self.sidebar.follow(from, to, folder);
         self.save_sidebar(cx);
@@ -365,6 +373,8 @@ impl Shell {
         cx.update_global::<Versions, _>(|versions, _| {
             versions.update(|history| memoire_core::trash::stash_history(&entry, history));
         });
+        #[cfg(feature = "desktop")]
+        self.companion_trashed(&entry, cx);
         self.sidebar.forget(name, folder);
         self.save_sidebar(cx);
         self.reload_library(cx);
@@ -399,7 +409,13 @@ impl Shell {
         let Some(root) = self.content_dir.clone() else {
             return;
         };
-        let said = crate::trash::put_back(&root, entry, cx);
+        let said = crate::trash::put_back(&root, entry, cx).map(|(said, path)| {
+            #[cfg(feature = "desktop")]
+            self.companion_put_back(entry, &path, cx);
+            #[cfg(not(feature = "desktop"))]
+            let _ = path;
+            said
+        });
         self.reload_library(cx);
         if let Some(Page::Trash { screen, .. }) = &self.page {
             screen.update(cx, crate::trash::TrashScreen::reload);
@@ -425,6 +441,7 @@ impl Shell {
         if let Some(Page::Codex { screen: codex, .. }) = &self.page {
             codex.update(cx, |codex, cx| codex.set_library(library, cx));
         }
+        self.sync_binder(cx);
         cx.notify();
     }
 }

@@ -36,6 +36,10 @@ pub enum Choice {
     ToggleLibrary,
     ToggleHistory,
     ToggleScene,
+    #[cfg(feature = "desktop")]
+    ToggleAssistant,
+    #[cfg(feature = "desktop")]
+    ReadAs(memoire_ai::Mode),
     ToggleFocusMode,
     ToggleSpellcheck,
     InsertImage,
@@ -419,6 +423,8 @@ impl Palette {
                     Choice::Export,
                 ),
             ];
+            #[cfg(feature = "desktop")]
+            let commands = commands.into_iter().chain(companion_commands(cx));
             for (glyph, label, words, keys, choice) in commands {
                 if matches(&format!("{label} {words}").to_lowercase()) {
                     rows.push(Row {
@@ -880,6 +886,62 @@ fn sanitize_status(text: &str) -> String {
         .chars()
         .take(40)
         .collect()
+}
+
+#[cfg(feature = "desktop")]
+type Command = (IconName, &'static str, &'static str, Option<String>, Choice);
+
+#[cfg(feature = "desktop")]
+fn companion_commands(cx: &App) -> Vec<Command> {
+    use memoire_ai::Mode as Reader;
+    let mut commands = vec![(
+        IconName::MessageSquareText,
+        "Show or hide the companion",
+        "companion assistant ai ask chat panel",
+        crate::keymap::hint(&crate::shell::ToggleAssistant, cx),
+        Choice::ToggleAssistant,
+    )];
+    if crate::ai::available(cx) {
+        commands.extend(
+            [
+                (
+                    "Proofread",
+                    "ai companion spelling grammar punctuation typos check",
+                    Reader::Proofread,
+                ),
+                (
+                    "Check clarity",
+                    "ai companion clear confusing read",
+                    Reader::Clarity,
+                ),
+                (
+                    "Read as a story",
+                    "ai companion scene fiction pacing continuity craft",
+                    Reader::Story,
+                ),
+                (
+                    "Read as a poem",
+                    "ai companion poetry metre meter rhyme sound",
+                    Reader::Poem,
+                ),
+                (
+                    "Read as an essay",
+                    "ai companion academic argument evidence citation",
+                    Reader::Essay,
+                ),
+            ]
+            .map(|(label, words, reader)| {
+                (
+                    IconName::MessageSquareText,
+                    label,
+                    words,
+                    None,
+                    Choice::ReadAs(reader),
+                )
+            }),
+        );
+    }
+    commands
 }
 
 #[cfg(test)]
