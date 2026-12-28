@@ -105,7 +105,7 @@ fn from_keyring(user: &str) -> Result<Option<String>, Error> {
 mod store {
     use super::{Entry, Error, SERVICE};
 
-    pub use super::from_keyring as load;
+    pub(super) use super::from_keyring as load;
 
     pub fn save(user: &str, value: &str) -> Result<(), Error> {
         Entry::new(SERVICE, user)?.set_password(value)

@@ -151,7 +151,7 @@ mod socket {
                             }
                         }
                         Err(error) => {
-                            eprintln!("memoire-gpui: a file to open went astray: {error}")
+                            eprintln!("memoire-gpui: a file to open went astray: {error}");
                         }
                     }
                 }
