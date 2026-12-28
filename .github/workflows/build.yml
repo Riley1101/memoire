@@ -36,7 +36,7 @@ jobs:
             libxkbcommon-x11-dev
 
       - name: formatting
-        run: cargo fmt --check -p memoire-gpui -p memoire-core -p editor-core -p memoire-web
+        run: cargo fmt --check -p memoire-gpui -p memoire-core -p memoire-ai -p editor-core -p memoire-web
 
       # The web build (crates/web) uses memoire-core without `desktop`.
       # The web build (crates/web): the editor and core without the desktop.
@@ -49,7 +49,7 @@ jobs:
       # Style lints are left to review; these are the ones that catch bugs.
       - name: clippy
         run: >-
-          cargo clippy --locked -p memoire-gpui -p memoire-core -p editor-core --all-targets
+          cargo clippy --locked -p memoire-gpui -p memoire-core -p memoire-ai -p editor-core --all-targets
           -- -D warnings
 
   build:
@@ -98,4 +98,4 @@ jobs:
       # One Mac is enough to test on; the other is built only.
       - name: test
         if: matrix.target != 'x86_64-apple-darwin'
-        run: cargo test --locked -p memoire-gpui -p editor-core -p memoire-core --target ${{ matrix.target }}
+        run: cargo test --locked -p memoire-gpui -p editor-core -p memoire-core -p memoire-ai --target ${{ matrix.target }}
