@@ -7,6 +7,9 @@
 //! Each reply has a line that opens up to all that went into it
 //! (`assistant_panel/trail.rs`).
 //!
+//! A full read has the readers follow one another, waiting for the writer after
+//! each (`assistant_panel/full_read.rs`).
+//!
 //! What a reply cost shows under it while the pointer is on it; Settings adds
 //! them all up (`settings/usage.rs`).
 //!
@@ -30,6 +33,7 @@
 
 mod composer;
 mod found;
+mod full_read;
 mod talk;
 mod trail;
 
@@ -50,11 +54,13 @@ use std::path::PathBuf;
 use crate::actions::{LargerText, ResetText, SmallerText};
 use crate::companion::{self, AROUND_CARET, preview, snapshot};
 use crate::editor::{EditorView, Saved};
-use crate::open_notes::{self, Added, Note, OpenNotes};
+use crate::open_notes::{self, Added, Note, OpenNotes, Settling};
 use crate::theme::{self, Theme};
 use crate::toast::{self, Toast};
 use crate::ui::field::{FieldEvent, TextField};
 use crate::ui::{ButtonKind, Chrome, button, field_well};
+use found::counted;
+use full_read::FullRead;
 use talk::{Conversation, Item, Request, Topic};
 use trail::Trail;
 
@@ -70,6 +76,7 @@ struct Draft {
     text: String,
     topic: Option<Topic>,
     reader: Option<Mode>,
+    whole: bool,
 }
 
 fn followed(name: &str, from: &str, to: &str, folder: bool) -> Option<String> {
@@ -91,6 +98,7 @@ pub struct AssistantPanel {
     cleared: Option<(String, Conversation)>,
     drafts: HashMap<String, Draft>,
     reader: Option<Mode>,
+    whole: bool,
     guess: Mode,
     all_readers: bool,
     topic: Option<Topic>,
@@ -155,6 +163,7 @@ impl AssistantPanel {
             cleared: None,
             drafts: HashMap::new(),
             reader: None,
+            whole: false,
             guess: Mode::Story,
             all_readers: false,
             topic: None,
@@ -205,6 +214,14 @@ impl AssistantPanel {
                 }
                 cx.notify();
             }),
+            cx.subscribe(notes, |panel, _, event: &Settling, cx| {
+                panel.with_full(cx, |full| match event {
+                    Settling::Settled(settled) => {
+                        settled.iter().cloned().for_each(|s| full.settle(s));
+                    }
+                    Settling::Reopened(settled) => full.reopen(settled),
+                });
+            }),
         ];
         self.guess = companion::craft(editor.read(cx));
         if !self.conversations.contains_key(&self.name)
@@ -215,6 +232,7 @@ impl AssistantPanel {
             self.conversations.insert(self.name.clone(), talk);
         }
         self.deliver(cx);
+        self.placeholder(cx);
         self.scroll.scroll_to_bottom();
         self.show_lit(cx);
         cx.notify();
@@ -223,21 +241,24 @@ impl AssistantPanel {
     fn swap_draft(&mut self, next: &str, cx: &mut Context<Self>) {
         let text = self.field.read(cx).text().to_string();
         let (topic, reader) = (self.topic.take(), self.reader.take());
+        let whole = std::mem::take(&mut self.whole);
         if !text.trim().is_empty() {
             let draft = Draft {
                 text,
                 topic,
                 reader,
+                whole,
             };
             self.drafts.insert(self.name.clone(), draft);
         }
         let draft = self.drafts.remove(next);
-        let (text, topic, reader) = draft.map_or_else(Default::default, |draft| {
-            (draft.text, draft.topic, draft.reader)
+        let (text, topic, reader, whole) = draft.map_or_else(Default::default, |draft| {
+            (draft.text, draft.topic, draft.reader, draft.whole)
         });
         self.field.update(cx, |field, cx| field.set_text(&text, cx));
         self.pick(reader, cx);
         self.topic = topic;
+        self.whole = whole;
         self.placeholder(cx);
     }
 
@@ -287,6 +308,7 @@ impl AssistantPanel {
 
     fn pick(&mut self, reader: Option<Mode>, cx: &mut Context<Self>) {
         self.reader = reader;
+        self.whole = false;
         if reader.is_some() {
             self.topic = None;
         }
@@ -294,11 +316,22 @@ impl AssistantPanel {
         cx.notify();
     }
 
+    fn pick_whole(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.pick(None, cx);
+        self.whole = on;
+        if on {
+            self.topic = None;
+        }
+        self.placeholder(cx);
+    }
+
     fn placeholder(&self, cx: &mut Context<Self>) {
         let text = if self.topic.is_some() {
             "Reply to this note"
-        } else if self.reader.is_some() {
+        } else if self.reader.is_some() || self.whole {
             "Anything to look for? (optional)"
+        } else if self.full().is_some_and(|full| full.reader().is_some()) {
+            "Say what you think"
         } else {
             "Ask about this writing"
         };
@@ -315,6 +348,7 @@ impl AssistantPanel {
             return;
         };
         self.reader = None;
+        self.whole = false;
         self.topic = Some(Topic { words, body });
         self.placeholder(cx);
         self.field.focus_handle(cx).focus(window, cx);
@@ -323,15 +357,21 @@ impl AssistantPanel {
 
     fn submit(&mut self, cx: &mut Context<Self>) {
         let typed = self.field.read(cx).text().trim().to_string();
-        if typed.is_empty() && self.reader.is_none() {
+        if typed.is_empty() && self.reader.is_none() && !self.whole {
             return;
         }
-        let request = Request {
-            mode: self.reader.unwrap_or(Mode::Chat),
-            typed,
-            topic: self.topic.clone(),
+        let sent = if self.whole {
+            self.start_full(typed, cx)
+        } else {
+            let request = Request {
+                mode: self.reader.unwrap_or(Mode::Chat),
+                typed,
+                topic: self.topic.clone(),
+                round: 0,
+            };
+            self.send(request, cx)
         };
-        if self.send(request, cx) {
+        if sent {
             self.field.update(cx, |field, cx| field.set_text("", cx));
             self.topic = None;
             self.all_readers = false;
@@ -344,6 +384,7 @@ impl AssistantPanel {
             mode,
             typed: String::new(),
             topic: None,
+            round: 0,
         };
         if !self.send(request, cx) {
             self.pick(Some(mode), cx);
@@ -351,6 +392,15 @@ impl AssistantPanel {
     }
 
     fn send(&mut self, request: Request, cx: &mut Context<Self>) -> bool {
+        self.send_as(request, None, cx)
+    }
+
+    fn send_as(
+        &mut self,
+        request: Request,
+        begins: Option<FullRead>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let (Some(editor), Some(notes)) = (self.editor.upgrade(), self.notes.upgrade()) else {
             return false;
         };
@@ -360,8 +410,16 @@ impl AssistantPanel {
         let name = self.name.clone();
         self.read_book(&name);
         let editor = editor.read(cx);
-        let from = editor.passage_start(AROUND_CARET);
+        let mut from = editor.passage_start(AROUND_CARET);
         let mut context = snapshot(&self.name, editor);
+        let same = self
+            .full()
+            .filter(|_| request.round > 0 && begins.is_none());
+        if let Some(full) = same {
+            from = editor.start_of(full.place);
+            context.window = editor.text_of(full.place);
+            context.selection = None;
+        }
         if let Some((_, book)) = &self.book {
             context.style = book.style();
             context.book = book.facts();
@@ -379,8 +437,15 @@ impl AssistantPanel {
                 words => format!("on “{words}”: {}", note.body()),
             })
             .collect();
+        context.meant = notes.read(cx).meant(cx);
 
         let conversation = self.conversations.entry(self.name.clone()).or_default();
+        if begins.is_some() {
+            conversation.full = begins;
+        }
+        if let Some(full) = &conversation.full {
+            context.full_read = full.told();
+        }
         let earlier = if request.mode == Mode::Chat {
             conversation.earlier()
         } else {
@@ -562,6 +627,7 @@ impl AssistantPanel {
         };
         self.conversations.insert(name.clone(), conversation);
         self.keep(&name, cx);
+        self.placeholder(cx);
         self.scroll.scroll_to_bottom();
         cx.notify();
     }
@@ -646,7 +712,9 @@ impl Render for AssistantPanel {
             })
             .flatten();
         let strip = notes.and_then(|notes| Self::render_strip(notes, &shown, &theme, cx));
+        let steps = self.render_steps(&theme, cx);
         let stripped = strip.is_some();
+        let turn = self.render_turn(&shown, &theme, cx);
         div()
             .id("assistant-panel")
             .on_action(cx.listener(|panel, _: &LargerText, _, cx| {
@@ -663,6 +731,7 @@ impl Render for AssistantPanel {
             .size_full()
             .flex()
             .flex_col()
+            .children(steps)
             .children(strip)
             .child(
                 div()
@@ -681,6 +750,7 @@ impl Render for AssistantPanel {
                         panel.focus_handle(cx).focus(window, cx);
                     }))
                     .children(blocks)
+                    .children(turn)
                     .when(empty && ready, |talk| {
                         talk.justify_end().child(
                             div()

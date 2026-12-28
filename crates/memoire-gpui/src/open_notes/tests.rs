@@ -124,3 +124,76 @@ fn a_note_whose_words_are_gone_waits_for_them(cx: &mut TestAppContext) {
         assert_eq!(notes.shown(cx)[0].words(), "Nobody read");
     });
 }
+
+#[gpui::test]
+fn what_was_on_purpose_is_told_while_its_words_are_there(cx: &mut TestAppContext) {
+    let (notes, _editor) = open(cx);
+    let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let hears = heard.clone();
+    cx.update(|cx| {
+        cx.subscribe(&notes, move |_, event: &Settling, _| {
+            hears.borrow_mut().push(match event {
+                Settling::Settled(settled) => (settled[0].how, true),
+                Settling::Reopened(settled) => (settled.how, false),
+            });
+        })
+        .detach();
+    });
+    let mut was_open = None;
+    notes.update(cx, |notes, cx| {
+        add(notes, note("read the map"), cx);
+        add(notes, fix(), cx);
+        let was = notes.saved(cx).open.remove(0);
+        notes.leave_on_purpose(1, cx);
+        notes.close(2, cx);
+        was_open = Some(was);
+        assert_eq!(notes.meant(cx), ["on “read the map”: Whose map?"]);
+    });
+    let (again, _editor) = opened("One.md", cx);
+    again.read_with(cx, |notes, cx| assert_eq!(notes.meant(cx).len(), 1));
+    let changed =
+        cx.new(|cx| EditorView::new(editor_core::parse("One.md", "Another page."), None, cx));
+    let without = cx.new(|cx| OpenNotes::new("One.md".into(), changed, cx));
+    without.read_with(cx, |notes, cx| assert!(notes.meant(cx).is_empty()));
+    notes.update(cx, |notes, cx| {
+        let settled = Settled {
+            reading: 7,
+            words: "read the map".into(),
+            body: "Whose map?".into(),
+            how: How::OnPurpose,
+        };
+        let was = was_open.unwrap();
+        notes.reopen(was.clone(), &settled, cx);
+        assert!(notes.meant(cx).is_empty());
+        assert_eq!(notes.shown(cx).len(), 1, "it is open again");
+        notes.reopen(was, &settled, cx);
+        assert_eq!(notes.shown(cx).len(), 1, "only once");
+    });
+    let heard = heard.borrow();
+    let purpose = How::OnPurpose;
+    assert_eq!(
+        *heard,
+        [(purpose, true), (How::Skipped, true), (purpose, false)]
+    );
+}
+
+#[gpui::test]
+fn undoing_on_purpose_puts_the_note_back_where_it_was(cx: &mut TestAppContext) {
+    let (notes, editor) = open(cx);
+    let later = editor.read_with(cx, |editor, _| Position::new(editor.paragraphs()[1], 0));
+    notes.update(cx, |notes, cx| {
+        notes.add(note("map"), 7, later, cx);
+        let place = notes.editor.read(cx).mark_place(1);
+        let put_back = notes.saved(cx).open.remove(0);
+        notes.leave_on_purpose(1, cx);
+        let settled = Settled {
+            reading: 7,
+            words: "map".into(),
+            body: "Whose map?".into(),
+            how: How::OnPurpose,
+        };
+        notes.reopen(put_back, &settled, cx);
+        let id = notes.shown(cx)[0].id;
+        assert_eq!(notes.editor.read(cx).mark_place(id), place);
+    });
+}

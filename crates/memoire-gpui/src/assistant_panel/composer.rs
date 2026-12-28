@@ -46,6 +46,15 @@ impl AssistantPanel {
             .flex()
             .flex_wrap()
             .gap(px(5.))
+            .child({
+                let on = self.whole;
+                pill("full-read", "Full read", on, theme)
+                    .debug_selector(|| "full-read".into())
+                    .on_click(cx.listener(move |panel, _, window, cx| {
+                        panel.pick_whole(!on, cx);
+                        panel.field.focus_handle(cx).focus(window, cx);
+                    }))
+            })
             .children(readers.into_iter().map(|mode| {
                 let on = self.reader == Some(mode);
                 pill(mode.key(), mode.label(), on, theme).on_click(cx.listener(
@@ -110,14 +119,20 @@ impl AssistantPanel {
         let muted = c.muted_foreground;
         let running = self.running();
         let started = self.conversation().is_some_and(|c| !c.items.is_empty());
-        let can_send = self.reader.is_some() || !self.field.read(cx).text().trim().is_empty();
+        let picked = self.reader.is_some() || self.whole;
+        let can_send = picked || !self.field.read(cx).text().trim().is_empty();
         let scope = if running {
             "Reading…".to_string()
         } else {
-            self.editor
-                .upgrade()
-                .map(|editor| companion::scope(editor.read(cx)))
-                .unwrap_or_default()
+            let editor = self.editor.upgrade();
+            let scope = editor.map(|editor| companion::scope(editor.read(cx)));
+            let scope = scope.unwrap_or_default();
+            if self.whole {
+                let first = self.guess.label();
+                format!("{scope}: {first}, then Clarity, then Proofread. Waits after each.")
+            } else {
+                scope
+            }
         };
         let told = (!running && self.book.as_ref().is_some_and(|(_, book)| !book.is_blank()))
             .then(|| self.render_book_link("and what you said about this book", theme, cx))
@@ -188,7 +203,7 @@ impl AssistantPanel {
                 div()
                     .raised(theme)
                     .border_1()
-                    .border_color(if self.reader.is_some() || self.topic.is_some() {
+                    .border_color(if picked || self.topic.is_some() {
                         c.primary
                     } else {
                         c.border

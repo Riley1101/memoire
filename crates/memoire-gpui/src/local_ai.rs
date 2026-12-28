@@ -4,10 +4,14 @@
 //! companion's set-up card; then again when the writer says so, or when a
 //! message finds it isn't signed in. Sign-in is the program's own, in the
 //! browser. Claude Code opens the page itself; OpenAI Codex only says which.
+//!
+//! In tests neither program is run: asking one never gets an answer
+//! ([`answer`]), so no test hangs on what is on the computer, or hears back from
+//! another thread after it has ended.
 
 use gpui::{App, AppContext, Context, Entity, Global, Task};
 use memoire_ai::local::Status;
-use memoire_ai::{AiError, Local, runtime};
+use memoire_ai::{AiError, Local};
 use memoire_core::config::AiProvider;
 
 pub struct LocalAi {
@@ -66,6 +70,18 @@ pub fn plan_name(plan: &str) -> String {
     format!("{name} plan")
 }
 
+#[cfg(not(test))]
+async fn answer<T: Send + 'static>(
+    asked: impl Future<Output = Result<T, AiError>> + Send + 'static,
+) -> Result<T, AiError> {
+    memoire_ai::runtime::run(asked).await
+}
+
+#[cfg(test)]
+async fn answer<T>(_: impl Future<Output = Result<T, AiError>>) -> Result<T, AiError> {
+    std::future::pending().await
+}
+
 impl LocalAi {
     fn new(which: Local) -> Self {
         Self {
@@ -97,7 +113,7 @@ impl LocalAi {
         }
         let which = self.which;
         self.checking = Some(cx.spawn(async move |this, cx| {
-            let status = runtime::run(which.check()).await;
+            let status = answer(which.check()).await;
             this.update(cx, |this, cx| {
                 this.checking = None;
                 this.status = Some(status.map_err(|error| error.to_string()));
@@ -129,7 +145,7 @@ impl LocalAi {
         });
         self.signing_in = Some(cx.spawn(async move |this, cx| {
             let _pages = pages;
-            let signed = runtime::run(which.sign_in(move |page| {
+            let signed = answer(which.sign_in(move |page| {
                 let _ = tell.unbounded_send(page);
             }))
             .await;
@@ -243,6 +259,22 @@ mod tests {
             claude.cancel(cx);
             assert!(!claude.is_signing_in() && claude.is_checking());
         });
+    }
+
+    #[gpui::test]
+    fn asking_runs_nothing_in_tests(cx: &mut TestAppContext) {
+        for which in Local::ALL {
+            let ai = cx.new(|_| LocalAi::unknown(which));
+            ai.update(cx, |ai, cx| {
+                ai.check(cx);
+                ai.sign_in(cx);
+            });
+            cx.run_until_parked();
+            ai.read_with(cx, |ai, _| {
+                assert!(ai.is_checking() && ai.is_signing_in());
+                assert!(ai.status.is_none() && ai.page.is_none());
+            });
+        }
     }
 
     #[test]

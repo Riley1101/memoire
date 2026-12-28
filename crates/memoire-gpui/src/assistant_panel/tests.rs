@@ -44,6 +44,7 @@ fn asked(mode: Mode, typed: &str) -> Request {
         mode,
         typed: typed.into(),
         topic: None,
+        round: 0,
     }
 }
 
@@ -180,12 +181,7 @@ fn one_line_says_what_goes_on_and_a_click_opens_all_of_it(cx: &mut TestAppContex
     let going = |panel: &AssistantPanel| panel.conversations["One.md"].is_going(1);
     panel.update(cx, |panel, cx| {
         let mut hear = |event| panel.receive("One.md", event, cx);
-        hear(step(
-            0,
-            StepKind::Page,
-            "the text around your cursor",
-            worked("", vec![]),
-        ));
+        hear(step(0, StepKind::Page, "the passage", worked("", vec![])));
         hear(thought("\n\nWhose "));
         hear(thought("map?"));
         hear(text("Let me look."));
@@ -711,4 +707,231 @@ fn the_set_up_card_keeps_the_choice_until_it_is_turned_on(cx: &mut TestAppContex
         panel.turn_on(window, cx);
         assert_eq!(panel.engine, Some(AiProvider::Codex), "not signed in yet");
     });
+}
+
+fn read_in_full(
+    panel: &Entity<AssistantPanel>,
+    editor: &Entity<EditorView>,
+    cx: &mut VisualTestContext,
+) {
+    let place = editor.read_with(cx, |editor, _| editor.passage(AROUND_CARET));
+    panel.update(cx, |panel, _| {
+        let conversation = panel.conversations.entry("One.md".into()).or_default();
+        conversation.full = Some(FullRead::new(Mode::Story, "pace".into(), place));
+    });
+}
+
+fn next_read(
+    panel: &Entity<AssistantPanel>,
+    editor: &Entity<EditorView>,
+    events: Vec<AgentEvent>,
+    cx: &mut VisualTestContext,
+) -> Request {
+    let from = editor.read_with(cx, |editor, _| editor.passage_start(AROUND_CARET));
+    let request = panel.update(cx, |panel, cx| {
+        let request = panel.full().unwrap().request(String::new()).unwrap();
+        let conversation = panel.conversations.get_mut("One.md").unwrap();
+        conversation.ask(request.clone(), from);
+        conversation.running = Some(Task::ready(()));
+        for event in events {
+            panel.receive("One.md", event, cx);
+        }
+        request
+    });
+    cx.run_until_parked();
+    request
+}
+
+fn told(panel: &Entity<AssistantPanel>, cx: &mut VisualTestContext) -> String {
+    panel.read_with(cx, |panel, _| panel.full().unwrap().told().join("\n"))
+}
+
+#[gpui::test]
+fn a_full_read_waits_after_each_reader_and_tells_the_next(cx: &mut TestAppContext) {
+    let (panel, editor, notes, cx) = open(cx);
+    read_in_full(&panel, &editor, cx);
+    let first = next_read(&panel, &editor, vec![note(), AgentEvent::Done], cx);
+    assert_eq!((first.mode, first.round), (Mode::Story, 1));
+    panel.read_with(cx, |panel, _| assert!(!panel.running(), "it waits"));
+
+    let id = notes.read_with(cx, |notes, cx| notes.shown(cx)[0].id);
+    notes.update(cx, |notes, cx| notes.leave_on_purpose(id, cx));
+    cx.run_until_parked();
+    let heard = told(&panel, cx);
+    assert!(heard.starts_with("The writer asked this full read to look at: pace"));
+    assert!(heard.contains("Story noted on “read the map”: Whose map?"));
+    assert!(heard.contains("meant it"));
+
+    start(&panel, &editor, Mode::Chat, cx);
+    panel.update(cx, |panel, cx| {
+        panel.receive("One.md", AgentEvent::Done, cx);
+    });
+    assert!(told(&panel, cx).contains("The writer said: What now?"));
+
+    let again = next_read(&panel, &editor, vec![AgentEvent::Done], cx);
+    assert_eq!((again.mode, again.round), (Mode::Story, 2));
+    assert!(again.message().contains("You have read this before"));
+    assert!(!first.message().contains("You have read this before"));
+
+    panel.update(cx, |panel, cx| panel.with_full(cx, |full| full.at += 1));
+    let next = next_read(&panel, &editor, vec![AgentEvent::Done], cx);
+    assert_eq!((next.mode, next.round), (Mode::Clarity, 1));
+}
+
+#[gpui::test]
+fn a_note_put_back_is_no_longer_settled(cx: &mut TestAppContext) {
+    let (panel, editor, notes, cx) = open(cx);
+    read_in_full(&panel, &editor, cx);
+    next_read(&panel, &editor, vec![note(), AgentEvent::Done], cx);
+    let id = notes.read_with(cx, |notes, cx| notes.shown(cx)[0].id);
+    notes.update(cx, |notes, cx| notes.leave_on_purpose(id, cx));
+    cx.run_until_parked();
+    let settled = panel.read_with(cx, |panel, _| panel.full().unwrap().settled.clone());
+    assert_eq!(settled.len(), 1);
+    notes.update(cx, |_, cx| {
+        cx.emit(Settling::Reopened(settled[0].clone()));
+    });
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, _| {
+        assert!(panel.full().unwrap().settled.is_empty());
+    });
+}
+
+#[gpui::test]
+fn a_read_that_failed_with_nothing_said_does_not_count(cx: &mut TestAppContext) {
+    let (panel, editor, _notes, cx) = open(cx);
+    read_in_full(&panel, &editor, cx);
+    let error = AgentEvent::Error {
+        problem: Problem::Other,
+        message: "No.".into(),
+    };
+    next_read(&panel, &editor, vec![error], cx);
+    panel.read_with(cx, |panel, _| {
+        let full = panel.full().unwrap();
+        assert_eq!(full.rounds(Mode::Story), 0);
+        assert_eq!(full.request(String::new()).unwrap().round, 1);
+    });
+}
+
+#[gpui::test]
+fn a_full_read_is_there_after_a_restart(cx: &mut TestAppContext) {
+    let (panel, editor, _notes, cx) = open(cx);
+    read_in_full(&panel, &editor, cx);
+    next_read(&panel, &editor, vec![note(), AgentEvent::Done], cx);
+    let from = editor.read_with(cx, |editor, _| editor.passage_start(AROUND_CARET));
+    let restored =
+        |saved, from| Conversation::from_saved(serde_json::from_value(saved).unwrap(), from);
+    panel.read_with(cx, |panel, _| {
+        let talk = &panel.conversations["One.md"];
+        let mut saved = serde_json::to_value(talk.saved()).unwrap();
+        let back = restored(saved.clone(), from);
+        assert_eq!(back.full, talk.full);
+        assert!(back.full.is_some());
+        saved["full"] = "not one".into();
+        let back = restored(saved.clone(), from);
+        assert!(back.full.is_none() && !back.items.is_empty());
+        saved.as_object_mut().unwrap().remove("full");
+        let back = restored(saved, from);
+        assert!(back.full.is_none() && !back.items.is_empty());
+    });
+}
+
+#[gpui::test]
+fn a_full_read_is_picked_and_ended_by_a_click(cx: &mut TestAppContext) {
+    cx.update(|cx| local_ai::pretend(LocalAi::found(Local::Claude, Status::SignedOut), cx));
+    let (panel, editor, _notes, cx) = open(cx);
+    read_in_full(&panel, &editor, cx);
+    next_read(&panel, &editor, vec![note(), AgentEvent::Done], cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("full-steps").is_some());
+    assert!(cx.debug_bounds("full-next").is_some());
+    panel.update(cx, |panel, cx| {
+        panel.with_full(cx, |full| full.at = full.readers.len());
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("full-next").is_none(), "nobody is left");
+    panel.update(cx, AssistantPanel::end_full);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("full-steps").is_none());
+    panel.update(cx, |panel, cx| {
+        panel.pick_whole(true, cx);
+        assert!(panel.whole);
+        panel.pick(Some(Mode::Poem), cx);
+        assert!(!panel.whole, "one or the other");
+    });
+}
+
+#[test]
+fn a_full_read_ends_with_what_each_reader_came_to() {
+    use super::full_read::tally;
+    let story = tally(Mode::Story, 2, 4, 0);
+    assert_eq!(story, "Story: 2 reads, 4 notes, all settled");
+    let clarity = tally(Mode::Clarity, 1, 3, 1);
+    assert_eq!(clarity, "Clarity: 1 read, 3 notes, 1 open");
+    let proof = tally(Mode::Proofread, 1, 0, 0);
+    assert_eq!(proof, "Proofread: 1 read, nothing to point out");
+    assert_eq!(tally(Mode::Poem, 0, 0, 0), "Poem: not read");
+}
+
+#[gpui::test]
+fn a_read_stopped_before_it_found_anything_starts_over(cx: &mut TestAppContext) {
+    let (panel, editor, _notes, cx) = open(cx);
+    read_in_full(&panel, &editor, cx);
+    next_read(&panel, &editor, Vec::new(), cx);
+    panel.update(cx, |panel, cx| {
+        let saved = panel.conversations["One.md"].saved();
+        panel.stop(cx);
+        let round = |full: &FullRead| full.request(String::new()).unwrap().round;
+        assert_eq!(round(panel.full().unwrap()), 1);
+        let from = editor.read(cx).passage_start(AROUND_CARET);
+        let back = Conversation::from_saved(saved, from);
+        assert_eq!(
+            round(&back.full.unwrap()),
+            1,
+            "so does one cut off by quitting"
+        );
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_retried_or_long_message_leaves_room_for_the_rest(cx: &mut TestAppContext) {
+    let (panel, editor, _notes, cx) = open(cx);
+    read_in_full(&panel, &editor, cx);
+    panel.update(cx, |panel, cx| {
+        panel.with_full(cx, |full| {
+            full.say("Leave it.".into());
+            full.say("Leave it.".into());
+            assert_eq!(full.said.len(), 1);
+            full.say("é".repeat(5_000));
+            assert!(full.said[1].len() < 400);
+        });
+    });
+}
+
+#[gpui::test]
+fn a_reader_that_cannot_be_called_leaves_the_full_read_where_it_was(cx: &mut TestAppContext) {
+    let (panel, editor, _notes, cx) = open(cx);
+    read_in_full(&panel, &editor, cx);
+    next_read(&panel, &editor, vec![note(), AgentEvent::Done], cx);
+    panel.update(cx, |panel, cx| {
+        panel.call_next(cx);
+        assert_eq!(
+            panel.full().unwrap().reader(),
+            Some(Mode::Story),
+            "AI is off"
+        );
+    });
+    cx.run_until_parked();
+}
+
+#[test]
+fn a_second_proofread_is_asked_about_fixes_not_notes() {
+    let again = |mode| Request {
+        round: 2,
+        ..asked(mode, "")
+    };
+    let proofread = again(Mode::Proofread).message();
+    assert!(proofread.contains("turned down") && !proofread.contains("notes"));
+    assert!(again(Mode::Clarity).message().contains("three at most"));
 }

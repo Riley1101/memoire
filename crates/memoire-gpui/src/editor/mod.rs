@@ -18,6 +18,8 @@ mod mouse;
 pub use links::DOC_REF_PREFIX;
 pub use marks::MarkHit;
 pub use mentions::Mention;
+#[cfg(feature = "desktop")]
+pub use passage::Passage;
 
 #[cfg(feature = "desktop")]
 mod passage;

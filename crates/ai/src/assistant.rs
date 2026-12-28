@@ -267,7 +267,7 @@ impl Job {
             let given = if env.context.selected() {
                 "the passage you selected"
             } else {
-                "the text around your cursor"
+                "the passage"
             };
             let step = env.begin(StepKind::Page, given);
             env.finish(step, worked.clone());

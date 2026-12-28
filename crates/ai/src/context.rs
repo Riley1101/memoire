@@ -6,7 +6,9 @@
 //! run builds the instruction in layers, most important first, each with a
 //! budget: the writer's style, the book, the selection, the text around it, the
 //! scene's synopsis, the codex entries the passage mentions and, in
-//! conversation, the notes still open on it. A layer over
+//! conversation, the notes still open on it. What the writer has said is on
+//! purpose goes to every reader. The readers of a full read, which follow one
+//! another, are told how it has gone so far and get the open notes too. A layer over
 //! its budget is cut, the text around the selection from both ends so the
 //! selection stays in the middle. Anything else the agent wants it asks for
 //! with a tool (`recall`), rather than having it loaded up front.
@@ -32,6 +34,8 @@ const WINDOW_BUDGET: usize = 2_500;
 const SYNOPSIS_BUDGET: usize = 400;
 const CODEX_BUDGET: usize = 800;
 const NOTES_BUDGET: usize = 500;
+const MEANT_BUDGET: usize = 400;
+const FULL_READ_BUDGET: usize = 900;
 const TURN_BUDGET: usize = 500;
 const TALK_BUDGET: usize = 2_000;
 const TALK_TURNS: usize = 8;
@@ -80,6 +84,10 @@ pub struct WritingContext {
     pub book: Vec<String>,
     #[serde(default)]
     pub notes: Vec<String>,
+    #[serde(default)]
+    pub meant: Vec<String>,
+    #[serde(default)]
+    pub full_read: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -160,6 +168,11 @@ impl WritingContext {
         );
         section("The book", cut_end(&lines(&self.book), BOOK_BUDGET));
 
+        section(
+            "Left as it is on purpose",
+            cut_end(&lines(&self.meant), MEANT_BUDGET),
+        );
+
         if let Some(selection) = self
             .selection
             .as_ref()
@@ -199,7 +212,12 @@ impl WritingContext {
             section("Codex entries mentioned", cut_end(&codex, CODEX_BUDGET));
         }
 
-        if matches!(mode, Mode::Chat) {
+        section(
+            "This full read so far: what was noted, and what the writer did about it",
+            cut_end(&lines(&self.full_read), FULL_READ_BUDGET),
+        );
+
+        if matches!(mode, Mode::Chat) || !self.full_read.is_empty() {
             section(
                 "Notes already left on this writing, still open",
                 cut_end(&lines(&self.notes), NOTES_BUDGET),
@@ -348,6 +366,18 @@ mod tests {
         context.notes = vec!["on “map”: Whose?".into()];
         assert!(context.render(Mode::Chat).contains("Whose?"));
         assert!(!context.render(Mode::Story).contains("Whose?"));
+    }
+
+    #[test]
+    fn a_reader_in_a_full_read_knows_how_it_has_gone() {
+        let mut context = context();
+        context.notes = vec!["on “map”: Whose?".into()];
+        context.meant = vec!["on “moved”: Why no reason?".into()];
+        let alone = context.render(Mode::Clarity);
+        assert!(alone.contains("Why no reason?") && !alone.contains("Whose?"));
+        context.full_read = vec!["The writer said: It's hers.".into()];
+        let told = context.render(Mode::Clarity);
+        assert!(told.contains("It's hers.") && told.contains("Whose?"));
     }
 
     #[test]

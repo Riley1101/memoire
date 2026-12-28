@@ -1,5 +1,6 @@
 //! The writing screen: the paper on the
-//! desk, its toolbar, the writing, and the command bar floating over it.
+//! desk, its toolbar, the writing, and the command bar floating over it. The
+//! toolbar has a button for the companion while AI is on.
 
 use gpui::{
     AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, ParentElement,
@@ -60,6 +61,7 @@ pub struct WritingScreen {
     toc: Entity<crate::toc_rail::TocRail>,
     history_open: bool,
     side_open: bool,
+    companion_open: bool,
     #[cfg(feature = "desktop")]
     notes: Option<Entity<crate::open_notes::OpenNotes>>,
     _tick: gpui::Task<()>,
@@ -107,6 +109,7 @@ impl WritingScreen {
             toc,
             history_open: false,
             side_open: false,
+            companion_open: false,
             #[cfg(feature = "desktop")]
             notes: None,
             _tick: tick,
@@ -436,9 +439,16 @@ impl WritingScreen {
         false
     }
 
-    pub fn set_panels_open(&mut self, history: bool, side: bool, cx: &mut Context<Self>) {
+    pub fn set_panels_open(
+        &mut self,
+        history: bool,
+        side: bool,
+        companion: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.history_open = history;
         self.side_open = side;
+        self.companion_open = companion;
         cx.notify();
     }
 
@@ -643,6 +653,26 @@ impl Render for WritingScreen {
                     .flex_none()
                     .items_center()
                     .gap(px(6.))
+                    .when(crate::ai::available(cx), |buttons| {
+                        let tip = if self.companion_open {
+                            "Close companion"
+                        } else {
+                            "Companion"
+                        };
+                        let action = &crate::actions::ToggleAssistant;
+                        let tip = crate::keymap::with_hint(tip, action, cx);
+                        let button = tb_btn("companion", IconName::MessageSquareText, tip)
+                            .pressed(self.companion_open)
+                            .on_click(|_, window, cx| {
+                                let action = Box::new(crate::actions::ToggleAssistant);
+                                window.dispatch_action(action, cx);
+                            });
+                        buttons.child(
+                            div()
+                                .debug_selector(|| "companion-button".into())
+                                .child(button.render(&theme)),
+                        )
+                    })
                     .child(
                         tb_btn(
                             "side-panel",

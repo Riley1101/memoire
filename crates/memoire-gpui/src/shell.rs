@@ -108,6 +108,9 @@ impl Shell {
             let sync = crate::sync::init(cx);
             crate::local_ai::init(cx);
             cx.observe(&sync, |_, _, cx| cx.notify()).detach();
+            for ai in crate::local_ai::all(cx) {
+                cx.observe(&ai, |_, _, cx| cx.notify()).detach();
+            }
         }
         Self {
             content_dir,
@@ -517,7 +520,7 @@ impl Shell {
         let side = self.scene.is_some() || self.assistant_open;
         if let Some(screen) = &self.writing {
             screen.update(cx, |screen, cx| {
-                screen.set_panels_open(history, side, cx);
+                screen.set_panels_open(history, side, self.assistant_open, cx);
             });
         }
     }

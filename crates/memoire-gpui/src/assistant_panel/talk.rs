@@ -20,6 +20,15 @@ const STOPPED: &str = "Stopped.";
 const UNREADABLE: &str = "This part of the conversation couldn't be read back.";
 const CREDITS_URL: &str = "https://openrouter.ai/settings/credits";
 
+const FEW_NOTES: &str = " Leave only the notes that matter most, three at most.";
+const READ_BEFORE: &str = " You have read this before, and the writer has worked on it since. \
+    Look at how it reads now. Don't repeat a note that is settled or still open. If nothing \
+    new matters, leave no notes. You can't see the earlier version, \
+    so don't say what changed. Finish with one sentence on what works as it stands.";
+
+const FIXED_BEFORE: &str = " You have read this before, and the writer has worked on it since. \
+    Look at how it reads now, and leave out any fix the writer turned down.";
+
 const KEPT_TURNS: usize = 50;
 const KEPT_PASSAGE: usize = 600;
 
@@ -36,6 +45,8 @@ pub(super) struct Request {
     pub mode: Mode,
     pub typed: String,
     pub topic: Option<Topic>,
+    #[serde(default)]
+    pub round: usize,
 }
 
 impl Request {
@@ -50,11 +61,21 @@ impl Request {
                 topic.body, self.typed
             );
         }
-        match (self.mode, self.typed.as_str()) {
+        let mut asked = match (self.mode, self.typed.as_str()) {
             (Mode::Chat, typed) => typed.to_string(),
             (mode, "") => companion::request_for(mode).to_string(),
             (mode, typed) => format!("{} In particular: {typed}", companion::request_for(mode)),
+        };
+        if self.round > 0 && self.mode != Mode::Proofread {
+            asked.push_str(FEW_NOTES);
         }
+        if self.round > 1 {
+            asked.push_str(match self.mode {
+                Mode::Proofread => FIXED_BEFORE,
+                _ => READ_BEFORE,
+            });
+        }
+        asked
     }
 }
 
@@ -87,6 +108,13 @@ pub(super) struct Saved {
     costs: Vec<(usize, Usage)>,
     #[serde(default, deserialize_with = "readable")]
     waiting: Vec<(i64, Remark)>,
+    #[serde(default, deserialize_with = "maybe")]
+    full: Option<FullRead>,
+}
+
+fn maybe<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<FullRead>, D::Error> {
+    let saved = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(saved).unwrap_or_default())
 }
 
 fn items<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Item>, D::Error> {
@@ -121,6 +149,7 @@ pub(super) struct Conversation {
     pub running: Option<Task<()>>,
     pub last: Option<Request>,
     pub run: u64,
+    pub full: Option<FullRead>,
     turn: i64,
     from: Option<Position>,
     used: Option<Usage>,
@@ -158,6 +187,7 @@ impl Conversation {
             waiting: waiting
                 .map(|(reading, remark, _)| (*reading, remark.clone()))
                 .collect(),
+            full: self.full.clone(),
         }
     }
 
@@ -176,15 +206,31 @@ impl Conversation {
             _ => None,
         });
         let waiting = saved.waiting.into_iter();
-        Self {
+        let mut talk = Self {
             items,
             costs: saved.costs,
+            full: saved.full,
             last,
             waiting: waiting
                 .map(|(reading, remark)| (reading, remark, from))
                 .collect(),
             ..Self::default()
-        }
+        };
+        talk.forget_unread();
+        talk
+    }
+
+    fn forget_unread(&mut self) {
+        let Some(full) = &mut self.full else {
+            return;
+        };
+        let nothing = |r: &Reading| !r.finished && r.found + r.known == 0;
+        full.reads.retain(|(_, id)| {
+            !self
+                .items
+                .iter()
+                .any(|item| matches!(item, Item::Reading(r) if r.id == *id && nothing(r)))
+        });
     }
 
     pub fn earlier(&self) -> Vec<Turn> {
@@ -222,6 +268,16 @@ impl Conversation {
         self.used = None;
         self.broken_off = false;
         let mode = request.mode;
+        if let Some(full) = &mut self.full {
+            if request.round > 0 {
+                full.reads.push((mode, self.turn));
+            } else if mode == Mode::Chat {
+                full.say(match &request.topic {
+                    Some(topic) => format!("on “{}”: {}", topic.body, request.typed),
+                    None => request.typed.clone(),
+                });
+            }
+        }
         self.items.push(Item::Asked(request));
         if mode != Mode::Chat {
             self.start_reading(mode);
@@ -365,6 +421,11 @@ impl Conversation {
         self.items.retain(
             |item| !matches!(item, Item::Reading(r) if r.id == turn && r.found + r.known == 0),
         );
+        if self.reading(turn).is_none()
+            && let Some(full) = &mut self.full
+        {
+            full.reads.retain(|(_, id)| *id != turn);
+        }
         self.items.push(Item::Failed(problem, message));
         self.settle();
     }
@@ -385,6 +446,7 @@ impl Conversation {
     pub fn stop(&mut self) {
         if self.running.take().is_some() {
             self.close_trail();
+            self.forget_unread();
             if self.reading(self.turn).is_none() {
                 self.items.push(Item::Status(STOPPED.into()));
             }
@@ -488,6 +550,9 @@ impl AssistantPanel {
             Item::Reading(_) => div().into_any_element(),
             Item::Trail(trail) => {
                 let going = self.conversation().is_some_and(|c| c.is_going(i));
+                if !going && trail.marks.is_empty() {
+                    return div().into_any_element();
+                }
                 Self::render_trail(i, trail, going, theme, cx)
             }
             Item::Failed(problem, message) => {
@@ -547,7 +612,10 @@ impl AssistantPanel {
 
     fn render_asked(request: &Request, theme: &Theme) -> AnyElement {
         let c = theme.colors();
-        let label = (request.mode != Mode::Chat).then(|| request.mode.label());
+        let label = (request.mode != Mode::Chat).then(|| match request.round {
+            0 | 1 => request.mode.label().to_string(),
+            _ => format!("{}, again", request.mode.label()),
+        });
         div()
             .flex_none()
             .flex()

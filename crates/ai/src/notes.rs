@@ -5,9 +5,10 @@
 //! index can be thrown away and rebuilt from the writings, and these can't. A
 //! note is found again by the words it is about, nearest to where they were.
 //! Fixes the writer turned down are remembered too, so the next proofread
-//! doesn't bring them back. `reading` says which reading left a note, so the
-//! notes of one stay together; the ones kept before there was such a thing
-//! have none.
+//! doesn't bring them back, and so are the notes on what the writer meant to
+//! write (`meant`: the words and the note), so no reader raises them again.
+//! `reading` says which reading left a note, so the notes of one stay together;
+//! the ones kept before there was such a thing have none.
 //!
 //! What was said about each writing is kept here too, as the panel hands it
 //! over, and goes wherever the notes go.
@@ -49,6 +50,7 @@ pub struct SavedNote {
 pub struct SavedNotes {
     pub open: Vec<SavedNote>,
     pub skipped: Vec<(String, String)>,
+    pub meant: Vec<(String, String)>,
 }
 
 pub struct NoteStore {
@@ -102,7 +104,7 @@ impl NoteStore {
     }
 
     pub fn save(&self, writing: &str, notes: &SavedNotes) -> Result<(), AiError> {
-        if notes.open.is_empty() && notes.skipped.is_empty() {
+        if *notes == SavedNotes::default() {
             self.conn
                 .execute("DELETE FROM notes WHERE writing = ?1", [writing])?;
             return Ok(());
@@ -196,6 +198,7 @@ mod tests {
                 reading: 0,
             }],
             skipped: vec![("a".into(), "b".into())],
+            meant: Vec::new(),
         }
     }
 

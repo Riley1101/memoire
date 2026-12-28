@@ -6,6 +6,7 @@ use super::talk::Reading;
 use super::*;
 use crate::companion::{fix_label, note_label};
 use crate::icons::IconName;
+use crate::open_notes::Settled;
 use crate::ui::tb_btn;
 use gpui::MouseButton;
 
@@ -30,7 +31,7 @@ fn fix_text(was: &str, with: &str) -> String {
     }
 }
 
-fn counted(n: usize, one: &str) -> String {
+pub(super) fn counted(n: usize, one: &str) -> String {
     match n {
         1 => format!("1 {one}"),
         n if one.ends_with('x') => format!("{n} {one}es"),
@@ -105,7 +106,14 @@ impl AssistantPanel {
             return None;
         }
         let count = counted(earlier.len(), "note");
-        Some(Self::block(0, "Earlier", count, notes, &earlier, theme, cx))
+        Some(Self::block(
+            (0, "Earlier", count),
+            notes,
+            &earlier,
+            &[],
+            theme,
+            cx,
+        ))
     }
 
     pub(super) fn render_reading(
@@ -130,15 +138,22 @@ impl AssistantPanel {
             reading.mode.label()
         };
         let progress = progress(reading, open.len(), going);
-        Self::block(reading.id, name, progress, notes, &open, theme, cx)
+        let settled = self.settled_in(reading.id);
+        Self::block(
+            (reading.id, name, progress),
+            notes,
+            &open,
+            &settled,
+            theme,
+            cx,
+        )
     }
 
     fn block(
-        reading: i64,
-        name: &'static str,
-        progress: String,
+        (reading, name, progress): (i64, &'static str, String),
         notes: &OpenNotes,
         open: &[&Note],
+        settled: &[&Settled],
         theme: &Theme,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -171,6 +186,7 @@ impl AssistantPanel {
                     )
                     .child(div().text_color(c.muted_foreground).child(progress)),
             )
+            .children(settled.iter().map(|s| Self::render_settled(s, theme)))
             .children(open.iter().enumerate().map(|(i, note)| {
                 let row = if notes.current() == Some(note.id) {
                     Self::opened(note, notes.words_changed(note, cx), theme, cx)
@@ -211,7 +227,7 @@ impl AssistantPanel {
             .into_any_element()
     }
 
-    fn with_notes(
+    pub(super) fn with_notes(
         &self,
         cx: &mut Context<Self>,
         act: impl FnOnce(&mut OpenNotes, &mut Context<OpenNotes>),
@@ -298,7 +314,14 @@ impl AssistantPanel {
                     .child(act("note-reply", "Reply", ButtonKind::Secondary).on_click(
                         cx.listener(move |panel, _, window, cx| panel.reply(id, window, cx)),
                     ))
-                    .child(close("Done")),
+                    .child(close("Done"))
+                    .child(
+                        act("note-meant", "On purpose", ButtonKind::Ghost)
+                            .debug_selector(|| "note-meant".into())
+                            .on_click(cx.listener(move |panel, _, _, cx| {
+                                panel.with_notes(cx, |notes, cx| notes.leave_on_purpose(id, cx));
+                            })),
+                    ),
             ),
         };
         div()

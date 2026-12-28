@@ -223,6 +223,50 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_toolbar_has_a_companion_button_only_while_ai_is_on(cx: &mut TestAppContext) {
+        use crate::local_ai::{self, LocalAi};
+        use memoire_ai::Local;
+        use memoire_core::config::{AiProvider, AppConfig};
+        let dir = tempfile::tempdir().unwrap();
+        let (path, shell, cx) = shell_on(dir.path(), cx);
+        let ai_is = |on: bool, cx: &mut gpui::VisualTestContext| {
+            shell.update(cx, |_, cx| {
+                let mut config = AppConfig::in_dir(Path::new("/none"));
+                config.ai_provider = Some(AiProvider::Claude);
+                config.ai_enabled = on;
+                crate::sync::pretend(config, cx);
+                let signed_in = local_ai::signed_in(None);
+                local_ai::pretend(LocalAi::found(Local::Claude, signed_in), cx);
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        shell.update_in(cx, |shell, window, cx| {
+            shell.open(path, "One.md".into(), window, cx);
+        });
+        ai_is(false, cx);
+        assert!(cx.debug_bounds("companion-button").is_none());
+        ai_is(true, cx);
+        for open in [true, false] {
+            let button = cx.debug_bounds("companion-button").expect("AI is on");
+            cx.simulate_click(button.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            shell.read_with(cx, |shell, _| assert_eq!(shell.assistant_open, open));
+        }
+        shell.update_in(cx, Shell::toggle_scene);
+        cx.run_until_parked();
+        let button = cx.debug_bounds("companion-button").unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert!(
+                shell.assistant_open && shell.scene.is_none(),
+                "it takes over from the scene"
+            );
+        });
+    }
+
+    #[gpui::test]
     fn text_size_changes_where_the_cursor_is(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (path, shell, cx) = shell_on(dir.path(), cx);
