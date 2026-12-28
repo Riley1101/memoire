@@ -11,7 +11,11 @@
 
 pub mod actions;
 mod ai;
+#[cfg(feature = "desktop")]
+mod assistant_panel;
 mod codex;
+#[cfg(feature = "desktop")]
+mod companion;
 pub mod editor;
 mod export_dialog;
 pub mod files;
@@ -26,10 +30,14 @@ pub mod keymap;
 pub mod kinds;
 mod library;
 #[cfg(feature = "desktop")]
+mod local_ai;
+#[cfg(feature = "desktop")]
 mod log;
 mod manuscript;
 #[cfg(feature = "desktop")]
 mod menu;
+#[cfg(feature = "desktop")]
+mod open_notes;
 #[cfg(feature = "desktop")]
 mod open_with;
 mod palette;
@@ -39,6 +47,8 @@ mod settings;
 mod shell;
 mod shortcuts;
 pub mod spell;
+#[cfg(feature = "desktop")]
+mod spent;
 pub mod stats;
 pub mod store;
 #[cfg(feature = "desktop")]
@@ -94,6 +104,13 @@ pub fn init(
     spell::init(cx);
     theme::refresh(cx);
     cx.set_global(history(content_dir, history_dir));
+    #[cfg(feature = "desktop")]
+    {
+        open_notes::init(cx);
+        if let Some(dir) = content_dir {
+            open_notes::tidy(dir, cx);
+        }
+    }
     keymap::bind(cx);
 }
 
@@ -180,7 +197,7 @@ pub fn run() {
                 window
                     .observe_window_appearance(|_, cx| theme::refresh(cx))
                     .detach();
-                let shell = cx.new(|cx| shell::Shell::new(content_dir, history_dir, cx));
+                let shell = cx.new(|cx| shell::Shell::new(content_dir, history_dir, window, cx));
                 shell.update(cx, |shell, cx| shell.focus(window, cx));
                 let inbox = shell.downgrade();
                 window

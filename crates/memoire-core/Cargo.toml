@@ -14,6 +14,8 @@ desktop = [
     "pdf",
     "dep:git2",
     "dep:keyring",
+    "dep:chacha20poly1305",
+    "dep:libc",
     "dep:reqwest",
 ]
 pdf = ["dep:typst", "dep:typst-pdf", "dep:typst-kit", "dep:typst-layout"]
@@ -56,6 +58,11 @@ typst = { version = "0.15", optional = true }
 typst-pdf = { version = "0.15", optional = true }
 typst-kit = { version = "0.15", default-features = false, features = ["embedded-fonts", "scan-fonts"], optional = true }
 typst-layout = { version = "0.15", optional = true }
+
+# On macOS secrets are encrypted files, not keychain items (src/secret.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+chacha20poly1305 = { version = "0.10", optional = true }
+libc = { version = "0.2", optional = true }
 
 # In a browser, version ids take their randomness from `crypto.getRandomValues`.
 [target.'cfg(target_family = "wasm")'.dependencies]

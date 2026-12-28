@@ -512,6 +512,7 @@ impl EditorView {
                 .block(selection.head.block)
                 .and_then(|b| b.kind.script_element())
                 .is_some(),
+            plain_item: self.editor.document().is_plain_item(selection.head.block),
         })
     }
 
@@ -602,6 +603,16 @@ impl EditorView {
         match item.action {
             slash::Action::Run(command) => {
                 commands.push(command());
+                self.apply_all(commands, cx);
+            }
+            slash::Action::Checklist => {
+                let document = self.editor.document();
+                if document.list_position(head.block).is_none() {
+                    commands.push(EditorCommand::ToggleList { ordered: false });
+                    commands.push(EditorCommand::ToggleTask);
+                } else if document.is_plain_item(head.block) {
+                    commands.push(EditorCommand::ToggleTask);
+                }
                 self.apply_all(commands, cx);
             }
             slash::Action::Link => {

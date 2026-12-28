@@ -77,31 +77,27 @@ impl Render for Shell {
                     .occlude(),
                 )
         });
-        let scene = self
-            .writing
-            .as_ref()
-            .and(self.scene.as_ref())
-            .filter(|_| !self.focus_mode)
-            .map(|(panel, _)| panel.clone());
-        let scene_floats = self.scene_floats(store, window);
-        let scene_sheet = scene
-            .clone()
-            .filter(|_| self.scene_sheet_open(store, window))
-            .map(|panel| {
-                div()
-                    .id("scene-sheet")
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .justify_end()
-                    .p(px(12.))
-                    .bg(crate::ui::mix(gpui::black(), 18.))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|shell, _, window, cx| shell.toggle_scene(window, cx)),
-                    )
-                    .child(div().h_full().occlude().child(panel))
-            });
+        let side = self.render_side(&theme, window, cx);
+        let (side_sheet, side) = if self.side_floats(store, window) {
+            (side.filter(|_| self.side_sheet_open(store, window)), None)
+        } else {
+            (None, side)
+        };
+        let side_sheet = side_sheet.map(|panel| {
+            div()
+                .id("side-sheet")
+                .absolute()
+                .inset_0()
+                .flex()
+                .justify_end()
+                .p(px(12.))
+                .bg(crate::ui::mix(gpui::black(), 18.))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|shell, _, window, cx| shell.close_side(window, cx)),
+                )
+                .child(div().h_full().occlude().child(panel))
+        });
         let screen = match (&self.writing, &self.page) {
             (Some(screen), _) => screen.clone().into_any_element(),
             (None, Some(Page::Settings(settings))) => settings.clone().into_any_element(),
@@ -162,8 +158,13 @@ impl Render for Shell {
                 .child(dialog)
         });
 
-        div()
-            .key_context("Shell")
+        let desk = div();
+        #[cfg(feature = "desktop")]
+        let desk = desk.on_action(cx.listener(|shell, _: &ToggleAssistant, window, cx| {
+            shell.close_palette(window, cx);
+            shell.toggle_assistant(window, cx);
+        }));
+        desk.key_context("Shell")
             .on_action(cx.listener(|shell, _: &OpenPalette, window, cx| {
                 if shell.palette.is_some() {
                     shell.close_palette(window, cx);
@@ -197,8 +198,8 @@ impl Render for Shell {
                     shell.set_focus_mode(false, window, cx);
                 } else if shell.library_sheet_open(cx.global::<Store>(), window) {
                     shell.toggle_library(window, cx);
-                } else if shell.scene_sheet_open(cx.global::<Store>(), window) {
-                    shell.toggle_scene(window, cx);
+                } else if shell.side_sheet_open(cx.global::<Store>(), window) {
+                    shell.close_side(window, cx);
                 } else {
                     cx.propagate();
                 }
@@ -221,6 +222,10 @@ impl Render for Shell {
                 shell.close_palette(window, cx);
                 shell.open_settings(window, cx);
             }))
+            .on_action(cx.listener(|shell, _: &OpenAiSettings, window, cx| {
+                shell.close_palette(window, cx);
+                shell.open_ai_settings(window, cx);
+            }))
             .on_action(cx.listener(|shell, _: &ShowShortcuts, window, cx| {
                 shell.open_shortcuts(window, cx);
             }))
@@ -230,6 +235,14 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &NextVersion, window, cx| {
                 shell.step_version(true, window, cx);
             }))
+            .on_action(cx.listener(|shell, _: &PreviousWriting, window, cx| {
+                shell.close_palette(window, cx);
+                shell.step_writing(false, window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &NextWriting, window, cx| {
+                shell.close_palette(window, cx);
+                shell.step_writing(true, window, cx);
+            }))
             .on_action(cx.listener(|shell, _: &ToggleFocusMode, window, cx| {
                 let on = !shell.focus_mode;
                 shell.set_focus_mode(on, window, cx);
@@ -237,6 +250,9 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|shell, _: &ToggleScene, window, cx| shell.toggle_scene(window, cx)),
             )
+            .on_action(cx.listener(|shell, _: &ToggleSidePanel, window, cx| {
+                shell.toggle_side_panel(window, cx);
+            }))
             .on_action(cx.listener(|shell, _: &NewWriting, window, cx| {
                 shell.close_palette(window, cx);
                 let target = match &shell.open_name {
@@ -265,9 +281,9 @@ impl Render for Shell {
             .children(sidebar)
             .children(history)
             .child(screen)
-            .children(scene.filter(|_| !scene_floats))
+            .children(side)
             .children(sheet)
-            .children(scene_sheet)
+            .children(side_sheet)
             .children(palette)
             .children(export)
             .children(import)

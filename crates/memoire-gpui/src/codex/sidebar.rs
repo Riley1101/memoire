@@ -1,6 +1,7 @@
 //! The codex's sidebar, in the library's place as Settings has one: the way
-//! back (home, or the writing it was opened from), the binder whose codex shows, the overview, and every entry by kind
-//! with how often the writing names it.
+//! back (home, or the writing it was opened from), the binder whose codex shows,
+//! the overview, the page about the book, and every entry by kind with how often
+//! the writing names it.
 
 use gpui::{
     AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
@@ -90,9 +91,21 @@ impl CodexScreen {
             "Overview".to_string(),
         )
         .on_click(cx.listener(|screen, _, _, cx| screen.close_entry(cx)));
-        if self.sheet.is_none() {
+        if self.sheet.is_none() && self.book.is_none() {
             overview = overview.raised(theme).font_weight(FontWeight::MEDIUM);
         }
+        let about = (self.binder.is_some() && cfg!(feature = "desktop")).then(|| {
+            library::row(
+                theme,
+                "codex-about",
+                library::row_icon(theme, IconName::Info),
+                "About this book".to_string(),
+            )
+            .when(self.book.is_some(), |row| {
+                row.raised(theme).font_weight(FontWeight::MEDIUM)
+            })
+            .on_click(cx.listener(|screen, _, window, cx| screen.open_own_book(window, cx)))
+        });
 
         let visible = self.visible(cx);
         let mut groups = div().flex().flex_col();
@@ -171,6 +184,7 @@ impl CodexScreen {
             .child(binder)
             .child(search)
             .child(overview)
+            .children(about)
             .child(
                 div()
                     .id("codex-entries")

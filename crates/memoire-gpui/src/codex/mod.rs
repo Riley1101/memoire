@@ -11,10 +11,15 @@
 //! `<binder>/Codex/`; `memoire_core::codex` reads, files and moves them, and
 //! finds them in the writing.
 
+mod book;
+#[cfg(feature = "desktop")]
+pub use book::book_moved;
 mod entry;
+mod menu;
 mod overview;
 mod sheet;
 mod sidebar;
+mod study;
 
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -23,10 +28,8 @@ use gpui::{
     div, point, prelude::*, px,
 };
 use memoire_core::codex::{
-    self, Entity as Entry, EntityKind, MatchMode, NameCandidate, NearMiss, SheetDraft,
-    WritingMentions,
+    self, BookScope, Entity as Entry, EntityKind, MatchMode, NearMiss, WritingMentions,
 };
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -37,7 +40,9 @@ use crate::toast::{self, Toast};
 use crate::trash::plural;
 use crate::ui::Chrome;
 use crate::ui::field::{FieldEvent, TextField};
+use book::BookPage;
 use sheet::{Draft, Sheet};
+use study::{Study, read_all, study};
 
 pub(crate) use crate::kinds::{KINDS, kind_info};
 
@@ -67,37 +72,6 @@ enum Menu {
     Kind,
     Scope,
     More,
-}
-
-#[derive(Default)]
-struct Study {
-    chapters: Vec<String>,
-    counts: HashMap<String, Vec<usize>>,
-    unknown: Vec<NameCandidate>,
-}
-
-impl Study {
-    fn total(&self, path: &str) -> usize {
-        self.counts.get(path).map_or(0, |c| c.iter().sum())
-    }
-
-    fn row(&self, path: &str) -> Vec<usize> {
-        self.counts
-            .get(path)
-            .cloned()
-            .unwrap_or_else(|| vec![0; self.chapters.len()])
-    }
-
-    fn chapter(i: usize) -> String {
-        format!("Ch {}", i + 1)
-    }
-
-    fn chapter_title(&self, i: usize) -> String {
-        match self.chapters.get(i) {
-            Some(name) => format!("Ch {} · {}", i + 1, crate::trash::label(name)),
-            None => Self::chapter(i),
-        }
-    }
 }
 
 struct Mentions {
@@ -150,6 +124,7 @@ pub struct CodexScreen {
     library: Rc<Library>,
     binder: Option<String>,
     came_from: Option<String>,
+    writing: Option<String>,
     entries: Vec<Entry>,
     tab: Tab,
     search: Entity<TextField>,
@@ -163,6 +138,7 @@ pub struct CodexScreen {
     renamed: Option<Renamed>,
     finding_renamed: Option<Task<()>>,
     drafting: Option<Drafting>,
+    book: Option<BookPage>,
     focus: FocusHandle,
     scroll: ScrollHandle,
     _search: Subscription,
@@ -200,6 +176,7 @@ impl CodexScreen {
             library,
             binder: binder.filter(|b| !b.is_empty()),
             came_from,
+            writing: None,
             entries: Vec::new(),
             tab: Tab::Sheet,
             search,
@@ -213,6 +190,7 @@ impl CodexScreen {
             renamed: None,
             finding_renamed: None,
             drafting: None,
+            book: None,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             _search: subscription,
@@ -422,6 +400,7 @@ impl CodexScreen {
         if !self.save(cx) {
             return;
         }
+        self.book = None;
         self.sheet = Some(Self::sheet_for(entry, window, cx));
         self.tab = Tab::Sheet;
         self.menu = None;
@@ -431,8 +410,14 @@ impl CodexScreen {
         cx.notify();
     }
 
+    pub fn opened_from(&mut self, writing: String) {
+        self.writing = Some(writing);
+    }
+
     pub fn show_entry(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(entry) = self.entries.iter().find(|e| e.path == path).cloned() {
+        if let Some(scope) = BookScope::of_page(path) {
+            self.open_book(scope, window, cx);
+        } else if let Some(entry) = self.entries.iter().find(|e| e.path == path).cloned() {
             self.open_entry(&entry, window, cx);
         }
     }
@@ -460,6 +445,7 @@ impl CodexScreen {
         }
         let sheet = Self::sheet_for(&self.blank("", kind), window, cx);
         sheet.name.focus_handle(cx).focus(window, cx);
+        self.book = None;
         self.sheet = Some(sheet);
         self.tab = Tab::Sheet;
         self.mentions = None;
@@ -487,6 +473,9 @@ impl CodexScreen {
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.book.is_some() {
+            return self.save_book(cx);
+        }
         let Some(sheet) = &self.sheet else {
             return true;
         };
@@ -700,7 +689,7 @@ impl CodexScreen {
             cx.notify();
             return;
         }
-        if self.sheet.is_some() {
+        if self.sheet.is_some() || self.book.is_some() {
             self.close_entry(cx);
         } else {
             cx.emit(CodexEvent::Close);
@@ -710,6 +699,7 @@ impl CodexScreen {
     fn close_entry(&mut self, cx: &mut Context<Self>) {
         if self.save(cx) {
             self.sheet = None;
+            self.book = None;
             self.mentions = None;
             self.drafting = None;
             self.scroll.set_offset(point(px(0.), px(0.)));
@@ -805,32 +795,21 @@ impl CodexScreen {
         let chapters = self.chapters();
         let task = cx.spawn(async move |screen, cx| {
             let name = entry.name.clone();
-            let message = cx
+            let (entry, passages) = cx
                 .background_executor()
-                .spawn({
-                    let keys = keys.clone();
-                    async move {
-                        let texts = read_all(chapters);
-                        let passages = codex::gather_passages(&entry, &texts, 20_000);
-                        (!passages.is_empty())
-                            .then(|| codex::draft_message(&entry, &keys, &passages))
-                    }
+                .spawn(async move {
+                    let texts = read_all(chapters);
+                    let passages = codex::gather_passages(&entry, &texts, 20_000);
+                    (entry, passages)
                 })
                 .await;
-            let reply = match message {
-                Some(message) => {
-                    crate::ai::complete(memoire_core::prompts::CODEX_DRAFT_PROMPT, message).await
-                }
-                None => Err(format!(
+            let draft = if passages.is_empty() {
+                Err(format!(
                     "No writing mentions “{name}” yet, so there's nothing to draw on."
-                )),
+                ))
+            } else {
+                crate::ai::draft_sheet(entry, keys.clone(), passages).await
             };
-            let draft = reply.and_then(|reply| {
-                memoire_core::responses::parse_json_reply::<SheetDraft>(&reply).map_err(|_| {
-                    "The model's answer couldn't be read. Try again, or use a larger model."
-                        .to_string()
-                })
-            });
             let _ = screen.update(cx, |screen, cx| {
                 match draft {
                     Ok(draft) => {
@@ -971,6 +950,7 @@ impl CodexScreen {
             return;
         }
         self.sheet = None;
+        self.book = None;
         self.mentions = None;
         self.drafting = None;
         self.binder = binder;
@@ -995,222 +975,6 @@ impl CodexScreen {
     fn escape(&mut self, _: &crate::shell::Escape, window: &mut Window, cx: &mut Context<Self>) {
         self.back(window, cx);
     }
-
-    fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (menu, at) = self.menu?;
-        let theme = theme::theme(cx);
-        let mut list = crate::ui::menu(&theme)
-            .id("codex-menu")
-            .occlude()
-            .on_mouse_down_out(cx.listener(|screen, event: &MouseDownEvent, _, cx| {
-                screen.menu = None;
-                screen.menu_closed_at = Some(event.position);
-                cx.notify();
-            }));
-        let binders: Vec<String> = self
-            .library
-            .binders
-            .iter()
-            .map(|(b, _)| b.clone())
-            .collect();
-        match menu {
-            Menu::Binder | Menu::Scope => {
-                let current = match menu {
-                    Menu::Binder => self.binder.clone(),
-                    _ => self.sheet.as_ref().and_then(|s| s.scope.clone()),
-                };
-                let choices = std::iter::once(None).chain(binders.into_iter().map(Some));
-                for (i, choice) in choices.enumerate() {
-                    let label = match (&choice, menu) {
-                        (None, Menu::Binder) => "Shared only".to_string(),
-                        (None, _) => "Shared by every binder".to_string(),
-                        (Some(b), Menu::Binder) => b.clone(),
-                        (Some(b), _) => format!("{b} only"),
-                    };
-                    let mark = if choice == current { "✓" } else { "" };
-                    list = list.child(
-                        crate::ui::menu_item(i, label, mark, false, &theme).on_click(cx.listener(
-                            move |screen, _, _, cx| {
-                                if menu == Menu::Binder {
-                                    screen.switch_binder(choice.clone(), cx);
-                                } else {
-                                    screen.menu = None;
-                                    if let Some(sheet) = &mut screen.sheet {
-                                        sheet.scope = choice.clone();
-                                    }
-                                    cx.notify();
-                                }
-                            },
-                        )),
-                    );
-                }
-            }
-            Menu::New | Menu::Kind => {
-                let current = self.sheet.as_ref().map(|s| s.kind);
-                for (i, (kind, label, ..)) in KINDS.iter().enumerate() {
-                    let kind = *kind;
-                    let (text, mark) = if menu == Menu::New {
-                        (format!("New {}", label.to_lowercase()), "")
-                    } else {
-                        (
-                            label.to_string(),
-                            if current == Some(kind) { "✓" } else { "" },
-                        )
-                    };
-                    list = list.child(crate::ui::menu_item(i, text, mark, false, &theme).on_click(
-                        cx.listener(move |screen, _, window, cx| {
-                            if menu == Menu::New {
-                                screen.start_new(kind, window, cx);
-                            } else {
-                                screen.set_kind(kind, window, cx);
-                            }
-                        }),
-                    ));
-                }
-            }
-            Menu::More => {
-                let Some(sheet) = &self.sheet else {
-                    return None;
-                };
-                let tick = |on: bool| if on { "✓" } else { "" };
-                let found = sheet.match_mode != MatchMode::Off;
-                let then = |next: Menu| {
-                    cx.listener(
-                        move |screen: &mut Self,
-                              _: &gpui::ClickEvent,
-                              _: &mut Window,
-                              cx: &mut Context<Self>| {
-                            screen.menu = Some((next, at));
-                            cx.notify();
-                        },
-                    )
-                };
-                list = list
-                    .w(px(240.))
-                    .child(
-                        crate::ui::menu_item(
-                            "more-kind",
-                            "Kind",
-                            kind_info(sheet.kind).0,
-                            false,
-                            &theme,
-                        )
-                        .on_click(then(Menu::Kind)),
-                    )
-                    .child(
-                        crate::ui::menu_item(
-                            "more-scope",
-                            "Shared with",
-                            if sheet.scope.is_some() {
-                                "This binder"
-                            } else {
-                                "Every binder"
-                            },
-                            false,
-                            &theme,
-                        )
-                        .on_click(then(Menu::Scope)),
-                    )
-                    .child(crate::ui::menu_rule(&theme))
-                    .child(
-                        crate::ui::menu_item(
-                            "more-recognise",
-                            "Find in the writing",
-                            tick(found),
-                            false,
-                            &theme,
-                        )
-                        .on_click(cx.listener(|screen, _, _, cx| {
-                            if let Some(sheet) = &mut screen.sheet {
-                                sheet.match_mode = if sheet.match_mode == MatchMode::Off {
-                                    MatchMode::CaseSensitive
-                                } else {
-                                    MatchMode::Off
-                                };
-                            }
-                            cx.notify();
-                        })),
-                    )
-                    .when(found, |list| {
-                        list.child(
-                            crate::ui::menu_item(
-                                "more-capitals",
-                                "Match capitals exactly",
-                                tick(sheet.match_mode == MatchMode::CaseSensitive),
-                                false,
-                                &theme,
-                            )
-                            .on_click(cx.listener(
-                                |screen, _, _, cx| {
-                                    if let Some(sheet) = &mut screen.sheet {
-                                        sheet.match_mode = match sheet.match_mode {
-                                            MatchMode::CaseSensitive => MatchMode::Insensitive,
-                                            _ => MatchMode::CaseSensitive,
-                                        };
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                    })
-                    .child(
-                        crate::ui::menu_item(
-                            "more-pinned",
-                            "Always tell the assistant",
-                            tick(sheet.pinned),
-                            false,
-                            &theme,
-                        )
-                        .on_click(cx.listener(|screen, _, _, cx| {
-                            if let Some(sheet) = &mut screen.sheet {
-                                sheet.pinned = !sheet.pinned;
-                            }
-                            cx.notify();
-                        })),
-                    );
-                if sheet.path.is_some() {
-                    list = list.child(crate::ui::menu_rule(&theme)).child(
-                        crate::ui::menu_item("delete-entry", "Delete entry…", "", true, &theme)
-                            .on_click(cx.listener(|screen, _, _, cx| {
-                                screen.menu = None;
-                                if let Some(sheet) = &mut screen.sheet {
-                                    sheet.confirming = true;
-                                }
-                                cx.notify();
-                            })),
-                    );
-                }
-            }
-        }
-        let anchor = match menu {
-            Menu::New | Menu::More | Menu::Kind | Menu::Scope => gpui::Anchor::TopRight,
-            _ => gpui::Anchor::TopLeft,
-        };
-        Some(
-            deferred(
-                anchored()
-                    .anchor(anchor)
-                    .position(at + point(px(0.), px(14.)))
-                    .snap_to_window_with_margin(px(8.))
-                    .child(list),
-            )
-            .with_priority(1)
-            .into_any_element(),
-        )
-    }
-
-    fn opens(
-        element: gpui::Stateful<gpui::Div>,
-        menu: Menu,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        element.cursor_pointer().on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |screen, event: &MouseDownEvent, _, cx| {
-                screen.toggle_menu(menu, event.position, cx);
-            }),
-        )
-    }
 }
 
 pub(crate) fn ignored(cx: &App) -> Vec<String> {
@@ -1227,46 +991,6 @@ pub(crate) fn ignore(word: &str, cx: &mut App) {
     }
     let raw = serde_json::to_string(&ignored).unwrap_or_default();
     cx.update_global::<Store, _>(|store, _| store.set(key::CODEX_IGNORED, raw));
-}
-
-fn read_all(writings: Vec<(String, PathBuf)>) -> Vec<(String, String)> {
-    writings
-        .into_iter()
-        .filter_map(|(name, path)| Some((name, memoire_core::disk::read_to_string(path).ok()?)))
-        .collect()
-}
-
-fn study(entries: Vec<Entry>, texts: Vec<(String, String)>) -> Study {
-    let chapters: Vec<String> = texts.iter().map(|(name, _)| name.clone()).collect();
-    let unknown = codex::unknown_names(&entries, &texts, 3);
-    let matrix = codex::matrix(entries, texts);
-    let scenes: HashMap<&str, &HashMap<String, usize>> = matrix
-        .scenes
-        .iter()
-        .map(|s| (s.name.as_str(), &s.counts))
-        .collect();
-    let counts = matrix
-        .entities
-        .iter()
-        .map(|entry| {
-            let row = chapters
-                .iter()
-                .map(|name| {
-                    scenes
-                        .get(name.as_str())
-                        .and_then(|c| c.get(&entry.path))
-                        .copied()
-                        .unwrap_or(0)
-                })
-                .collect();
-            (entry.path.clone(), row)
-        })
-        .collect();
-    Study {
-        chapters,
-        counts,
-        unknown,
-    }
 }
 
 fn first_sentence(from: &str, mode: MatchMode, name: &str, text: &str) -> Option<String> {
@@ -1299,16 +1023,20 @@ impl Focusable for CodexScreen {
 }
 
 impl Render for CodexScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme::theme(cx);
         let c = theme.colors();
         let l = theme.layout();
-        let (bar, body) = match &self.sheet {
-            Some(sheet) => (
+        let (bar, body) = match (&self.book, &self.sheet) {
+            (Some(book), _) => (
+                Self::book_bar(book, &theme, cx),
+                self.book_page(book, &theme, window, cx),
+            ),
+            (None, Some(sheet)) => (
                 self.entry_bar(sheet, &theme, cx),
                 self.entry_page(sheet, &theme, cx),
             ),
-            None => (self.page_bar(&theme, cx), self.overview(&theme, cx)),
+            (None, None) => (self.page_bar(&theme, cx), self.overview(&theme, cx)),
         };
         let menu = self.render_menu(cx);
         div()

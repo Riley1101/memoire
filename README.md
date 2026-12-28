@@ -32,14 +32,16 @@ keep a backup of your writing.
 - **Open with Memoire.** Open Word, Scrivener, RTF, Markdown and text files with
   Memoire from your file manager, or drop them on the window, to import them.
 - **Screenplays.** Write scripts in the standard elements, stored as plain
-  Fountain. Turn them on in **Settings → Writing**.
+  Fountain. They export as script pages, in Courier with a title page and page
+  numbers. Turn them on in **Settings → Writing**.
 - **A codex that reads along.** It points out who goes missing across your
   chapters, and names you use often that have no entry yet.
 - **Runs in a browser too.** [Try it at memoirewriter.app/write](https://www.memoirewriter.app/write):
   the same app, keeping its library in the browser.
 
-Not in 0.4.0 yet: the AI assistant, Revise, margin notes and comparing
-versions word by word. They are on their way back.
+Not in 0.4.0: the AI assistant, Revise, margin notes and comparing versions word
+by word. A new [companion](#a-companion-that-reads-with-you), which leaves notes
+and never writes for you, comes with the next release.
 
 <p align="center">
 <picture>
@@ -96,6 +98,20 @@ versions word by word. They are on their way back.
   <img src=".github/shots/history-light.webp" alt="The branching history panel beside the page." width="900">
 </picture>
 </p>
+
+### A companion that reads with you
+
+Coming in the next release, on the desktop. It's off until you turn it on in
+**Settings → AI**, and it never writes your prose.
+
+- **Ask about your writing**, or pick a reader: Proofread, Clarity, Story, Poem or Essay.
+- **Notes stay with your words.** Each one is underlined on the page and waits
+  beside it until you're done. Only spelling, grammar, punctuation and citation
+  fixes can change the text, and only when you accept them.
+- **Tell it about your book:** the tense, the spelling, and what you do on purpose,
+  so it leaves those alone.
+- **Runs on OpenRouter** with your own key, or on **Claude Code** or **OpenAI
+  Codex** with the Claude or ChatGPT plan you already have.
 
 ### Share and sync
 
@@ -165,7 +181,12 @@ Every update is signed, and Memoire refuses any update it can't verify.
 ## Your data
 
 Your writing is plain Markdown on your own disk. Nothing leaves your machine unless you
-turn on GitHub or Dropbox sync.
+turn on GitHub or Dropbox sync, or the companion.
+
+With the companion on, what you ask it to read, the text around it and what it
+looks up in your library go to OpenRouter, to Anthropic if it runs on Claude
+Code, or to OpenAI if it runs on OpenAI Codex. Your conversations and its notes are
+kept on your computer, unencrypted, in `~/.memorie/notes.db`; they aren't synced.
 
 ## Feedback
 

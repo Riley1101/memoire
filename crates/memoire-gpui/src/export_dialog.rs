@@ -5,6 +5,11 @@
 //! store under `export`; settings for the book in the binder's
 //! `.compile.json`, so they travel with it. Both keep the
 //! shape 0.3 wrote, so earlier choices carry over.
+//!
+//! When everything going in is a screenplay the file is a script: Markdown
+//! becomes Fountain, and the options that only mean something for prose are
+//! put away. Writing titles then have their own switch, off to start with,
+//! because scenes kept as separate writings read on as one script.
 
 use memoire_core::export::{
     ExportFormat, ExportItem, ExportRequest, MatterItem, MatterKind, PageSize,
@@ -87,6 +92,15 @@ const FORMATS: &[Format] = &[
         hint: "Everything combined into one .md file.",
     },
 ];
+
+const FOUNTAIN: Format = Format {
+    id: "markdown",
+    format: ExportFormat::Markdown,
+    label: "Fountain",
+    tag: "FTN",
+    tint: 0x6f6457,
+    hint: "Plain text for Final Draft, Highland and other screenwriting apps.",
+};
 
 const HEADING_PRESETS: [(&str, &str); 6] = [
     ("", "Folder names as they are"),
@@ -181,6 +195,7 @@ pub struct ExportDialog {
     matter_text: Vec<Entity<TextField>>,
     heading: Option<usize>,
     writing_titles: bool,
+    script_titles: bool,
     chapter_page_breaks: bool,
     table_of_contents: bool,
     running_head: bool,
@@ -191,6 +206,7 @@ pub struct ExportDialog {
     matter: Vec<MatterSlot>,
     outline: Vec<Entry>,
     status_of: HashMap<String, String>,
+    screenplays: HashSet<String>,
     loaded_binder: Option<String>,
     book_snapshot: String,
     panel: Panel,
@@ -289,6 +305,7 @@ impl ExportDialog {
             matter_text,
             heading: Some(0),
             writing_titles: true,
+            script_titles: false,
             chapter_page_breaks: true,
             table_of_contents: false,
             running_head: false,
@@ -299,6 +316,7 @@ impl ExportDialog {
             matter: vec![MatterSlot::default(); MATTER.len()],
             outline: Vec::new(),
             status_of: HashMap::new(),
+            screenplays: HashSet::new(),
             loaded_binder: None,
             book_snapshot: String::new(),
             panel: Panel::Contents,
@@ -322,6 +340,7 @@ impl ExportDialog {
             self.author.update(cx, |f, cx| f.set_text(&author, cx));
         }
         self.writing_titles = flag("writingTitles").unwrap_or(self.writing_titles);
+        self.script_titles = flag("scriptTitles").unwrap_or(self.script_titles);
         let separator = text("sceneSeparator").unwrap_or_else(|| "* * *".into());
         self.separator
             .update(cx, |f, cx| f.set_text(&separator, cx));
@@ -362,6 +381,7 @@ impl ExportDialog {
             "format": FORMATS[self.format].id,
             "author": self.author.read(cx).text(),
             "writingTitles": self.writing_titles,
+            "scriptTitles": self.script_titles,
             "sceneSeparator": self.separator.read(cx).text(),
             "manuscriptFormat": self.manuscript_format,
             "chapterPageBreaks": self.chapter_page_breaks,
@@ -507,7 +527,17 @@ impl ExportDialog {
         }
         self.outline.clear();
         self.status_of.clear();
+        self.screenplays.clear();
         if file {
+            let script = library
+                .writings
+                .iter()
+                .find(|w| w.name == path)
+                .and_then(|w| memoire_core::disk::read_to_string(&w.path).ok())
+                .is_some_and(|text| memoire_core::export::is_screenplay(&text));
+            if script {
+                self.screenplays.insert(path);
+            }
             return;
         }
         let binder = memoire_core::name::top(&path).to_string();
@@ -534,6 +564,11 @@ impl ExportDialog {
                     .and_then(|t| memoire_core::export::front_matter_value(t, "order"))
             },
         );
+        self.screenplays = texts
+            .iter()
+            .filter(|(_, text)| memoire_core::export::is_screenplay(text))
+            .map(|(name, _)| name.clone())
+            .collect();
         self.status_of = texts
             .iter()
             .filter_map(|(name, text)| {
@@ -595,6 +630,28 @@ impl ExportDialog {
         self.scope().is_some_and(|s| s.file)
     }
 
+    fn is_script(&self) -> bool {
+        if self.single() {
+            return !self.screenplays.is_empty();
+        }
+        let matter_use = self.matter_use();
+        let mut included = self
+            .outline
+            .iter()
+            .filter(|e| !e.folder && !self.is_left_out(&e.path, &matter_use))
+            .peekable();
+        included.peek().is_some() && included.all(|e| self.screenplays.contains(&e.path))
+    }
+
+    fn format_shown(&self, index: usize) -> &'static Format {
+        let format = &FORMATS[index];
+        if format.id == FOUNTAIN.id && self.is_script() {
+            &FOUNTAIN
+        } else {
+            format
+        }
+    }
+
     fn has_contents(&self) -> bool {
         matches!(FORMATS[self.format].id, "docx" | "pdf" | "epub")
     }
@@ -618,7 +675,12 @@ impl ExportDialog {
                     .keys()
                     .map(std::string::ToString::to_string),
             );
-            manuscript::items(&self.outline, self.writing_titles, &excluded)
+            let titles = if self.is_script() {
+                self.script_titles
+            } else {
+                self.writing_titles
+            };
+            manuscript::items(&self.outline, titles, &excluded)
         };
         let matter = |front: bool| -> Vec<MatterItem> {
             if !dir {
@@ -739,7 +801,7 @@ impl ExportDialog {
             FieldEvent::Cancel => self.close(cx),
             FieldEvent::Next => {
                 let mut fields = vec![self.title.clone(), self.author.clone()];
-                if !self.single() {
+                if !self.single() && !self.is_script() {
                     if self.heading.is_none() {
                         fields.push(self.custom_heading.clone());
                     }
@@ -881,6 +943,7 @@ impl ExportDialog {
     ) -> AnyElement {
         let c = theme.colors();
         let single = self.single();
+        let script = self.is_script();
 
         let scope_options = self
             .scopes
@@ -907,7 +970,8 @@ impl ExportDialog {
         );
 
         let mut tiles = div().grid().grid_cols(5).gap(px(2.)).p(px(4.));
-        for (i, f) in FORMATS.iter().enumerate() {
+        for i in 0..FORMATS.len() {
+            let f = self.format_shown(i);
             let on = i == self.format;
             let fill = c.fill;
             tiles = tiles.child(
@@ -962,7 +1026,7 @@ impl ExportDialog {
                     .mt(px(6.))
                     .mx(px(2.))
                     .meta(theme)
-                    .child(FORMATS[self.format].hint),
+                    .child(self.format_shown(self.format).hint),
             );
 
         let book = inset_group(
@@ -976,10 +1040,40 @@ impl ExportDialog {
         let mut sections = vec![
             section("What", what.into_any_element(), theme),
             section("Format", format.into_any_element(), theme),
-            section("Book", book.into_any_element(), theme),
+            section(
+                if script { "Title page" } else { "Book" },
+                book.into_any_element(),
+                theme,
+            ),
         ];
 
-        if !single {
+        if !single && script {
+            let rows = vec![
+                Self::check_row(
+                    "script-titles",
+                    self.script_titles,
+                    "Use writing titles as headings",
+                    Some("Leave this off when each writing is a scene of one script.".into()),
+                    |d| d.script_titles = !d.script_titles,
+                    theme,
+                    cx,
+                ),
+                Self::check_row(
+                    "page-breaks",
+                    self.chapter_page_breaks,
+                    "Start each top-level folder on a new page",
+                    None,
+                    |d| d.chapter_page_breaks = !d.chapter_page_breaks,
+                    theme,
+                    cx,
+                ),
+            ];
+            sections.push(section(
+                "Script",
+                inset_group(theme, rows).into_any_element(),
+                theme,
+            ));
+        } else if !single {
             let heading_label = match self.heading {
                 Some(i) => HEADING_PRESETS[i].1.to_string(),
                 None => "Custom…".to_string(),
@@ -1073,7 +1167,7 @@ impl ExportDialog {
 
         if self.has_running_head() {
             let mut rows = Vec::new();
-            if FORMATS[self.format].id == "pdf" {
+            if script || FORMATS[self.format].id == "pdf" {
                 let options = [("a4", "A4"), ("letter", "US Letter")]
                     .into_iter()
                     .map(|(id, label)| {
@@ -1097,39 +1191,41 @@ impl ExportDialog {
                         .into_any_element(),
                 );
             }
-            rows.push(Self::check_row(
-                "manuscript",
-                self.manuscript_format,
-                "Standard manuscript format",
-                Some("Times New Roman 12pt, double spaced, indented paragraphs.".into()),
-                |d| d.manuscript_format = !d.manuscript_format,
-                theme,
-                cx,
-            ));
-            let author = self.author.read(cx).text().trim().to_string();
-            let title = self.title.read(cx).text().trim().to_string();
-            let head = [
-                author.split_whitespace().last().unwrap_or("").to_string(),
-                title.to_uppercase(),
-            ]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" / ");
-            let hint = if head.is_empty() {
-                "Page number at the top of each page.".to_string()
-            } else {
-                format!("{head} / page at the top of each page.")
-            };
-            rows.push(Self::check_row(
-                "running-head",
-                self.running_head,
-                "Running head",
-                Some(hint),
-                |d| d.running_head = !d.running_head,
-                theme,
-                cx,
-            ));
+            if !script {
+                rows.push(Self::check_row(
+                    "manuscript",
+                    self.manuscript_format,
+                    "Standard manuscript format",
+                    Some("Times New Roman 12pt, double spaced, indented paragraphs.".into()),
+                    |d| d.manuscript_format = !d.manuscript_format,
+                    theme,
+                    cx,
+                ));
+                let author = self.author.read(cx).text().trim().to_string();
+                let title = self.title.read(cx).text().trim().to_string();
+                let head = [
+                    author.split_whitespace().last().unwrap_or("").to_string(),
+                    title.to_uppercase(),
+                ]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" / ");
+                let hint = if head.is_empty() {
+                    "Page number at the top of each page.".to_string()
+                } else {
+                    format!("{head} / page at the top of each page.")
+                };
+                rows.push(Self::check_row(
+                    "running-head",
+                    self.running_head,
+                    "Running head",
+                    Some(hint),
+                    |d| d.running_head = !d.running_head,
+                    theme,
+                    cx,
+                ));
+            }
             sections.push(section(
                 "Page",
                 inset_group(theme, rows).into_any_element(),

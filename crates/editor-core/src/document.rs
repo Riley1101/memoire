@@ -236,6 +236,17 @@ impl Document {
         None
     }
 
+    pub fn is_plain_item(&self, id: BlockId) -> bool {
+        self.list_position(id).is_some_and(|(list, item)| {
+            matches!(
+                self.block(list).map(|block| &block.kind),
+                Some(BlockKind::List { items, .. })
+                    if items[item].checked.is_none()
+                        && items[item].blocks.first().is_some_and(|first| first.id == id)
+            )
+        })
+    }
+
     pub fn table_position(&self, id: BlockId) -> Option<(BlockId, usize, usize)> {
         for block in self.all_blocks() {
             let BlockKind::Table { table } = &block.kind else {

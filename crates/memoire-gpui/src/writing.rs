@@ -1,5 +1,6 @@
 //! The writing screen: the paper on the
-//! desk, its toolbar, the writing, and the command bar floating over it.
+//! desk, its toolbar, the writing, and the command bar floating over it. The
+//! toolbar has a button for the companion while AI is on.
 
 use gpui::{
     AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, ParentElement,
@@ -10,7 +11,8 @@ use std::path::Path;
 
 use crate::editor::{EditorView, SaveStatus};
 use crate::find_bar::{FindBar, FindBarEvent, FindNext, FindPrevious, OpenFind, OpenReplace};
-use crate::icons::IconName;
+use crate::icons::{IconName, icon};
+use crate::manuscript::{Entry, neighbour};
 use crate::stats::{StatsEvent, StatsPopover};
 use crate::store::{Store, key};
 use crate::theme;
@@ -43,15 +45,25 @@ pub fn byline(path: &Path, content_dir: Option<&Path>) -> String {
 
 pub const DOCK_WIDTH: f32 = 1024.;
 
+pub fn library_open(store: &Store, window: &gpui::Window) -> bool {
+    match store.get(key::LIBRARY_OPEN) {
+        Some(_) => store.flag(key::LIBRARY_OPEN),
+        None => window.viewport_size().width >= px(DOCK_WIDTH),
+    }
+}
+
 pub fn docked_beside_writing(store: &Store, window: &gpui::Window) -> bool {
-    store.flag(key::LIBRARY_OPEN) && window.viewport_size().width >= px(DOCK_WIDTH)
+    library_open(store, window) && window.viewport_size().width >= px(DOCK_WIDTH)
 }
 
 pub struct WritingScreen {
     editor: Entity<EditorView>,
     toc: Entity<crate::toc_rail::TocRail>,
     history_open: bool,
-    scene_open: bool,
+    side_open: bool,
+    companion_open: bool,
+    #[cfg(feature = "desktop")]
+    notes: Option<Entity<crate::open_notes::OpenNotes>>,
     _tick: gpui::Task<()>,
     focus_mode: bool,
     find: Option<(Entity<FindBar>, gpui::Subscription)>,
@@ -61,7 +73,12 @@ pub struct WritingScreen {
     stats: Option<(Entity<StatsPopover>, gpui::Subscription)>,
     stats_closed_at: Option<gpui::Point<gpui::Pixels>>,
     more_open: bool,
+    pill_hovered: bool,
     more_closed_at: Option<gpui::Point<gpui::Pixels>>,
+    binder: Vec<Entry>,
+    binder_open: bool,
+    binder_closed_at: Option<gpui::Point<gpui::Pixels>>,
+    binder_scroll: gpui::ScrollHandle,
 }
 
 impl WritingScreen {
@@ -91,7 +108,10 @@ impl WritingScreen {
             editor,
             toc,
             history_open: false,
-            scene_open: false,
+            side_open: false,
+            companion_open: false,
+            #[cfg(feature = "desktop")]
+            notes: None,
             _tick: tick,
             focus_mode: false,
             find: None,
@@ -101,12 +121,232 @@ impl WritingScreen {
             stats: None,
             stats_closed_at: None,
             more_open: false,
+            pill_hovered: false,
             more_closed_at: None,
+            binder: Vec::new(),
+            binder_open: false,
+            binder_closed_at: None,
+            binder_scroll: gpui::ScrollHandle::new(),
         }
     }
 
     pub fn set_binder_words(&mut self, others: usize) {
         self.others = others;
+    }
+
+    pub fn set_binder(&mut self, outline: Vec<Entry>, cx: &mut Context<Self>) {
+        self.binder = outline;
+        self.binder_open &= self.has_binder_list(cx);
+        cx.notify();
+    }
+
+    fn has_binder_list(&self, cx: &gpui::App) -> bool {
+        self.editor.read(cx).library_name().is_some_and(|name| {
+            neighbour(&self.binder, name, true).is_some()
+                || neighbour(&self.binder, name, false).is_some()
+        })
+    }
+
+    fn toggle_binder(&mut self, cx: &mut Context<Self>) {
+        self.binder_open = !self.binder_open;
+        if self.binder_open {
+            let editor = self.editor.read(cx);
+            let at = self
+                .binder
+                .iter()
+                .position(|entry| Some(entry.path.as_str()) == editor.library_name());
+            if let Some(at) = at {
+                self.binder_scroll.scroll_to_item(at);
+            }
+        }
+        cx.notify();
+    }
+
+    fn render_title(
+        &self,
+        name: String,
+        theme: &crate::theme::Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let c = theme.colors();
+        let title = div()
+            .max_w(px(40. * 7.))
+            .truncate()
+            .text_size(px(13.))
+            .line_height(px(13. * 1.25))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(c.foreground)
+            .child(if name.is_empty() {
+                "Untitled".to_string()
+            } else {
+                name
+            });
+        if !self.has_binder_list(cx) {
+            return title.into_any_element();
+        }
+        let trigger = crate::ui::quiet(
+            div()
+                .id("binder-title")
+                .debug_selector(|| "binder-title".into())
+                .flex()
+                .min_w_0()
+                .items_center()
+                .gap(px(5.))
+                .h(px(24.))
+                .px(px(7.))
+                .rounded(px(6.))
+                .cursor_pointer(),
+            self.binder_open,
+            theme,
+        )
+        .on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(|screen, event: &gpui::MouseDownEvent, _, cx| {
+                if screen.binder_closed_at.take() == Some(event.position) {
+                    return;
+                }
+                screen.toggle_binder(cx);
+            }),
+        )
+        .child(title)
+        .child(icon(IconName::ChevronDown, 13., 2.).text_color(c.muted_foreground));
+        div()
+            .relative()
+            .flex()
+            .min_w_0()
+            .child(trigger)
+            .children(self.binder_open.then(|| self.binder_menu(theme, cx)))
+            .into_any_element()
+    }
+
+    fn binder_menu(&self, theme: &crate::theme::Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        use crate::ui::{menu, menu_item, menu_rule};
+        let c = theme.colors();
+        let fill = c.fill;
+        let open = self
+            .editor
+            .read(cx)
+            .library_name()
+            .unwrap_or_default()
+            .to_string();
+        let binder = memoire_core::name::binder(&open)
+            .unwrap_or_default()
+            .to_string();
+        let rows: Vec<gpui::AnyElement> = self
+            .binder
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let row = div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(30.))
+                    .pl(px(8. + 12. * (entry.depth - 1) as f32))
+                    .pr(px(8.))
+                    .rounded(px(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(entry.label.clone()),
+                    );
+                if entry.folder {
+                    return row
+                        .text_size(px(11.5))
+                        .text_color(c.muted_foreground)
+                        .into_any_element();
+                }
+                let current = entry.path == open;
+                let path = entry.path.clone();
+                row.id(("binder-writing", i))
+                    .debug_selector(|| format!("binder-writing-{i}"))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(fill))
+                    .when(current, |row| {
+                        row.bg(fill)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(icon(IconName::Check, 13., 2.).text_color(c.foreground))
+                    })
+                    .on_click(cx.listener(move |screen, _, _, cx| {
+                        screen.binder_open = false;
+                        cx.notify();
+                        if !current {
+                            let open = crate::editor::OpenWriting(path.clone());
+                            screen.editor.update(cx, |_, cx| cx.emit(open));
+                        }
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        let step = |id: &'static str,
+                    label: &'static str,
+                    forward: bool,
+                    action: fn() -> Box<dyn gpui::Action>| {
+            let key = crate::keymap::hint(action().as_ref(), cx).unwrap_or_default();
+            let item = menu_item(id, label, key, false, theme);
+            if neighbour(&self.binder, &open, forward).is_none() {
+                return item.opacity(0.4);
+            }
+            item.cursor_pointer()
+                .on_click(cx.listener(move |screen, _, window, cx| {
+                    screen.binder_open = false;
+                    window.dispatch_action(action(), cx);
+                    cx.notify();
+                }))
+        };
+        div()
+            .absolute()
+            .top(px(30.))
+            .left(gpui::relative(0.5))
+            .child(
+                gpui::deferred(
+                    gpui::anchored().anchor(gpui::Anchor::TopCenter).child(
+                        menu(theme)
+                            .id("binder-menu")
+                            .w(px(260.))
+                            .occlude()
+                            .on_mouse_down_out(cx.listener(
+                                |screen, event: &gpui::MouseDownEvent, _, cx| {
+                                    screen.binder_open = false;
+                                    screen.binder_closed_at = Some(event.position);
+                                    cx.notify();
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .px(px(8.))
+                                    .pt(px(6.))
+                                    .pb(px(4.))
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(c.muted_foreground)
+                                    .child(binder),
+                            )
+                            .child(
+                                div()
+                                    .id("binder-writings")
+                                    .flex()
+                                    .flex_col()
+                                    .max_h(px(320.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.binder_scroll)
+                                    .children(rows),
+                            )
+                            .child(menu_rule(theme))
+                            .child(step("previous-writing", "Previous", false, || {
+                                Box::new(crate::actions::PreviousWriting)
+                            }))
+                            .child(step("next-writing", "Next", true, || {
+                                Box::new(crate::actions::NextWriting)
+                            })),
+                    ),
+                )
+                .with_priority(1),
+            )
+            .into_any_element()
     }
 
     fn toggle_stats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -176,9 +416,39 @@ impl WritingScreen {
         cx.notify();
     }
 
-    pub fn set_panels_open(&mut self, history: bool, scene: bool, cx: &mut Context<Self>) {
+    #[cfg(feature = "desktop")]
+    pub fn set_notes(&mut self, notes: Entity<crate::open_notes::OpenNotes>) {
+        self.notes = Some(notes);
+    }
+
+    #[cfg(feature = "desktop")]
+    pub fn notes(&self) -> Option<&Entity<crate::open_notes::OpenNotes>> {
+        self.notes.as_ref()
+    }
+
+    #[cfg(feature = "desktop")]
+    fn close_note(&self, cx: &mut Context<Self>) -> bool {
+        self.notes
+            .as_ref()
+            .is_some_and(|notes| notes.update(cx, crate::open_notes::OpenNotes::dismiss))
+    }
+
+    #[cfg(not(feature = "desktop"))]
+    #[expect(clippy::unused_self, reason = "the web build has no notes to close")]
+    fn close_note(&self, _: &mut Context<Self>) -> bool {
+        false
+    }
+
+    pub fn set_panels_open(
+        &mut self,
+        history: bool,
+        side: bool,
+        companion: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.history_open = history;
-        self.scene_open = scene;
+        self.side_open = side;
+        self.companion_open = companion;
         cx.notify();
     }
 
@@ -252,7 +522,7 @@ impl Render for WritingScreen {
         let l = theme.layout();
         let store = cx.global::<Store>();
         let docked = docked_beside_writing(store, window);
-        let library_open = store.flag(key::LIBRARY_OPEN) && !self.history_open;
+        let library_open = library_open(store, window) && !self.history_open;
         let (name, words, selected, status, library_name, screenplay) = {
             let editor = self.editor.read(cx);
             (
@@ -314,9 +584,12 @@ impl Render for WritingScreen {
             .folder()
             .map_or("Home", |dir| memoire_core::name::base(dir))
             .to_string();
+        let title = self.render_title(name, &theme, cx);
         let toolbar = div()
             .id("toolbar")
-            .when(fade, |bar| bar.opacity(0.).hover(|bar| bar.opacity(1.)))
+            .when(fade && !self.binder_open, |bar| {
+                bar.opacity(0.).hover(|bar| bar.opacity(1.))
+            })
             .flex()
             .flex_none()
             .items_center()
@@ -370,20 +643,7 @@ impl Render for WritingScreen {
                     .items_center()
                     .justify_center()
                     .gap(px(4.))
-                    .child(
-                        div()
-                            .max_w(px(40. * 7.))
-                            .truncate()
-                            .text_size(px(13.))
-                            .line_height(px(13. * 1.25))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c.foreground)
-                            .child(if name.is_empty() {
-                                "Untitled".to_string()
-                            } else {
-                                name
-                            }),
-                    )
+                    .child(title)
                     .children(save_status),
             )
             .child(
@@ -393,19 +653,39 @@ impl Render for WritingScreen {
                     .flex_none()
                     .items_center()
                     .gap(px(6.))
+                    .when(crate::ai::available(cx), |buttons| {
+                        let tip = if self.companion_open {
+                            "Close companion"
+                        } else {
+                            "Companion"
+                        };
+                        let action = &crate::actions::ToggleAssistant;
+                        let tip = crate::keymap::with_hint(tip, action, cx);
+                        let button = tb_btn("companion", IconName::MessageSquareText, tip)
+                            .pressed(self.companion_open)
+                            .on_click(|_, window, cx| {
+                                let action = Box::new(crate::actions::ToggleAssistant);
+                                window.dispatch_action(action, cx);
+                            });
+                        buttons.child(
+                            div()
+                                .debug_selector(|| "companion-button".into())
+                                .child(button.render(&theme)),
+                        )
+                    })
                     .child(
                         tb_btn(
-                            "scene",
+                            "side-panel",
                             IconName::PanelRight,
-                            crate::keymap::with_hint(
-                                "Scene panel",
-                                &crate::actions::ToggleScene,
-                                cx,
-                            ),
+                            if self.side_open {
+                                "Close side panel"
+                            } else {
+                                "Side panel"
+                            },
                         )
-                        .pressed(self.scene_open)
+                        .pressed(self.side_open)
                         .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(crate::actions::ToggleScene), cx);
+                            window.dispatch_action(Box::new(crate::actions::ToggleSidePanel), cx);
                         })
                         .render(&theme),
                     )
@@ -452,8 +732,12 @@ impl Render for WritingScreen {
             .child(
                 div()
                     .id("command-pill")
-                    .group("command-pill")
+                    .debug_selector(|| "command-pill".into())
                     .occlude()
+                    .on_hover(cx.listener(|screen, hovered: &bool, _, cx| {
+                        screen.pill_hovered = *hovered;
+                        cx.notify();
+                    }))
                     .when(fade, |pill| pill.opacity(0.).hover(|pill| pill.opacity(1.)))
                     .glass(&theme)
                     .flex()
@@ -541,26 +825,28 @@ impl Render for WritingScreen {
                             }),
                         ),
                     )
-                    .child(
-                        div()
-                            .id("commands")
-                            .hidden()
-                            .group_hover("command-pill", gpui::Styled::flex)
-                            .items_center()
-                            .h(px(32.))
-                            .px(px(12.))
-                            .rounded_full()
-                            .cursor_pointer()
-                            .text_color(c.foreground)
-                            .raised(&theme)
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(crate::actions::OpenPalette), cx);
-                            })
-                            .child(
-                                crate::keymap::hint(&crate::actions::OpenPalette, cx)
-                                    .unwrap_or_default(),
-                            ),
-                    ),
+                    .when(self.pill_hovered, |pill| {
+                        pill.child(
+                            div()
+                                .id("commands")
+                                .flex()
+                                .items_center()
+                                .h(px(32.))
+                                .px(px(12.))
+                                .rounded_full()
+                                .cursor_pointer()
+                                .text_color(c.foreground)
+                                .raised(&theme)
+                                .on_click(|_, window, cx| {
+                                    window
+                                        .dispatch_action(Box::new(crate::actions::OpenPalette), cx);
+                                })
+                                .child(
+                                    crate::keymap::hint(&crate::actions::OpenPalette, cx)
+                                        .unwrap_or_default(),
+                                ),
+                        )
+                    }),
             );
 
         div()
@@ -588,9 +874,11 @@ impl Render for WritingScreen {
             }))
             .on_action(
                 cx.listener(|screen, _: &crate::editor::Dismiss, window, cx| {
-                    if screen.find_open {
+                    if std::mem::take(&mut screen.binder_open) {
+                        cx.notify();
+                    } else if screen.find_open {
                         screen.close_find(window, cx);
-                    } else {
+                    } else if !screen.close_note(cx) {
                         cx.propagate();
                     }
                 }),
@@ -627,5 +915,57 @@ impl Render for WritingScreen {
                             }),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Raised {
+        screen: Entity<WritingScreen>,
+        by: f32,
+    }
+
+    impl Render for Raised {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .flex()
+                .pb(px(self.by))
+                .child(self.screen.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn the_word_count_pill_may_arrive_under_a_still_pointer(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Store::default());
+            theme::refresh(cx);
+        });
+        let (host, cx) = cx.add_window_view(|_, cx| {
+            let document = editor_core::parse("One.md", "The map moved.");
+            let editor = cx.new(|cx| EditorView::new(document, None, cx));
+            let screen = cx.new(|cx| WritingScreen::new(editor, cx));
+            Raised { screen, by: 0. }
+        });
+        let raise = |by: f32, cx: &mut gpui::VisualTestContext| {
+            host.update(cx, |host, cx| {
+                host.by = by;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.debug_bounds("command-pill").expect("the pill is drawn")
+        };
+        let resting = raise(0., cx);
+        raise(200., cx);
+        cx.simulate_mouse_move(resting.center(), None, gpui::Modifiers::none());
+        raise(0., cx);
+        cx.simulate_mouse_move(resting.center(), None, gpui::Modifiers::none());
+        let hovered = raise(0., cx);
+        assert!(
+            hovered.size.width > resting.size.width,
+            "it shows the shortcut"
+        );
     }
 }

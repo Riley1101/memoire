@@ -24,7 +24,7 @@ use crate::versions::Versions;
 actions!(trash, [Up, Down, PutBack, DeleteForever, Toggle, Cancel]);
 
 pub enum TrashEvent {
-    Restored,
+    Restored(TrashEntry, String),
     Close,
 }
 
@@ -51,21 +51,22 @@ pub fn put_back(
     content_dir: &std::path::Path,
     entry: &TrashEntry,
     cx: &mut App,
-) -> Result<String, String> {
+) -> Result<(String, String), String> {
     let name = label(&entry.original_path);
     match trash::restore(content_dir, &entry.id) {
         Ok(path) => {
             cx.update_global::<Versions, _>(|versions, _| {
                 versions.update(|history| trash::unstash_history(entry, &path, history));
             });
-            Ok(if path == entry.original_path {
+            let said = if path == entry.original_path {
                 format!("Put “{name}” back.")
             } else {
                 format!(
                     "Put “{name}” back. The old name was taken, so it came back as “{}”.",
                     label(&path)
                 )
-            })
+            };
+            Ok((said, path))
         }
         Err(error) => Err(format!("Couldn't put “{name}” back: {error}")),
     }
@@ -126,15 +127,14 @@ impl TrashScreen {
         let Some(entry) = self.entries.get(ix).cloned() else {
             return;
         };
-        toast::show(
-            match put_back(&self.content_dir, &entry, cx) {
-                Ok(said) => Toast::success(said),
-                Err(said) => Toast::error(said),
-            },
-            cx,
-        );
+        match put_back(&self.content_dir, &entry, cx) {
+            Ok((said, path)) => {
+                toast::show(Toast::success(said), cx);
+                cx.emit(TrashEvent::Restored(entry, path));
+            }
+            Err(said) => toast::show(Toast::error(said), cx),
+        }
         self.refresh(cx);
-        cx.emit(TrashEvent::Restored);
         cx.notify();
     }
 
@@ -175,6 +175,8 @@ impl TrashScreen {
                     }
                 },
             };
+            #[cfg(feature = "desktop")]
+            crate::open_notes::tidy(&self.content_dir, cx);
             toast::show(said, cx);
             self.refresh(cx);
         }

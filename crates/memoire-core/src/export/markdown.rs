@@ -23,10 +23,12 @@ pub(super) fn compile_markdown(request: &ExportRequest, parts: &[Part]) -> Strin
     };
     let mut current_level = shift;
     let mut previous_was_document = false;
+    let mut script = String::new();
 
     for part in parts {
         match part {
             Part::Heading { level, text } => {
+                flush_script(&mut script, &mut out);
                 let level = (*level as usize + shift).min(6);
                 out.push_str(&format!(
                     "{} {}\n\n",
@@ -37,16 +39,24 @@ pub(super) fn compile_markdown(request: &ExportRequest, parts: &[Part]) -> Strin
                 previous_was_document = false;
             }
             Part::Document {
-                title, markdown, ..
+                title,
+                markdown,
+                screenplay,
+                ..
             } => {
-                if previous_was_document && !request.scene_separator.trim().is_empty() {
+                let title = title.as_deref().filter(|t| !t.trim().is_empty());
+                let separated = previous_was_document && !request.scene_separator.trim().is_empty();
+                if separated || title.is_some() || !screenplay {
+                    flush_script(&mut script, &mut out);
+                }
+                if separated {
                     out.push_str(&format!(
                         "{}\n\n",
                         escape_separator(&request.scene_separator)
                     ));
                 }
                 let mut inner_level = current_level;
-                if let Some(title) = title.as_deref().filter(|t| !t.trim().is_empty()) {
+                if let Some(title) = title {
                     inner_level = (current_level + 1).min(6);
                     out.push_str(&format!(
                         "{} {}\n\n",
@@ -54,13 +64,26 @@ pub(super) fn compile_markdown(request: &ExportRequest, parts: &[Part]) -> Strin
                         escape_inline_markdown(title.trim())
                     ));
                 }
-                out.push_str(demote_headings(markdown.trim(), inner_level).trim());
-                out.push_str("\n\n");
+                if *screenplay {
+                    script.push_str(markdown.trim());
+                    script.push_str("\n\n");
+                } else {
+                    out.push_str(demote_headings(markdown.trim(), inner_level).trim());
+                    out.push_str("\n\n");
+                }
                 previous_was_document = true;
             }
         }
     }
+    flush_script(&mut script, &mut out);
     out
+}
+
+fn flush_script(script: &mut String, out: &mut String) {
+    if !script.trim().is_empty() {
+        out.push_str(&screenplay::fenced(script));
+    }
+    script.clear();
 }
 
 pub(super) fn compile_book_markdown(request: &ExportRequest, book: &Book) -> String {

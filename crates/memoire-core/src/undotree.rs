@@ -14,6 +14,17 @@
 //! load on first use and a save rewrites only the ones that changed, so a
 //! large writing no longer slows down saving every other one.
 //!
+//! An autosave isn't a version of its own: [`UndoTree::autosave`] carries on
+//! with the version it started until the writer takes a break (`BREAK`), it has
+//! gone on for long enough (`LONGEST`) or a passage is about to be lost
+//! (`CUT`). Only a version started since the app opened is ever changed, and
+//! only until it is sealed, gone back from or written over by someone else.
+//! Versions from before that (`whole` is false) stay as they are, one for every
+//! autosave, and a [`HistorySummary`] says which of them to fold away.
+//!
+//! The file on disk is the writing. When it holds something the history
+//! doesn't know, as after a pull, [`UndoTree::catch_up`] adds it.
+//!
 //! Older versions of the app kept everything, with full copies, in a single
 //! JSON file at `undotree_dir`. `UndoTree::load` migrates that file once and
 //! keeps it as `<undotree_dir>.v1.json`.
@@ -25,6 +36,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 const KEYFRAME_INTERVAL: usize = 32;
+
+const BREAK: i64 = 5 * 60 * 1000;
+const LONGEST: i64 = 20 * 60 * 1000;
+const CUT: usize = 200;
 
 const INDEX_FILE: &str = "index.json";
 
@@ -50,6 +65,30 @@ pub struct Node {
 
     #[serde(default)]
     pub preview: String,
+
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Open {
+    node: NodeIndex,
+    started: i64,
+    touched: i64,
+    longest: usize,
+}
+
+fn cuts(old: &str, new: &str, longest: usize) -> bool {
+    let NodeData::Delta {
+        keep_start,
+        keep_end,
+        ..
+    } = delta(old, new)
+    else {
+        return false;
+    };
+    let lost = old[keep_start..old.len() - keep_end].chars().count();
+    lost >= CUT || longest.saturating_sub(new.chars().count()) >= CUT
 }
 
 fn now_millis() -> Option<i64> {
@@ -178,14 +217,13 @@ impl History {
         count
     }
 
-    fn push(&mut self, content: &str, created_at: Option<i64>) -> bool {
-        let parent = self.current;
-        let parent_text = parent.and_then(|p| self.content_of(p));
-        if parent_text.as_deref() == Some(content) {
-            return false;
-        }
-
-        let data = match (parent, &parent_text) {
+    fn data_for(
+        &self,
+        parent: Option<NodeIndex>,
+        parent_text: Option<&str>,
+        content: &str,
+    ) -> NodeData {
+        match (parent, parent_text) {
             (Some(p), Some(text)) if self.deltas_above(p) + 1 < KEYFRAME_INTERVAL => {
                 match delta(text, content) {
                     NodeData::Delta { insert, .. } if insert.len() >= content.len() => {
@@ -195,8 +233,87 @@ impl History {
                 }
             }
             _ => NodeData::Full(content.to_string()),
-        };
+        }
+    }
 
+    fn carry_on(&mut self, open: Open, content: &str, now: i64) -> bool {
+        let index = open.node;
+        let in_time =
+            (open.touched..open.touched + BREAK).contains(&now) && now - open.started < LONGEST;
+        if !in_time
+            || self.current != Some(index)
+            || !self.redo_stack.is_empty()
+            || !self.nodes[index.0].children.is_empty()
+        {
+            return false;
+        }
+        let Some(text) = self.content_of(index) else {
+            return false;
+        };
+        if cuts(&text, content, open.longest) {
+            return false;
+        }
+        let parent = self.nodes[index.0].parent;
+        let parent_text = parent.and_then(|p| self.content_of(p));
+        let data = self.data_for(parent, parent_text.as_deref(), content);
+        let node = &mut self.nodes[index.0];
+        node.data = data;
+        node.created_at = Some(now);
+        node.preview = preview_of(content);
+        true
+    }
+
+    fn folded(&self) -> Vec<bool> {
+        let mut sizes: Vec<usize> = Vec::with_capacity(self.nodes.len());
+        let mut started: Vec<Option<i64>> = Vec::with_capacity(self.nodes.len());
+        let mut folded = vec![false; self.nodes.len()];
+        for node in &self.nodes {
+            let parent = node.parent.map(|p| p.0).filter(|p| *p < sizes.len());
+            let (size, lost) = match &node.data {
+                NodeData::Full(text) => (text.len(), usize::MAX),
+                NodeData::Delta {
+                    keep_start,
+                    keep_end,
+                    insert,
+                } => {
+                    let kept = keep_start + keep_end;
+                    let lost = parent.map_or(0, |p| sizes[p].saturating_sub(kept));
+                    (kept + insert.len(), lost)
+                }
+            };
+            let before = parent.filter(|&p| {
+                let old = &self.nodes[p];
+                let (Some(then), Some(now), Some(start)) =
+                    (old.created_at, node.created_at, started[p])
+                else {
+                    return false;
+                };
+                !old.whole
+                    && !node.whole
+                    && old.parent.is_some()
+                    && old.children.len() == 1
+                    && self.current != Some(NodeIndex(p))
+                    && lost < CUT
+                    && (then..then + BREAK).contains(&now)
+                    && now - start < LONGEST
+            });
+            started.push(before.map_or(node.created_at, |p| started[p]));
+            sizes.push(size);
+            if let Some(p) = before {
+                folded[p] = true;
+            }
+        }
+        folded
+    }
+
+    fn push(&mut self, content: &str, created_at: Option<i64>) -> bool {
+        let parent = self.current;
+        let parent_text = parent.and_then(|p| self.content_of(p));
+        if parent_text.as_deref() == Some(content) {
+            return false;
+        }
+
+        let data = self.data_for(parent, parent_text.as_deref(), content);
         let new_index = NodeIndex(self.nodes.len());
         self.nodes.push(Node {
             data,
@@ -204,6 +321,7 @@ impl History {
             children: Vec::new(),
             created_at,
             preview: preview_of(content),
+            whole: true,
         });
 
         if let Some(p) = parent {
@@ -223,6 +341,7 @@ pub struct NodeSummary {
     pub children: Vec<NodeIndex>,
     pub created_at: Option<i64>,
     pub preview: String,
+    pub folded: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -237,11 +356,13 @@ impl From<&History> for HistorySummary {
             nodes: history
                 .nodes
                 .iter()
-                .map(|n| NodeSummary {
+                .zip(history.folded())
+                .map(|(n, folded)| NodeSummary {
                     parent: n.parent,
                     children: n.children.clone(),
                     created_at: n.created_at,
                     preview: n.preview.clone(),
+                    folded,
                 })
                 .collect(),
             current: history.current,
@@ -282,6 +403,9 @@ impl From<legacy::History> for History {
             history.nodes_push_unchecked(&node.content, node.created_at);
         }
         history.current = old.current.filter(|c| c.0 < history.nodes.len());
+        for node in &mut history.nodes {
+            node.whole = false;
+        }
         history
     }
 }
@@ -301,6 +425,7 @@ impl History {
                 children: Vec::new(),
                 created_at,
                 preview: preview_of(content),
+                whole: false,
             });
             if let Some(p) = parent {
                 self.nodes[p.0].children.push(new_index);
@@ -325,6 +450,7 @@ pub struct UndoTree {
     index: HashMap<String, String>,
     loaded: HashMap<String, History>,
     dirty: HashSet<String>,
+    open: HashMap<String, Open>,
     index_dirty: bool,
     seen: HashMap<PathBuf, web_time::SystemTime>,
 }
@@ -477,9 +603,60 @@ impl UndoTree {
     pub fn add_change(&mut self, file_name: &str, content: &str) {
         self.refresh();
         let id = self.id_for(file_name);
+        self.open.remove(&id);
         if self.loaded_mut(&id).push(content, now_millis()) {
             self.dirty.insert(id);
         }
+    }
+
+    pub fn autosave(&mut self, file_name: &str, content: &str) {
+        self.autosave_at(file_name, content, now_millis());
+    }
+
+    fn autosave_at(&mut self, file_name: &str, content: &str, now: Option<i64>) {
+        self.refresh();
+        let id = self.id_for(file_name);
+        let open = self.open.get(&id).copied();
+        let history = self.loaded_mut(&id);
+        let long = content.chars().count();
+        let next = match (open, now) {
+            (Some(open), Some(now)) if history.carry_on(open, content, now) => Some(Open {
+                touched: now,
+                longest: open.longest.max(long),
+                ..open
+            }),
+            _ => {
+                if !history.push(content, now) {
+                    return;
+                }
+                history.current.zip(now).map(|(node, now)| Open {
+                    node,
+                    started: now,
+                    touched: now,
+                    longest: long,
+                })
+            }
+        };
+        match next {
+            Some(open) => self.open.insert(id.clone(), open),
+            None => self.open.remove(&id),
+        };
+        self.dirty.insert(id);
+    }
+
+    pub fn seal(&mut self, file_name: &str) {
+        if let Some(id) = self.index.get(file_name) {
+            self.open.remove(id);
+        }
+    }
+
+    pub fn catch_up(&mut self, file_name: &str, on_disk: &str) {
+        let known = self.current_content(file_name);
+        let blank = || editor_core::frontmatter::body(on_disk).trim().is_empty();
+        if known.as_deref() == Some(on_disk) || (known.is_none() && blank()) {
+            return;
+        }
+        self.add_change(file_name, on_disk);
     }
 
     pub fn rename_entry(&mut self, old_name: &str, new_name: &str) {
@@ -550,6 +727,7 @@ impl UndoTree {
     }
 
     pub fn goto_version(&mut self, file_name: &str, target_node_index: usize) -> Option<String> {
+        self.seal(file_name);
         let history = self.history_mut(file_name)?;
         let target_index = NodeIndex(target_node_index);
         let content = history.content_of(target_index)?;
@@ -560,6 +738,7 @@ impl UndoTree {
     }
 
     pub fn undo(&mut self, file_name: &str) -> Option<String> {
+        self.seal(file_name);
         let history = self.history_mut(file_name)?;
         let current_index = history.current?;
         let parent_index = history.nodes[current_index.0].parent?;
@@ -572,6 +751,7 @@ impl UndoTree {
     }
 
     pub fn redo_latest_branch(&mut self, file_name: &str) -> Option<String> {
+        self.seal(file_name);
         let history = self.history_mut(file_name)?;
 
         let target = match history.redo_stack.pop() {
@@ -620,6 +800,151 @@ mod tests {
         let history = fresh.get_history("one.md").unwrap();
         assert_eq!(history.nodes.len(), 3);
         assert_eq!(fresh.current_content("one.md").as_deref(), Some("b after"));
+    }
+
+    const MINUTE: i64 = 60 * 1000;
+
+    fn autosaves(tree: &mut UndoTree, saves: &[(i64, &str)]) {
+        for (at, text) in saves {
+            tree.autosave_at("a.md", text, Some(*at));
+        }
+    }
+
+    fn versions(tree: &mut UndoTree) -> Vec<String> {
+        let history = tree.get_history("a.md").unwrap();
+        (0..history.nodes.len())
+            .map(|i| history.content_of(NodeIndex(i)).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn autosaves_carry_on_with_one_version_until_a_break() {
+        let mut tree = UndoTree::new();
+        tree.add_change("a.md", "Old.");
+        autosaves(
+            &mut tree,
+            &[
+                (0, "Old. One"),
+                (3_000, "Old. One two"),
+                (6_000, "Old. One 2"),
+            ],
+        );
+        assert_eq!(versions(&mut tree), ["Old.", "Old. One 2"]);
+        autosaves(&mut tree, &[(6_000 + BREAK, "Old. One 2 three")]);
+        assert_eq!(
+            versions(&mut tree),
+            ["Old.", "Old. One 2", "Old. One 2 three"]
+        );
+    }
+
+    #[test]
+    fn a_long_sitting_still_leaves_steps() {
+        let mut tree = UndoTree::new();
+        for minute in 0..45 {
+            let text = "word ".repeat(minute as usize + 1);
+            autosaves(&mut tree, &[(minute * MINUTE, &text)]);
+        }
+        assert_eq!(versions(&mut tree).len(), 3);
+    }
+
+    #[test]
+    fn the_text_before_a_big_cut_is_kept() {
+        let long = "word ".repeat(100);
+        let mut tree = UndoTree::new();
+        autosaves(&mut tree, &[(0, "A"), (3_000, &long), (6_000, "word ")]);
+        assert_eq!(versions(&mut tree), [long.as_str(), "word "]);
+
+        let mut tree = UndoTree::new();
+        autosaves(&mut tree, &[(0, &long)]);
+        for i in 1..=20 {
+            autosaves(&mut tree, &[(i * 3_000, &long[..500 - i as usize * 20])]);
+        }
+        let kept = versions(&mut tree);
+        assert_eq!(kept.len(), 3);
+        assert!(kept[0].len() > 300);
+    }
+
+    #[test]
+    fn a_version_the_writer_chose_or_went_back_to_never_changes() {
+        let mut tree = UndoTree::new();
+        autosaves(&mut tree, &[(0, "one")]);
+        tree.seal("a.md");
+        autosaves(&mut tree, &[(1_000, "one two")]);
+        assert_eq!(versions(&mut tree), ["one", "one two"]);
+        tree.goto_version("a.md", 0);
+        tree.goto_version("a.md", 1);
+        autosaves(&mut tree, &[(2_000, "one two three")]);
+        assert_eq!(versions(&mut tree), ["one", "one two", "one two three"]);
+    }
+
+    #[test]
+    fn a_restart_or_another_window_starts_a_new_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = UndoTree::load(dir.path()).unwrap();
+        autosaves(&mut a, &[(0, "one")]);
+        a.save().unwrap();
+        let mut b = UndoTree::load(dir.path()).unwrap();
+        autosaves(&mut b, &[(1_000, "one two")]);
+        b.save().unwrap();
+        autosaves(&mut a, &[(2_000, "one two three")]);
+        assert_eq!(versions(&mut a), ["one", "one two", "one two three"]);
+    }
+
+    #[test]
+    fn carrying_on_over_many_versions_reads_back_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tree = UndoTree::load(dir.path()).unwrap();
+        let mut expected = Vec::new();
+        for i in 0..80 {
+            let at = i * 2 * BREAK;
+            let text = format!("Start {i} မြန်မာ end");
+            autosaves(&mut tree, &[(at, "Start မြန် end"), (at + 1, &text)]);
+            expected.push(text);
+        }
+        tree.save().unwrap();
+        let mut tree = UndoTree::load(dir.path()).unwrap();
+        assert_eq!(versions(&mut tree), expected);
+    }
+
+    #[test]
+    fn what_changed_on_disk_becomes_a_version() {
+        let mut tree = UndoTree::new();
+        tree.catch_up("a.md", "---\nstatus: Draft\n---\n\n");
+        assert!(tree.get_history("a.md").is_none());
+        tree.catch_up("a.md", "mine");
+        tree.catch_up("a.md", "mine");
+        tree.catch_up("a.md", "pulled");
+        assert_eq!(versions(&mut tree), ["mine", "pulled"]);
+    }
+
+    #[test]
+    fn the_autosaves_of_old_fold_into_their_sitting() {
+        let long = "word ".repeat(100);
+        let mut history = History::default();
+        let saves = [
+            (0, "a".to_string()),
+            (3_000, "a b".into()),
+            (6_000, "a b c".into()),
+            (9_000, format!("a b c {long}")),
+            (12_000, "a b c d".into()),
+            (12_000 + BREAK, "a b c d e".into()),
+        ];
+        for (at, text) in &saves {
+            history.push(text, Some(*at));
+        }
+        let folded = |history: &History| -> Vec<bool> {
+            let summary = HistorySummary::from(history);
+            summary.nodes.iter().map(|n| n.folded).collect()
+        };
+        assert_eq!(folded(&history), [false; 6]);
+        for node in &mut history.nodes {
+            node.whole = false;
+        }
+        let long_one_is_whole = matches!(history.nodes[3].data, NodeData::Full(_));
+        assert!(!long_one_is_whole);
+        assert_eq!(folded(&history), [false, true, true, false, false, false]);
+        history.current = Some(NodeIndex(1));
+        assert!(!folded(&history)[1]);
     }
 
     fn content_at(tree: &mut UndoTree, name: &str, i: usize) -> String {

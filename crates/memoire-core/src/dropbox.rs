@@ -3,7 +3,7 @@
 //! Mirrors the GitHub flow in `git.rs`: log in once, point at a folder, then
 //! push/pull on demand (plus an auto-push when the app closes). Auth is OAuth2
 //! with PKCE — no client secret is baked into the binary — and the long-lived
-//! refresh token is kept in the OS keyring, never in `config.yaml`.
+//! refresh token is kept by [`crate::secret`], never in `config.yaml`.
 //!
 //! Files are compared by Dropbox's own `content_hash`, so a push or pull only
 //! moves the files that actually differ. Only `.md` files under the content

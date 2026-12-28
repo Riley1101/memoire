@@ -1,7 +1,8 @@
 //! The writing's typography: sizes, weights, margins and colours for each
 //! kind of block, per style flavour. The numbers are those 0.3's stylesheet
 //! computed (Tailwind's typography plugin with the app's overrides), kept as
-//! ems of the writing's text size so a writing looks as it did.
+//! ems of the writing's text size so a writing looks as it did. Headings have
+//! moved on from 0.3: each flavour ranks them in the manner of its title.
 
 use gpui::{FontWeight, Hsla, Rgba, rgb};
 
@@ -27,6 +28,8 @@ pub struct Heading {
     pub bottom: f32,
     pub weight: FontWeight,
     pub family: &'static str,
+    pub italic: bool,
+    pub centred: bool,
     pub color: Hsla,
 }
 
@@ -80,29 +83,6 @@ impl Prose {
             hsla(c.paper_ink)
         } else {
             stone(0x1c1917, 0xffffff, a)
-        };
-        let minor = hsla(c.muted_foreground);
-        let weight = |level: usize| match theme.flavour {
-            Flavour::Minimal => FontWeight::MEDIUM,
-            Flavour::Technical => FontWeight::SEMIBOLD,
-            Flavour::Paper | Flavour::Classic if level <= 2 => FontWeight::NORMAL,
-            _ => FontWeight::SEMIBOLD,
-        };
-        let family = |level: usize| {
-            if paper && level <= 4 {
-                theme::DISPLAY
-            } else {
-                theme::SERIF
-            }
-        };
-        let heading = |level: usize, scale, line_height, top, bottom| Heading {
-            scale,
-            line_height,
-            top,
-            bottom,
-            weight: weight(level),
-            family: family(level),
-            color: if level <= 4 { ink } else { minor },
         };
         let foreground = hsla(c.foreground);
         let quote = if paper {
@@ -184,14 +164,7 @@ impl Prose {
             checked: hsla(c.primary),
             checkmark: hsla(c.primary_foreground),
             quote,
-            headings: [
-                heading(1, 1.5, 1.1111, 1.25, 0.6),
-                heading(2, 1.25, 1.3333, 1., 0.5),
-                heading(3, 1., 1.6, 1., 0.5),
-                heading(4, 0.9, 1.5, 1., 0.5),
-                heading(5, 0.85, 1.75, 1., 0.5),
-                heading(6, 0.8, 1.75, 1., 0.5),
-            ],
+            headings: headings(theme.flavour, ink, hsla(c.muted_foreground)),
         }
     }
 
@@ -202,6 +175,65 @@ impl Prose {
     pub fn paper(&self) -> bool {
         self.flavour == Flavour::Paper
     }
+}
+
+fn headings(flavour: Flavour, ink: Hsla, minor: Hsla) -> [Heading; 6] {
+    use FontWeight as W;
+    let paper = flavour == Flavour::Paper;
+    let heading = |family, weight, scale, line_height, top, bottom| Heading {
+        scale,
+        line_height,
+        top,
+        bottom,
+        weight,
+        family,
+        italic: false,
+        centred: paper,
+        color: ink,
+    };
+    let italic = |scale, line_height, top, bottom| Heading {
+        italic: true,
+        ..heading(theme::SERIF, W::NORMAL, scale, line_height, top, bottom)
+    };
+    let [first, second, third] = match flavour {
+        Flavour::Paper => [
+            heading(theme::DISPLAY, W::NORMAL, 1.55, 1.25, 1.8, 0.75),
+            heading(theme::DISPLAY, W::NORMAL, 1.25, 1.3, 1.6, 0.65),
+            italic(1.05, 1.6, 1.5, 0.5),
+        ],
+        Flavour::Classic => [
+            italic(1.65, 1.25, 1.45, 0.4),
+            italic(1.35, 1.35, 1.4, 0.4),
+            italic(1.15, 1.5, 1.35, 0.3),
+        ],
+        Flavour::Minimal => [
+            heading(theme::SERIF, W::SEMIBOLD, 1.25, 1.35, 1.8, 0.45),
+            heading(theme::SERIF, W::SEMIBOLD, 1.05, 1.5, 1.7, 0.4),
+            italic(1., 1.6, 1.55, 0.35),
+        ],
+        Flavour::Technical => [
+            heading(theme::SANS, W::BOLD, 1.25, 1.3, 1.9, 0.45),
+            heading(theme::SANS, W::BOLD, 1.05, 1.45, 1.8, 0.4),
+            heading(theme::SANS, W::SEMIBOLD, 0.9, 1.6, 1.7, 0.35),
+        ],
+    };
+    let family = if flavour == Flavour::Technical {
+        theme::SANS
+    } else {
+        theme::SERIF
+    };
+    let small = |scale, line_height, color| Heading {
+        color,
+        ..heading(family, W::SEMIBOLD, scale, line_height, 1.4, 0.5)
+    };
+    [
+        first,
+        second,
+        third,
+        small(0.85, 1.6, ink),
+        small(0.8, 1.75, minor),
+        small(0.75, 1.75, minor),
+    ]
 }
 
 pub const PARAGRAPH_GAP: f32 = 1.25;

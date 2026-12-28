@@ -1,5 +1,6 @@
 //! Compiles writings into a single manuscript: DOCX, PDF, EPUB, standalone
-//! HTML, or one combined Markdown file.
+//! HTML, or one combined Markdown file. Screenplays come out as script pages
+//! (`export/screenplay.rs`), and as Fountain instead of Markdown.
 //!
 //! The app decides what goes in and in which order (it already knows the
 //! binder tree as the writer sees it) and sends a flat list of items: folder
@@ -15,6 +16,7 @@ mod epub;
 mod events;
 mod html;
 mod markdown;
+pub(crate) mod screenplay;
 
 use docx::render_docx;
 use epub::render_epub;
@@ -35,8 +37,9 @@ pub enum ExportFormat {
 }
 
 impl ExportFormat {
-    fn extension(self) -> &'static str {
+    fn extension(self, screenplay: bool) -> &'static str {
         match self {
+            ExportFormat::Markdown if screenplay => "fountain",
             ExportFormat::Docx => "docx",
             ExportFormat::Epub => "epub",
             ExportFormat::Html => "html",
@@ -182,6 +185,7 @@ enum Part {
         label: String,
         markdown: String,
         status: Option<String>,
+        screenplay: bool,
     },
 }
 
@@ -213,10 +217,13 @@ fn load_parts(content_dir: &Path, items: &[ExportItem]) -> Result<Vec<Part>, Exp
                 let markdown =
                     crate::disk::read_to_string(&path).map_err(ExportError::read(&path))?;
                 let status = front_matter_value(&markdown, "status");
-                let markdown = crate::images::absolutize(
-                    path.parent().unwrap_or(content_dir),
-                    strip_front_matter(&markdown),
-                );
+                let screenplay = is_screenplay(&markdown);
+                let body = strip_front_matter(&markdown);
+                let markdown = if screenplay {
+                    body.replace("\r\n", "\n")
+                } else {
+                    crate::images::absolutize(path.parent().unwrap_or(content_dir), body)
+                };
                 let label = Path::new(name)
                     .file_stem()
                     .map(|s| s.to_string_lossy().into_owned())
@@ -226,6 +233,7 @@ fn load_parts(content_dir: &Path, items: &[ExportItem]) -> Result<Vec<Part>, Exp
                     label,
                     markdown,
                     status,
+                    screenplay,
                 })
             }
         })
@@ -272,6 +280,40 @@ struct Book {
     back: Vec<Matter>,
 }
 
+impl Book {
+    fn is_screenplay(&self) -> bool {
+        all_screenplays(&self.parts)
+    }
+
+    fn has_screenplay(&self) -> bool {
+        self.parts.iter().any(|p| {
+            matches!(
+                p,
+                Part::Document {
+                    screenplay: true,
+                    ..
+                }
+            )
+        })
+    }
+}
+
+fn all_screenplays(parts: &[Part]) -> bool {
+    let mut documents = parts
+        .iter()
+        .filter_map(|p| match p {
+            Part::Document { screenplay, .. } => Some(*screenplay),
+            Part::Heading { .. } => None,
+        })
+        .peekable();
+    documents.peek().is_some() && documents.all(|screenplay| screenplay)
+}
+
+pub fn is_screenplay(markdown: &str) -> bool {
+    front_matter_value(markdown, "format")
+        .is_some_and(|format| editor_core::fountain::is_screenplay_format(&format))
+}
+
 fn load_book(request: &ExportRequest, content_dir: &Path) -> Result<Book, ExportError> {
     Ok(Book {
         parts: load_manuscript(request, content_dir)?,
@@ -301,7 +343,9 @@ fn load_manuscript(request: &ExportRequest, content_dir: &Path) -> Result<Vec<Pa
             return Err(ExportError::NothingToExport);
         }
     }
-    apply_chapter_headings(&request.chapter_heading, &mut parts);
+    if !all_screenplays(&parts) {
+        apply_chapter_headings(&request.chapter_heading, &mut parts);
+    }
     Ok(parts)
 }
 
@@ -516,6 +560,7 @@ fn render_pdf(request: &ExportRequest, book: &Book) -> Result<Vec<u8>, ExportErr
             .flatten(),
         running_head: request.running_head_text(),
         front: &front,
+        screenplay: book.is_screenplay(),
     };
     crate::pdf::typeset(&layout, &body, pictures)
 }
@@ -608,20 +653,32 @@ pub fn export(
     content_dir: &Path,
     out_dir: &Path,
 ) -> Result<PathBuf, ExportError> {
-    let bytes = render(request, &load_book(request, content_dir)?)?;
+    let book = load_book(request, content_dir)?;
+    let bytes = render(request, &book)?;
     crate::disk::create_dir_all(out_dir).map_err(ExportError::write(out_dir))?;
     let path = unique_path(
         out_dir,
         &file_stem(&request.title),
-        request.format.extension(),
+        request.format.extension(book.is_screenplay()),
     );
     crate::disk::write(&path, bytes).map_err(ExportError::write(&path))?;
     Ok(path)
 }
 
 fn render(request: &ExportRequest, book: &Book) -> Result<Vec<u8>, ExportError> {
+    let script_request = book.is_screenplay().then(|| ExportRequest {
+        scene_separator: String::new(),
+        manuscript_format: false,
+        table_of_contents: false,
+        running_head: false,
+        ..request.clone()
+    });
+    let request = script_request.as_ref().unwrap_or(request);
     Ok(match request.format {
         ExportFormat::Html => render_html(request, book).into_bytes(),
+        ExportFormat::Markdown if book.is_screenplay() => {
+            screenplay::compile_fountain(request, &book.parts, &book.front, &book.back).into_bytes()
+        }
         ExportFormat::Markdown => compile_book_markdown(request, book).into_bytes(),
         ExportFormat::Docx => render_docx(request, book)?,
         ExportFormat::Epub => render_epub(request, book)?,
@@ -722,6 +779,16 @@ mod tests {
         assert!(html.contains("&lt;b&gt;raw"));
         assert!(html.contains("<strong>dark</strong>"));
         assert!(html.contains("class=\"separator\""));
+    }
+
+    #[test]
+    fn blank_lines_kept_as_html_are_not_printed_as_text() {
+        let mut html = String::new();
+        let events = clean_events("One<br>two\n\n<br />\n\nThree\n");
+        pulldown_cmark::html::push_html(&mut html, events.into_iter());
+        assert!(!html.contains("&lt;br"), "{html}");
+        assert_eq!(html.matches("<br").count(), 1, "{html}");
+        assert!(html.contains("Three"));
     }
 
     #[test]
@@ -1260,5 +1327,143 @@ mod tests {
             title: None,
         }];
         assert!(load_parts(dir.path(), &items).is_err());
+    }
+
+    const SCRIPT: &str = "---\nformat: screenplay\nstatus: Draft\n---\n\nFADE IN:\n\n# Act One\n\n= They meet.\n\nint. kitchen - day\n\nA kettle boils. [[too slow?]] Steam & light.\n\nINES ^\n(to *herself*)\nThat's not the doctor.\n\n/* cut\n\nTOMAS\nGone. */\n\n@Tomas\n#1 on the list.\n\n> CUT TO:\n\n===\n\n> THE END <\n";
+
+    fn scripts(dir: &Path, names: &[&str]) -> Vec<ExportItem> {
+        names
+            .iter()
+            .map(|name| {
+                std::fs::write(dir.join(name), SCRIPT).unwrap();
+                ExportItem::Document {
+                    name: name.to_string(),
+                    title: None,
+                }
+            })
+            .collect()
+    }
+
+    fn exported(req: &ExportRequest, dir: &Path) -> (PathBuf, Vec<u8>) {
+        let out = tempdir().unwrap();
+        let path = export(req, dir, out.path()).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        (path, bytes)
+    }
+
+    #[test]
+    fn a_screenplay_is_drawn_as_a_script_in_html_and_epub() {
+        let dir = tempdir().unwrap();
+        let items = scripts(dir.path(), &["a.md", "b.md"]);
+        let (_, html) = exported(&request(ExportFormat::Html, items.clone()), dir.path());
+        let html = String::from_utf8(html).unwrap();
+        for line in [
+            "<p class=\"script-action\">FADE IN:</p>",
+            "<p class=\"script-scene\">INT. KITCHEN - DAY</p>",
+            "<p class=\"script-action\">A kettle boils. Steam &amp; light.</p>",
+            "<p class=\"script-character\">INES</p>",
+            "<p class=\"script-parenthetical\">(to <em>herself</em>)</p>",
+            "<p class=\"script-dialogue\">That's not the doctor.</p>",
+            "<p class=\"script-character\">TOMAS</p>\n<p class=\"script-dialogue\">#1 on the list.</p>",
+            "<p class=\"script-transition\">CUT TO:</p>",
+            "<p class=\"script-centered\">THE END</p>",
+            "Written by",
+        ] {
+            assert!(html.contains(line), "missing {line} in {html}");
+        }
+        for hidden in ["Act One", "They meet", "too slow", "Gone.", "* * *", "==="] {
+            assert!(!html.contains(hidden), "{hidden} printed in {html}");
+        }
+        let (_, epub) = exported(&request(ExportFormat::Epub, items), dir.path());
+        assert!(unzip(&epub, "OEBPS/chapter_001.xhtml").contains("script-scene"));
+        assert!(unzip(&epub, "OEBPS/stylesheet.css").contains(".script-dialogue"));
+    }
+
+    #[test]
+    fn a_screenplay_in_word_has_script_styles_and_pages() {
+        let dir = tempdir().unwrap();
+        let req = ExportRequest {
+            page_size: PageSize::Letter,
+            ..request(ExportFormat::Docx, scripts(dir.path(), &["a.md"]))
+        };
+        let (_, docx) = exported(&req, dir.path());
+        let document = unzip(&docx, "word/document.xml");
+        for style in ["SceneHeading", "Character", "Parenthetical", "Dialogue"] {
+            assert!(
+                document.contains(&format!("w:pStyle w:val=\"{style}\"")),
+                "{document}"
+            );
+        }
+        assert_eq!(document.matches("w:w=\"12240\"").count(), 2, "{document}");
+        assert_eq!(document.matches("w:left=\"2160\"").count(), 2, "{document}");
+        assert!(document.contains("titlePg"), "{document}");
+        assert!(unzip(&docx, "word/styles.xml").contains("Courier New"));
+    }
+
+    #[test]
+    fn a_screenplay_as_plain_text_is_fountain() {
+        let dir = tempdir().unwrap();
+        let req = request(ExportFormat::Markdown, scripts(dir.path(), &["a.md"]));
+        let (path, text) = exported(&req, dir.path());
+        assert!(path.ends_with("My Novel.fountain"));
+        let text = String::from_utf8(text).unwrap();
+        assert!(
+            text.starts_with(
+                "Title: My Novel\nCredit: Written by\nAuthor: A. Writer\n\nFADE IN:\n\n# Act One"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("format: screenplay"), "{text}");
+    }
+
+    #[test]
+    fn a_screenplay_among_prose_keeps_its_layout() {
+        let dir = tempdir().unwrap();
+        let mut items = sample(dir.path());
+        items.extend(scripts(dir.path(), &["a.md"]));
+        let (_, html) = exported(&request(ExportFormat::Html, items.clone()), dir.path());
+        let html = String::from_utf8(html).unwrap();
+        assert!(html.contains("script-scene") && html.contains("<strong>dark</strong>"));
+        assert!(!html.contains("Written by"));
+        let (path, text) = exported(&request(ExportFormat::Markdown, items.clone()), dir.path());
+        assert!(path.ends_with("My Novel.md"));
+        assert!(
+            String::from_utf8(text)
+                .unwrap()
+                .contains("```fountain\nFADE IN:")
+        );
+        exported(&request(ExportFormat::Docx, items.clone()), dir.path());
+        #[cfg(feature = "pdf")]
+        exported(&request(ExportFormat::Pdf, items), dir.path());
+    }
+
+    #[cfg(feature = "pdf")]
+    #[test]
+    fn a_long_screenplay_typesets() {
+        let dir = tempdir().unwrap();
+        let line = "There were twelve on Tuesday, and eleven on Monday, and I counted. ";
+        let mut script = String::from("---\nformat: screenplay\n---\n\n");
+        for i in 0..40 {
+            script.push_str(&format!(
+                "INT. ROOM {i} - DAY\n\nShe waits at the window; nobody comes.\n\nADA\n(dry)\n{}\n\nTOMAS\nWell. \"Fine.\"\n\n",
+                line.repeat(6)
+            ));
+        }
+        std::fs::write(dir.path().join("long.md"), script).unwrap();
+        let items = vec![ExportItem::Document {
+            name: "long.md".into(),
+            title: None,
+        }];
+        for page_size in [PageSize::A4, PageSize::Letter] {
+            let req = ExportRequest {
+                page_size,
+                ..request(ExportFormat::Pdf, items.clone())
+            };
+            let (_, pdf) = exported(&req, dir.path());
+            assert!(pdf.starts_with(b"%PDF"));
+            if let Some(keep) = std::env::var_os("KEEP_PDF") {
+                std::fs::write(Path::new(&keep).join(format!("{page_size:?}.pdf")), &pdf).unwrap();
+            }
+        }
     }
 }

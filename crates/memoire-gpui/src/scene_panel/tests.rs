@@ -1,5 +1,6 @@
 use super::check::{Checked, Finding};
 use super::*;
+use crate::store::Store;
 use gpui::{TestAppContext, VisualTestContext};
 use memoire_core::codex::{Clash, EntityInput, EntityKind, MatchMode};
 use tempfile::TempDir;
@@ -184,14 +185,4 @@ fn every_view_draws(cx: &mut TestAppContext) {
         panel.show(View::Check, cx);
     });
     cx.run_until_parked();
-}
-
-#[test]
-fn the_width_stays_in_bounds() {
-    let mut store = Store::default();
-    assert_eq!(saved_width(&store), DEFAULT_WIDTH);
-    store.set(key::SCENE_WIDTH, "9000");
-    assert_eq!(saved_width(&store), MAX_WIDTH);
-    store.set(key::SCENE_WIDTH, "wide");
-    assert_eq!(saved_width(&store), DEFAULT_WIDTH);
 }

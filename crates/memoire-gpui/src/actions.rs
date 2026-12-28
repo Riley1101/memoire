@@ -15,6 +15,8 @@ actions!(
         ToggleHistory,
         ToggleLibrary,
         ToggleScene,
+        ToggleSidePanel,
+        ToggleAssistant,
         Escape,
         ToggleFocusMode,
         Export,
@@ -24,8 +26,11 @@ actions!(
         ResetText,
         CloseWriting,
         OpenSettings,
+        OpenAiSettings,
         ShowShortcuts,
         PreviousVersion,
         NextVersion,
+        PreviousWriting,
+        NextWriting,
     ]
 );

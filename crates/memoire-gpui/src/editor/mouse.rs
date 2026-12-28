@@ -76,6 +76,12 @@ impl EditorView {
         }
     }
 
+    pub(super) fn tick(&mut self, list: BlockId, item: usize, cx: &mut Context<Self>) {
+        self.commit_composition(cx);
+        self.apply(EditorCommand::ToggleTaskAt { list, item }, cx);
+        self.reveal_caret = false;
+    }
+
     pub(super) fn mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if self.resize.is_some() {
             return self.resize_move(event, cx);
@@ -149,6 +155,7 @@ impl EditorView {
             self.selecting = false;
             self.drag_point = None;
             self.autoscroll = None;
+            self.hit_mark(cx);
             cx.notify();
         }
     }

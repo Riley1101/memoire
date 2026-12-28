@@ -22,17 +22,18 @@ use editor_core::{Block, BlockId, EditorCommand, ImageNode, Position};
 use gpui::{
     AnyElement, Bounds, Context, ElementInputHandler, Entity, Focusable, ImageSource, IntoElement,
     ObjectFit, ParentElement, PathPromptOptions, Pixels, SharedString, Styled, StyledImage,
-    Subscription, TextLayout, Window, canvas, div, fill, img, point, prelude::*, px, size,
+    Subscription, Window, canvas, div, fill, img, point, prelude::*, px, size,
 };
 
 use super::{EditorView, Frame, centre_in, reveal_in, select};
 use crate::icons::{IconName, icon};
 use crate::toast::{self, Toast};
 use crate::ui::field::{FieldEvent, TextField};
+use crate::ui::text_layout::Placed;
 
 #[derive(Clone)]
 pub(super) enum Laid {
-    Text(TextLayout),
+    Text(Placed),
     Figure(Bounds<Pixels>),
 }
 

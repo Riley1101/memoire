@@ -98,7 +98,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y apt-utils createrepo-c gnupg rpm
           printf '%s\n' "$GPG_KEY" | gpg --batch --import
-          .github/scripts/linux-repos.sh release site "$SITE"
+          # Pages can report its address as http, which would have dnf fetch the
+          # signing key unprotected.
+          .github/scripts/linux-repos.sh release site "${SITE/#http:/https:}"
 
       - uses: actions/upload-pages-artifact@v3
         with:

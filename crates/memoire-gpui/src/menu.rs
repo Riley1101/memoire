@@ -57,6 +57,7 @@ pub fn set(cx: &mut App) {
         Menu::new("View").items([
             MenuItem::action("Library", shell::ToggleLibrary),
             MenuItem::action("Scene Panel", shell::ToggleScene),
+            MenuItem::action("Companion", shell::ToggleAssistant),
             MenuItem::action("Focus Mode", shell::ToggleFocusMode),
             MenuItem::separator(),
             MenuItem::action("Larger Text", shell::LargerText),

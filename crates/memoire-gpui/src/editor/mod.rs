@@ -11,12 +11,18 @@ mod find;
 mod html_paste;
 mod input;
 mod links;
+mod marks;
 mod mentions;
 mod motion;
 mod mouse;
 pub use links::DOC_REF_PREFIX;
+pub use marks::MarkHit;
 pub use mentions::Mention;
+#[cfg(feature = "desktop")]
+pub use passage::Passage;
 
+#[cfg(feature = "desktop")]
+mod passage;
 mod popover;
 mod prose;
 mod render;
@@ -26,7 +32,7 @@ mod slash;
 pub mod text;
 mod typing;
 
-use crate::ui::text_layout::{caret_origin, closest_index, range_rects};
+use crate::ui::text_layout::{Placed, caret_origin, closest_index, line_rects, range_rects};
 use editor_core::{
     Block, BlockId, BlockKind, Change, Direction, Document, Editor, EditorCommand, EditorError,
     MarkSet, Position, ScriptElement, SelectionRange, markdown,
@@ -156,6 +162,16 @@ actions!(
     ]
 );
 
+#[derive(Clone, Copy, Default)]
+struct Size {
+    words: usize,
+    #[cfg_attr(
+        not(feature = "desktop"),
+        expect(dead_code, reason = "only the companion asks how long a selection is")
+    )]
+    bytes: usize,
+}
+
 pub struct EditorView {
     editor: Editor,
     path: Option<PathBuf>,
@@ -182,7 +198,7 @@ pub struct EditorView {
     words: Cell<Option<(u64, usize)>>,
     pages: Cell<Option<(u64, f32)>>,
     block_words: RefCell<HashMap<BlockId, (Block, usize)>>,
-    selection_words: Cell<Option<(u64, SelectionRange, usize)>>,
+    selection_size: Cell<Option<(u64, SelectionRange, Size)>>,
     chars: Cell<Option<(u64, usize)>>,
     decorate: Cell<Decorate>,
     decorations: RefCell<Option<(u64, Decorate, Decorations)>>,
@@ -207,6 +223,7 @@ pub struct EditorView {
     last_saved: Option<web_time::SystemTime>,
     focus_mode: bool,
     find: Option<Find>,
+    marks: marks::Marks,
 }
 
 const AUTOSAVE_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
@@ -332,7 +349,7 @@ impl EditorView {
             words: Cell::new(None),
             pages: Cell::new(None),
             block_words: RefCell::default(),
-            selection_words: Cell::new(None),
+            selection_size: Cell::new(None),
             chars: Cell::new(None),
             decorate: Cell::new((true, false)),
             decorations: RefCell::new(None),
@@ -360,6 +377,7 @@ impl EditorView {
             last_saved: None,
             focus_mode: false,
             find: None,
+            marks: marks::Marks::default(),
         }
     }
 
@@ -415,6 +433,7 @@ impl EditorView {
             Err(EditorError::NothingToDo) => {}
             Err(error) => eprintln!("memoire-gpui: {error}"),
         }
+        self.follow_marks();
         self.reveal_caret = true;
         self.reveal_frames = 0;
         if self.editor.revision() != self.autosave_for {
@@ -688,23 +707,30 @@ impl EditorView {
     }
 
     pub fn selection_word_count(&self) -> usize {
+        self.selection_size().words
+    }
+
+    fn selection_size(&self) -> Size {
         let selection = self.editor.selection();
         if selection.is_collapsed() || self.selected_figure().is_some() {
-            return 0;
+            return Size::default();
         }
         let revision = self.editor.revision();
-        if let Some((at, of, count)) = self.selection_words.get()
+        if let Some((at, of, size)) = self.selection_size.get()
             && at == revision
             && of == selection
         {
-            return count;
+            return size;
         }
-        let count = self
-            .editor
-            .copy()
-            .map_or(0, |fragment| text::word_count(&fragment.to_plain_text()));
-        self.selection_words.set(Some((revision, selection, count)));
-        count
+        let size = self.editor.copy().map_or(Size::default(), |fragment| {
+            let text = fragment.to_plain_text();
+            Size {
+                words: text::word_count(&text),
+                bytes: text.len(),
+            }
+        });
+        self.selection_size.set(Some((revision, selection, size)));
+        size
     }
 
     fn block(&self, id: BlockId) -> Option<&Block> {
@@ -972,6 +998,120 @@ mod tests {
             assert_eq!(v.script_element(), Some(ScriptElement::Action));
             assert!(v.screenplay_status().is_some());
         });
+    }
+
+    struct Beside {
+        editor: Option<gpui::Entity<super::EditorView>>,
+        width: f32,
+    }
+
+    impl gpui::Render for Beside {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement, Styled};
+            gpui::div()
+                .w(gpui::px(self.width))
+                .h_full()
+                .children(self.editor.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn the_page_is_in_place_from_the_first_frame(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        cx.update(|cx| {
+            cx.set_global(crate::store::Store::default());
+            crate::theme::refresh(cx);
+        });
+        let (host, cx) = cx.add_window_view(|_, _| Beside {
+            editor: None,
+            width: 0.,
+        });
+        cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(800.)));
+        for width in [480., 528., 700., 983.] {
+            let document = editor_core::parse("t.md", "The map moved.");
+            let view = cx.update(|_, cx| cx.new(|cx| super::EditorView::new(document, None, cx)));
+            let place = |cx: &gpui::App| {
+                let view = view.read(cx);
+                let first = view.editor.document().text_block_ids()[0];
+                let bounds = view.layouts.borrow()[&first].bounds();
+                (bounds.left(), bounds.size.width)
+            };
+            let first = cx.update(|window, cx| {
+                host.update(cx, |host, cx| {
+                    host.editor = Some(view.clone());
+                    host.width = width;
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+                place(cx)
+            });
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            let settled = cx.update(|_, cx| place(cx));
+            assert_eq!(first, settled, "beside panels that leave {width}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_click_ticks_the_box_and_leaves_the_caret(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(crate::store::Store::default());
+            crate::theme::refresh(cx);
+        });
+        let source = "First.\n\n<br />\n\n<!-- aside -->\n\n- [ ] one\n- [x] two\n";
+        let document = editor_core::parse("t.md", source);
+        let (view, cx) = cx.add_window_view(|_, cx| super::EditorView::new(document, None, cx));
+        cx.run_until_parked();
+        let (caret, at) = view.read_with(cx, |view, _| {
+            let one = view.editor.document().text_block_ids()[1];
+            let bounds = view.layouts.borrow()[&one].bounds();
+            let em = bounds.size.height / 2.;
+            (
+                view.editor.selection(),
+                gpui::point(bounds.left() - em, bounds.center().y),
+            )
+        });
+        cx.simulate_click(at, gpui::Modifiers::default());
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                editor_core::to_markdown(view.editor.document()),
+                source.replace("[ ]", "[x]")
+            );
+            assert_eq!(view.editor.selection(), caret);
+        });
+    }
+
+    #[gpui::test]
+    fn the_slash_menu_makes_a_checklist(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(crate::store::Store::default());
+            crate::theme::refresh(cx);
+        });
+        for (source, expected) in [
+            ("Milk", "- [ ] Milk\n"),
+            ("- Milk", "- [ ] Milk\n"),
+            ("1. Milk", "1. [ ] Milk\n"),
+            ("- [x] Milk", "- [x] Milk\n"),
+        ] {
+            let document = editor_core::parse("t.md", source);
+            let (view, cx) = cx.add_window_view(|_, cx| super::EditorView::new(document, None, cx));
+            cx.update(|window, cx| {
+                view.update(cx, |view, cx| {
+                    view.caret_to_end(cx);
+                    view.apply(editor_core::EditorCommand::InsertText(" /check".into()), cx);
+                    assert!(view.pick(window, cx), "{source:?}");
+                    let text = editor_core::to_markdown(view.editor.document());
+                    assert_eq!(text.replace("Milk ", "Milk"), expected);
+                    view.apply(editor_core::EditorCommand::Undo, cx);
+                    let text = editor_core::to_markdown(view.editor.document());
+                    assert!(text.contains("/check"), "one undo: {text:?}");
+                });
+            });
+        }
     }
 
     #[gpui::test]

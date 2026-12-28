@@ -80,11 +80,12 @@ pub(super) fn render_epub(request: &ExportRequest, book: &Book) -> Result<Vec<u8
     }
     builder.set_generator("Memoire");
     builder.set_languages(vec![request.language().to_string()]);
-    builder.stylesheet(BOOK_CSS.as_bytes()).map_err(err)?;
+    builder.stylesheet(book_css(book).as_bytes()).map_err(err)?;
     builder.set_toc_name("Contents");
 
     let mut title_page = format!("<h1 class=\"book-title\">{}</h1>\n", html_escape(title));
     if !request.author.trim().is_empty() {
+        title_page.push_str(credit_html(book));
         title_page.push_str(&format!(
             "<p class=\"book-author\">{}</p>\n",
             html_escape(request.author.trim())

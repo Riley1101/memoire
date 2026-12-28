@@ -48,6 +48,10 @@ pub(super) fn clean_events(markdown: &str) -> Vec<Event<'_>> {
                     events.push(Event::End(TagEnd::Image));
                 }
             }
+            Event::Html(ref raw) if editor_core::is_line_break(raw) => {}
+            Event::InlineHtml(ref raw) if editor_core::is_line_break(raw) => {
+                events.push(Event::HardBreak);
+            }
             Event::Html(ref raw) | Event::InlineHtml(ref raw) => {
                 if raw.trim_start().starts_with("<p class=\"separator\">") {
                     events.push(event);

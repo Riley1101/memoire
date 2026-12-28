@@ -11,7 +11,7 @@ mod names;
 
 use editor_core::{BlockId, Position};
 use gpui::{
-    AnyElement, App, AppContext, Context, ElementId, Empty, Entity, EventEmitter, Focusable,
+    AnyElement, App, AppContext, Context, ElementId, Entity, EventEmitter, Focusable,
     InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
@@ -19,13 +19,11 @@ use memoire_core::codex::{self, NameCandidate};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
 
 use crate::editor::EditorView;
 use crate::icons::{IconName, icon};
 use crate::library::head;
 use crate::scene::{self, Backlink};
-use crate::store::{Store, key};
 use crate::theme::{self, Theme};
 use crate::ui::Chrome;
 use crate::ui::field::{FieldEvent, TextField};
@@ -33,10 +31,6 @@ use check::Checking;
 use entry::OpenEntry;
 use names::Adding;
 
-const DEFAULT_WIDTH: f32 = 300.;
-const MIN_WIDTH: f32 = 260.;
-const MAX_WIDTH: f32 = 420.;
-const SAVE_WIDTH_DELAY: Duration = Duration::from_millis(300);
 const UNKNOWN_MIN_COUNT: usize = 3;
 
 pub enum SceneEvent {
@@ -53,14 +47,11 @@ enum View {
 
 type UnknownHere = (Rc<str>, Rc<[NameCandidate]>);
 
-struct ResizeHandle;
-
 pub struct ScenePanel {
     editor: Entity<EditorView>,
     content_dir: Option<PathBuf>,
     binder: Option<String>,
     view: View,
-    width: f32,
     backlinks: Vec<Backlink>,
     unknown: Vec<NameCandidate>,
     unknown_here: RefCell<Option<UnknownHere>>,
@@ -73,18 +64,9 @@ pub struct ScenePanel {
     synopsis_edited: bool,
     _subscriptions: Vec<Subscription>,
     _scan: Task<()>,
-    _save_width: Option<Task<()>>,
 }
 
 impl EventEmitter<SceneEvent> for ScenePanel {}
-
-pub fn saved_width(store: &Store) -> f32 {
-    store
-        .get(key::SCENE_WIDTH)
-        .and_then(|width| width.parse().ok())
-        .unwrap_or(DEFAULT_WIDTH)
-        .clamp(MIN_WIDTH, MAX_WIDTH)
-}
 
 impl ScenePanel {
     pub fn new(
@@ -118,7 +100,6 @@ impl ScenePanel {
             content_dir,
             binder,
             view: View::Scene,
-            width: saved_width(cx.global::<Store>()),
             backlinks: Vec::new(),
             unknown: Vec::new(),
             unknown_here: RefCell::default(),
@@ -131,7 +112,6 @@ impl ScenePanel {
             synopsis_edited: false,
             _subscriptions: subscriptions,
             _scan: scan,
-            _save_width: None,
         }
     }
 
@@ -191,21 +171,6 @@ impl ScenePanel {
             editor.reveal(Position::new(block, offset), window, cx);
         });
         cx.emit(SceneEvent::Jumped);
-    }
-
-    fn resize(&mut self, width: f32, cx: &mut Context<Self>) {
-        let width = width.clamp(MIN_WIDTH, MAX_WIDTH).round();
-        if self.width == width {
-            return;
-        }
-        self.width = width;
-        self._save_width = Some(cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(SAVE_WIDTH_DELAY).await;
-            cx.update_global::<Store, _>(|store, _| {
-                store.set(key::SCENE_WIDTH, width.to_string());
-            });
-        }));
-        cx.notify();
     }
 
     fn back_row(theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
@@ -315,23 +280,9 @@ impl Render for ScenePanel {
         };
         div()
             .id("scene-panel")
-            .well(&theme)
-            .relative()
             .flex()
             .flex_col()
-            .flex_none()
-            .w(px(self.width))
-            .h_full()
-            .rounded(px(12.))
-            .font_family(theme::system_ui())
-            .text_size(px(13.))
-            .line_height(px(18.))
-            .on_drag_move(
-                cx.listener(|panel, event: &gpui::DragMoveEvent<ResizeHandle>, _, cx| {
-                    let width = event.bounds.right() - event.event.position.x;
-                    panel.resize(f32::from(width), cx);
-                }),
-            )
+            .size_full()
             .child(
                 div()
                     .id(id)
@@ -349,17 +300,6 @@ impl Render for ScenePanel {
                     .pb(px(14.))
                     .child(footer)
             }))
-            .child(
-                div()
-                    .id("scene-resize")
-                    .absolute()
-                    .left(px(-4.))
-                    .top_0()
-                    .bottom_0()
-                    .w(px(8.))
-                    .cursor(gpui::CursorStyle::ResizeLeftRight)
-                    .on_drag(ResizeHandle, |_, _, _, cx| cx.new(|_| Empty)),
-            )
     }
 }
 

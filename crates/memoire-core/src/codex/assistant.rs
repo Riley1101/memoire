@@ -81,16 +81,8 @@ impl SheetDraft {
     }
 }
 
-pub fn draft_message(entity: &Entity, keys: &[String], passages: &[Passage]) -> String {
-    let mut sheet = render_for_model(entity, true);
-    if entity.summary.is_empty() {
-        sheet.push_str("\n(no summary yet)");
-    }
-    let mut asked: Vec<String> = keys.iter().map(|k| format!("\"{}\"", k.trim())).collect();
-    if entity.summary.is_empty() {
-        asked.insert(0, "the summary".to_string());
-    }
-    let excerpts = passages
+pub(super) fn render_passages(passages: &[Passage]) -> String {
+    passages
         .iter()
         .map(|p| {
             format!(
@@ -100,7 +92,19 @@ pub fn draft_message(entity: &Entity, keys: &[String], passages: &[Passage]) -> 
             )
         })
         .collect::<Vec<_>>()
-        .join("\n\n");
+        .join("\n\n")
+}
+
+pub fn draft_message(entity: &Entity, keys: &[String], passages: &[Passage]) -> String {
+    let mut sheet = render_for_model(entity, true);
+    if entity.summary.is_empty() {
+        sheet.push_str("\n(no summary yet)");
+    }
+    let mut asked: Vec<String> = keys.iter().map(|k| format!("\"{}\"", k.trim())).collect();
+    if entity.summary.is_empty() {
+        asked.insert(0, "the summary".to_string());
+    }
+    let excerpts = render_passages(passages);
     format!(
         "<sheet>\n{sheet}\n</sheet>\n\nFiled as: {}\nFill in: {}\n\n<passages>\n{excerpts}\n</passages>",
         entity.kind.as_str(),
@@ -129,7 +133,7 @@ pub struct Continuity {
 pub fn continuity_message(entities: &[Entity], scene: &str) -> String {
     let sheets = entities
         .iter()
-        .map(|e| render_for_model(e, true))
+        .map(full_sheet)
         .collect::<Vec<_>>()
         .join("\n\n");
     let (_, body) = split_front_matter(scene);
@@ -142,6 +146,10 @@ pub fn continuity_message(entities: &[Entity], scene: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n\n");
     format!("<sheets>\n{sheets}\n</sheets>\n\n<scene>\n{paragraphs}\n</scene>")
+}
+
+pub fn full_sheet(entity: &Entity) -> String {
+    render_for_model(entity, true)
 }
 
 pub(super) fn attr(value: &str) -> String {

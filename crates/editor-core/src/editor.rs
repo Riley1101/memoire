@@ -219,6 +219,7 @@ impl Editor {
             EditorCommand::WrapInQuote => self.wrap_in_quote(),
             EditorCommand::ToggleList { ordered } => self.toggle_list(ordered),
             EditorCommand::ToggleTask => self.toggle_task(),
+            EditorCommand::ToggleTaskAt { list, item } => self.toggle_task_at(list, item),
             EditorCommand::IndentListItem => self.indent_list_item(),
             EditorCommand::OutdentListItem => self.outdent_list_item(),
             EditorCommand::InsertTable { rows, columns } => self.insert_table(rows, columns),

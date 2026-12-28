@@ -253,14 +253,22 @@ impl Editor {
             .document
             .list_position(self.selection.head.block)
             .ok_or(EditorError::Unsupported("the caret is not in a list"))?;
-        let mut list = self.document.block(list_id).expect("found above").clone();
+        self.toggle_task_at(list_id, item)
+    }
+
+    pub(super) fn toggle_task_at(&self, list_id: BlockId, item: usize) -> Result<Transaction> {
+        let mut list = self
+            .document
+            .block(list_id)
+            .ok_or(EditorError::NoSuchBlock(list_id))?
+            .clone();
         let BlockKind::List { items, .. } = &mut list.kind else {
-            unreachable!("list_position only points at lists");
+            return Err(EditorError::Unsupported("ticking outside a list"));
         };
-        items[item].checked = match items[item].checked {
-            None => Some(false),
-            Some(checked) => Some(!checked),
-        };
+        let item = items
+            .get_mut(item)
+            .ok_or(EditorError::Unsupported("ticking an item that is gone"))?;
+        item.checked = Some(item.checked.is_some_and(|checked| !checked));
 
         Ok(
             Transaction::new(self.selection, self.selection).with(Operation::ReplaceBlock {

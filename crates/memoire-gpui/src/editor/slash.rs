@@ -1,5 +1,6 @@
 //! The slash menu's vocabulary: what it offers, how a query picks from it, and
-//! the trigger that opens it. Items are the engine's commands; the view draws the list and runs the choice.
+//! the trigger that opens it. Items are the engine's commands; the view draws
+//! the list and runs the choice.
 
 use editor_core::{EditorCommand, MarkSet};
 
@@ -13,6 +14,7 @@ pub struct Item {
 #[derive(Clone, Copy)]
 pub enum Action {
     Run(fn() -> EditorCommand),
+    Checklist,
     Link,
     Image,
 }
@@ -25,7 +27,7 @@ impl Item {
                 self.description,
                 crate::keymap::hint(&super::EditLink, cx).unwrap_or_default()
             ),
-            Action::Run(_) | Action::Image => self.description.to_string(),
+            Action::Run(_) | Action::Checklist | Action::Image => self.description.to_string(),
         }
     }
 }
@@ -84,6 +86,12 @@ pub const ITEMS: &[Item] = &[
         description: "Ordered list",
         keywords: &["number", "ordered", "list", "ol"],
         action: Action::Run(|| EditorCommand::ToggleList { ordered: true }),
+    },
+    Item {
+        label: "Checklist",
+        description: "List with boxes to tick",
+        keywords: &["check", "todo", "task", "checkbox", "tick", "list"],
+        action: Action::Checklist,
     },
     Item {
         label: "Quote",
@@ -207,6 +215,8 @@ mod tests {
         assert_eq!(labels("").len(), ITEMS.len());
         assert_eq!(labels("quo")[0], "Quote");
         assert_eq!(labels("h2")[0], "Heading 2");
+        assert_eq!(labels("check")[0], "Checklist");
+        assert_eq!(labels("todo")[0], "Checklist");
         assert_eq!(labels("code")[..2], ["Inline Code", "Code Block"]);
         assert!(labels("zzz").is_empty());
     }
