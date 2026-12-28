@@ -121,6 +121,12 @@ pub enum Inline {
     HardBreak,
 }
 
+pub fn is_line_break(html: &str) -> bool {
+    let mut tags = html.split_whitespace().collect::<String>();
+    tags.make_ascii_lowercase();
+    !tags.is_empty() && tags.replace("<br/>", "").replace("<br>", "").is_empty()
+}
+
 impl Inline {
     pub fn text(text: impl Into<String>) -> Self {
         Inline::Text {

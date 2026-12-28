@@ -725,6 +725,16 @@ mod tests {
     }
 
     #[test]
+    fn blank_lines_kept_as_html_are_not_printed_as_text() {
+        let mut html = String::new();
+        let events = clean_events("One<br>two\n\n<br />\n\nThree\n");
+        pulldown_cmark::html::push_html(&mut html, events.into_iter());
+        assert!(!html.contains("&lt;br"), "{html}");
+        assert_eq!(html.matches("<br").count(), 1, "{html}");
+        assert!(html.contains("Three"));
+    }
+
+    #[test]
     fn writes_every_format() {
         let dir = tempdir().unwrap();
         let out = tempdir().unwrap();

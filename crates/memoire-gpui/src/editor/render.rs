@@ -266,7 +266,16 @@ impl EditorView {
                     previous = Some(bottom.max(em * prose::ITEM_GAP));
                     let line = em * prose.leading;
                     let marker = match item.checked {
-                        Some(checked) => checkbox(checked, em, prose),
+                        Some(checked) => {
+                            let (view, list) = (frame.entity.clone(), block.id);
+                            checkbox(checked, em, prose)
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    view.update(cx, |view, cx| view.tick(list, index, cx));
+                                })
+                                .into_any_element()
+                        }
                         None if *ordered => div()
                             .text_color(prose.counter)
                             .font_weight(FontWeight::NORMAL)
@@ -354,9 +363,24 @@ impl EditorView {
                 grid.into_any_element()
             }
             BlockKind::Script { element, .. } => self.render_script(block, *element, frame, around),
-            other => div()
+            BlockKind::Html { html } if editor_core::is_line_break(html) => {
+                div().h(px(em * prose.leading)).into_any_element()
+            }
+            BlockKind::Html { html } => {
+                let size = em * prose::PRE_SCALE * prose.code_scale;
+                div()
+                    .font_family(theme::MONO)
+                    .font_weight(FontWeight::NORMAL)
+                    .not_italic()
+                    .text_size(px(size))
+                    .line_height(px(size * prose::PRE_LEADING))
+                    .text_color(prose.counter)
+                    .child(html.clone())
+                    .into_any_element()
+            }
+            BlockKind::Image { image } => div()
                 .text_color(prose.counter)
-                .child(format!("[{}]", other.name()))
+                .child(image.alt.clone())
                 .into_any_element(),
         }
     }
@@ -801,7 +825,7 @@ pub(super) fn styled(base: &TextStyle, span: Span, look: &Look, prose: &Prose) -
     style
 }
 
-pub(super) fn checkbox(checked: bool, em: f32, prose: &Prose) -> AnyElement {
+pub(super) fn checkbox(checked: bool, em: f32, prose: &Prose) -> gpui::Div {
     let side = em;
     let mut tick = div()
         .size(px(side))
@@ -821,12 +845,7 @@ pub(super) fn checkbox(checked: bool, em: f32, prose: &Prose) -> AnyElement {
     } else {
         tick = tick.border_color(prose.checkbox);
     }
-    div()
-        .h_full()
-        .flex()
-        .items_center()
-        .child(tick)
-        .into_any_element()
+    div().h_full().flex().items_center().child(tick)
 }
 
 pub(super) fn ornament(theme: &Theme) -> gpui::Div {

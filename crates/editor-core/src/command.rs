@@ -51,6 +51,10 @@ pub enum EditorCommand {
         ordered: bool,
     },
     ToggleTask,
+    ToggleTaskAt {
+        list: BlockId,
+        item: usize,
+    },
 
     IndentListItem,
     OutdentListItem,
@@ -119,7 +123,7 @@ impl EditorCommand {
             EditorCommand::SetScriptElement(_) => "Element",
             EditorCommand::WrapInQuote => "Quote",
             EditorCommand::ToggleList { .. } => "List",
-            EditorCommand::ToggleTask => "Task",
+            EditorCommand::ToggleTask | EditorCommand::ToggleTaskAt { .. } => "Task",
             EditorCommand::IndentListItem => "Indent",
             EditorCommand::OutdentListItem => "Outdent",
             EditorCommand::InsertTable { .. } => "Table",

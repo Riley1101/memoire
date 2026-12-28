@@ -228,6 +228,11 @@ pub(crate) fn stash_book(content_dir: &Path, name: &str, entry_dir: &Path) -> st
     Ok(())
 }
 
+pub(crate) fn page_in_the_way(content_dir: &Path, name: &str, entry_dir: &Path) -> bool {
+    crate::disk::exists(entry_dir.join(STASHED))
+        && whole_piece(name).is_some_and(|scope| scope.is_written(content_dir))
+}
+
 pub(crate) fn unstash_book(
     content_dir: &Path,
     name: &str,
@@ -710,6 +715,18 @@ mod tests {
         let second = BookScope::piece_of(&back).unwrap();
         assert_eq!(Book::load(root, &second).unwrap(), book);
         assert!(Book::load(root, &scope).unwrap().is_blank());
+
+        let entry = send_to_trash(root, &back, TrashKind::File).unwrap();
+        let mut other = Book::default();
+        other.set(BookField::Genre, "Letter");
+        other.save(root, &second).unwrap();
+        let moved = restore(root, &entry.id).unwrap();
+        assert_eq!(moved, "Essays/Report 2 2.md", "both pages are kept");
+        let third = BookScope::piece_of(&moved).unwrap();
+        assert_eq!(Book::load(root, &third).unwrap(), book);
+        assert_eq!(Book::load(root, &second).unwrap(), other);
+        std::fs::rename(root.join(&moved), root.join(&back)).unwrap();
+        book.save(root, &second).unwrap();
 
         std::fs::create_dir_all(root.join("Essays/Report 2")).unwrap();
         send_to_trash(root, &back, TrashKind::File).unwrap();

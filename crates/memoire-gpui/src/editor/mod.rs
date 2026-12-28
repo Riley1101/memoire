@@ -999,6 +999,64 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_click_ticks_the_box_and_leaves_the_caret(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(crate::store::Store::default());
+            crate::theme::refresh(cx);
+        });
+        let source = "First.\n\n<br />\n\n<!-- aside -->\n\n- [ ] one\n- [x] two\n";
+        let document = editor_core::parse("t.md", source);
+        let (view, cx) = cx.add_window_view(|_, cx| super::EditorView::new(document, None, cx));
+        cx.run_until_parked();
+        let (caret, at) = view.read_with(cx, |view, _| {
+            let one = view.editor.document().text_block_ids()[1];
+            let bounds = view.layouts.borrow()[&one].bounds();
+            let em = bounds.size.height / 2.;
+            (
+                view.editor.selection(),
+                gpui::point(bounds.left() - em, bounds.center().y),
+            )
+        });
+        cx.simulate_click(at, gpui::Modifiers::default());
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                editor_core::to_markdown(view.editor.document()),
+                source.replace("[ ]", "[x]")
+            );
+            assert_eq!(view.editor.selection(), caret);
+        });
+    }
+
+    #[gpui::test]
+    fn the_slash_menu_makes_a_checklist(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(crate::store::Store::default());
+            crate::theme::refresh(cx);
+        });
+        for (source, expected) in [
+            ("Milk", "- [ ] Milk\n"),
+            ("- Milk", "- [ ] Milk\n"),
+            ("1. Milk", "1. [ ] Milk\n"),
+            ("- [x] Milk", "- [x] Milk\n"),
+        ] {
+            let document = editor_core::parse("t.md", source);
+            let (view, cx) = cx.add_window_view(|_, cx| super::EditorView::new(document, None, cx));
+            cx.update(|window, cx| {
+                view.update(cx, |view, cx| {
+                    view.caret_to_end(cx);
+                    view.apply(editor_core::EditorCommand::InsertText(" /check".into()), cx);
+                    assert!(view.pick(window, cx), "{source:?}");
+                    let text = editor_core::to_markdown(view.editor.document());
+                    assert_eq!(text.replace("Milk ", "Milk"), expected);
+                    view.apply(editor_core::EditorCommand::Undo, cx);
+                    let text = editor_core::to_markdown(view.editor.document());
+                    assert!(text.contains("/check"), "one undo: {text:?}");
+                });
+            });
+        }
+    }
+
+    #[gpui::test]
     fn counts_reach_text_inside_quotes_lists_and_tables(cx: &mut gpui::TestAppContext) {
         let markdown = "# Two words\n\nThree more words.\n\n> Quoted here.\n\n\
                         - one\n  - nested two\n\n| a b | c |\n| --- | --- |\n| d | e f |\n";

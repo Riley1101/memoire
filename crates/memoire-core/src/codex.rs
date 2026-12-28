@@ -42,7 +42,7 @@ mod snippets;
 
 pub use assistant::*;
 pub use book::*;
-pub(crate) use book::{stash_book, unstash_book};
+pub(crate) use book::{page_in_the_way, stash_book, unstash_book};
 pub use entity::*;
 pub use insights::{
     NameCandidate, NearMiss, PresenceNote, near_misses, presence_notes, unknown_names,

@@ -15,6 +15,7 @@ pub struct Context<'a> {
     pub smart_punctuation: bool,
     pub auto_pair: bool,
     pub screenplay: bool,
+    pub plain_item: bool,
 }
 
 impl Context<'_> {
@@ -56,6 +57,13 @@ fn markdown_shortcut(character: char, cx: &Context) -> Option<Vec<EditorCommand>
     }
     if character != ' ' {
         return None;
+    }
+    if cx.plain_item && matches!(before.as_str(), "[]" | "[ ]" | "[x]" | "[X]") {
+        let mut commands = strip(before.chars().count(), EditorCommand::ToggleTask)?;
+        if before.eq_ignore_ascii_case("[x]") {
+            commands.push(EditorCommand::ToggleTask);
+        }
+        return Some(commands);
     }
     let n = before.chars().count();
     let change = if (1..=6).contains(&n) && before.chars().all(|c| c == '#') {
@@ -198,6 +206,7 @@ mod tests {
                 smart_punctuation: true,
                 auto_pair: true,
                 screenplay: editor_core::fountain::is_screenplay(editor.document()),
+                plain_item: editor.document().is_plain_item(head.block),
             };
             let commands = for_character(character, &cx)
                 .unwrap_or_else(|| vec![EditorCommand::InsertText(character.into())]);
@@ -214,6 +223,9 @@ mod tests {
         assert_eq!(type_into("", "> said"), "> said\n");
         assert_eq!(type_into("", "```"), "```\n\n```\n");
         assert_eq!(type_into("a", " - b"), "a - b\n");
+        assert_eq!(type_into("", "- [ ] call"), "- [ ] call\n");
+        assert_eq!(type_into("", "- [] call"), "- [ ] call\n");
+        assert_eq!(type_into("", "- [x] called"), "- [x] called\n");
     }
 
     #[test]
@@ -252,6 +264,7 @@ mod tests {
             smart_punctuation: true,
             auto_pair: true,
             screenplay: false,
+            plain_item: false,
         };
         assert!(backspace_through_pair(&cx).is_some());
         let cx = Context { text: "(a", ..cx };
