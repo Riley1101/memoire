@@ -286,7 +286,7 @@ pub(crate) fn row_icon(theme: &Theme, name: IconName) -> AnyElement {
         .into_any_element()
 }
 
-pub use crate::writing::{DOCK_WIDTH, docked_beside_writing};
+pub use crate::writing::{DOCK_WIDTH, docked_beside_writing, library_open};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Place<'a> {

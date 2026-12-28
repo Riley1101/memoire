@@ -998,6 +998,62 @@ mod tests {
         });
     }
 
+    struct Beside {
+        editor: Option<gpui::Entity<super::EditorView>>,
+        width: f32,
+    }
+
+    impl gpui::Render for Beside {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement, Styled};
+            gpui::div()
+                .w(gpui::px(self.width))
+                .h_full()
+                .children(self.editor.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn the_page_is_in_place_from_the_first_frame(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        cx.update(|cx| {
+            cx.set_global(crate::store::Store::default());
+            crate::theme::refresh(cx);
+        });
+        let (host, cx) = cx.add_window_view(|_, _| Beside {
+            editor: None,
+            width: 0.,
+        });
+        cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(800.)));
+        for width in [480., 528., 700., 983.] {
+            let document = editor_core::parse("t.md", "The map moved.");
+            let view = cx.update(|_, cx| cx.new(|cx| super::EditorView::new(document, None, cx)));
+            let place = |cx: &gpui::App| {
+                let view = view.read(cx);
+                let first = view.editor.document().text_block_ids()[0];
+                let bounds = view.layouts.borrow()[&first].bounds();
+                (bounds.left(), bounds.size.width)
+            };
+            let first = cx.update(|window, cx| {
+                host.update(cx, |host, cx| {
+                    host.editor = Some(view.clone());
+                    host.width = width;
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+                place(cx)
+            });
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            let settled = cx.update(|_, cx| place(cx));
+            assert_eq!(first, settled, "beside panels that leave {width}");
+        }
+    }
+
     #[gpui::test]
     fn a_click_ticks_the_box_and_leaves_the_caret(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {

@@ -191,7 +191,7 @@ impl Shell {
         front.meta.set(key, value);
         let text = format!("{}{body}", front.to_text());
         memoire_core::disk::write_atomic(&path, &text)?;
-        cx.update_global::<Versions, _>(|versions, _| versions.record(name, &text));
+        cx.update_global::<Versions, _>(|versions, _| versions.autosave(name, &text));
         Ok(true)
     }
 

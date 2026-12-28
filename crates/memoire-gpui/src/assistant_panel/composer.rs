@@ -89,6 +89,22 @@ impl AssistantPanel {
         )
     }
 
+    pub(super) fn render_put_back(theme: &Theme, cx: &Context<Self>) -> AnyElement {
+        let c = theme.colors();
+        div()
+            .id("assistant-put-back")
+            .px(px(theme.layout().row_pad_x))
+            .cursor_pointer()
+            .text_color(c.muted_foreground)
+            .hover(|link| link.text_color(c.foreground))
+            .child("Bring back the cleared conversation")
+            .on_click(cx.listener(|panel, _, _, cx| {
+                cx.stop_propagation();
+                panel.put_back(cx);
+            }))
+            .into_any_element()
+    }
+
     pub(super) fn render_composer(&self, theme: &Theme, cx: &Context<Self>) -> AnyElement {
         let c = theme.colors();
         let muted = c.muted_foreground;

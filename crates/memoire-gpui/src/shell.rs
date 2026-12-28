@@ -37,6 +37,8 @@ mod overlays;
 mod render;
 mod side;
 mod sidebar;
+#[cfg(test)]
+mod version_tests;
 
 pub use crate::actions::*;
 
@@ -362,7 +364,7 @@ impl Shell {
             }
             return;
         }
-        let open = cx.global::<Store>().flag(key::LIBRARY_OPEN) && self.history.is_none();
+        let open = library::library_open(cx.global::<Store>(), window) && self.history.is_none();
         if self.leave_focus_mode(open, window, cx) {
             return;
         }
@@ -400,7 +402,7 @@ impl Shell {
         self.writing.is_some()
             && !self.focus_mode
             && self.history.is_none()
-            && store.flag(key::LIBRARY_OPEN)
+            && library::library_open(store, window)
             && !library::docked_beside_writing(store, window)
     }
 
@@ -463,8 +465,19 @@ impl Shell {
         if self.leave_writing(cx).is_err() {
             return;
         }
-        let text = cx.update_global::<Versions, _>(|versions, _| pick(versions, &name));
+        let on_disk = memoire_core::disk::read_to_string(&path).ok();
+        let text = cx.update_global::<Versions, _>(|versions, _| {
+            if let Some(on_disk) = &on_disk {
+                versions.catch_up(&name, on_disk);
+            }
+            pick(versions, &name).or_else(|| versions.current(&name))
+        });
         let Some(text) = text else { return };
+        if on_disk.as_ref() != Some(&text)
+            && let Err(error) = memoire_core::disk::write_atomic(&path, &text)
+        {
+            toast::error("Couldn't save that version to the file", error, cx);
+        }
         self.show_writing(path, name, text, window, cx);
         if scene && self.scene.is_none() {
             self.open_scene(window, cx);
@@ -550,6 +563,16 @@ impl Shell {
 }
 
 pub(crate) fn read_writing(name: &str, path: &Path, cx: &mut App) -> std::io::Result<String> {
-    let version = cx.update_global::<Versions, _>(|versions, _| versions.current(name));
-    version.map_or_else(|| memoire_core::disk::read_to_string(path), Ok)
+    let on_disk = memoire_core::disk::read_to_string(path);
+    cx.update_global::<Versions, _>(|versions, _| {
+        let known = versions.current(name);
+        match (on_disk, known) {
+            (Ok(text), Some(_)) => {
+                versions.catch_up(name, &text);
+                Ok(text)
+            }
+            (Err(error), Some(known)) if error.kind() == std::io::ErrorKind::NotFound => Ok(known),
+            (read, _) => read,
+        }
+    })
 }

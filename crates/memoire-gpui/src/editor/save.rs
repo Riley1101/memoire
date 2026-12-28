@@ -1,4 +1,7 @@
 //! Saving the writing: on ⌘S, a while after the last edit, and before it's left.
+//! ⌘S keeps the version as it is; the other saves carry on with it. A file that
+//! was changed by something else in the meantime goes into the history before
+//! it is written over.
 
 use super::*;
 
@@ -25,7 +28,12 @@ impl EditorView {
     }
 
     pub(super) fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
-        self.save_now(cx);
+        use gpui::BorrowAppContext;
+        if self.save_now(cx)
+            && let Some(name) = &self.library_name
+        {
+            cx.update_global::<crate::versions::Versions, _>(|versions, _| versions.seal(name));
+        }
     }
 
     pub fn file_text(&self) -> String {
@@ -51,6 +59,14 @@ impl EditorView {
     pub(super) fn save_now(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(path) = &self.path else { return true };
         let text = self.file_text();
+        if let Some(name) = &self.library_name
+            && let Ok(on_disk) = memoire_core::disk::read_to_string(path)
+        {
+            use gpui::BorrowAppContext;
+            cx.update_global::<crate::versions::Versions, _>(|versions, _| {
+                versions.catch_up(name, &on_disk);
+            });
+        }
         match memoire_core::disk::write_atomic(path, &text) {
             Ok(()) => {
                 self.saved_revision = self.editor.revision();
@@ -61,7 +77,7 @@ impl EditorView {
                 if let Some(name) = &self.library_name {
                     use gpui::BorrowAppContext;
                     cx.update_global::<crate::versions::Versions, _>(|versions, _| {
-                        versions.record(name, &text);
+                        versions.autosave(name, &text);
                     });
                 }
                 cx.emit(Saved);

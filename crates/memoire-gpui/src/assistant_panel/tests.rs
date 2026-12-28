@@ -335,8 +335,13 @@ fn a_talk_is_there_after_a_restart_and_goes_with_the_next_question(cx: &mut Test
 
         panel.clear(cx);
         assert!(panel.conversations.is_empty());
+        assert!(panel.can_put_back());
+        panel.name = "Two.md".into();
+        assert!(!panel.can_put_back(), "only where it was cleared");
+        panel.name = "One.md".into();
         panel.put_back(cx);
         assert_eq!(panel.conversations.len(), 1, "clearing can be undone");
+        assert!(!panel.can_put_back());
         panel.clear(cx);
         panel.name.clear();
         panel.show_writing("One.md".into(), &editor, &notes, cx);

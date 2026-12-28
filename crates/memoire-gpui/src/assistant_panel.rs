@@ -21,7 +21,8 @@
 //! again after a restart. It is saved when a message goes out and when its reply
 //! ends. Notes that arrive while their writing is closed wait
 //! for it to be opened again. A message not sent yet waits for its writing too.
-//! A cleared conversation can be put back for as long as the toast is up.
+//! The last conversation cleared can be put back from the panel until a new one
+//! starts in its place.
 //! Turning AI off or removing the key stops every run at once.
 
 mod composer;
@@ -536,27 +537,24 @@ impl AssistantPanel {
         self.topic = None;
         self.keep(&self.name, cx);
         self.placeholder(cx);
-        let panel = cx.weak_entity();
-        toast::show(
-            Toast::success("Conversation cleared").action("Undo", move |_, cx| {
-                panel.update(cx, Self::put_back).ok();
-            }),
-            cx,
-        );
         cx.notify();
     }
 
+    fn can_put_back(&self) -> bool {
+        self.conversation().is_none()
+            && self
+                .cleared
+                .as_ref()
+                .is_some_and(|(name, _)| *name == self.name)
+    }
+
     fn put_back(&mut self, cx: &mut Context<Self>) {
+        if !self.can_put_back() {
+            return;
+        }
         let Some((name, conversation)) = self.cleared.take() else {
             return;
         };
-        if self.conversations.contains_key(&name) {
-            toast::show(
-                Toast::error("You've already started a new conversation"),
-                cx,
-            );
-            return;
-        }
         self.conversations.insert(name.clone(), conversation);
         self.keep(&name, cx);
         self.scroll.scroll_to_bottom();
@@ -699,6 +697,9 @@ impl Render for AssistantPanel {
                                 )))
                                 .children(untold),
                         )
+                    })
+                    .when(self.can_put_back(), |talk| {
+                        talk.child(Self::render_put_back(&theme, cx))
                     }),
             )
             .child(

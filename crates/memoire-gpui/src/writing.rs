@@ -43,8 +43,15 @@ pub fn byline(path: &Path, content_dir: Option<&Path>) -> String {
 
 pub const DOCK_WIDTH: f32 = 1024.;
 
+pub fn library_open(store: &Store, window: &gpui::Window) -> bool {
+    match store.get(key::LIBRARY_OPEN) {
+        Some(_) => store.flag(key::LIBRARY_OPEN),
+        None => window.viewport_size().width >= px(DOCK_WIDTH),
+    }
+}
+
 pub fn docked_beside_writing(store: &Store, window: &gpui::Window) -> bool {
-    store.flag(key::LIBRARY_OPEN) && window.viewport_size().width >= px(DOCK_WIDTH)
+    library_open(store, window) && window.viewport_size().width >= px(DOCK_WIDTH)
 }
 
 pub struct WritingScreen {
@@ -281,7 +288,7 @@ impl Render for WritingScreen {
         let l = theme.layout();
         let store = cx.global::<Store>();
         let docked = docked_beside_writing(store, window);
-        let library_open = store.flag(key::LIBRARY_OPEN) && !self.history_open;
+        let library_open = library_open(store, window) && !self.history_open;
         let (name, words, selected, status, library_name, screenplay) = {
             let editor = self.editor.read(cx);
             (

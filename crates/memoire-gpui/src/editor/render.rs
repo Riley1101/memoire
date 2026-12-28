@@ -940,7 +940,9 @@ impl Render for EditorView {
         } else {
             window.viewport_size().width
         });
-        let narrowest = px(PageWidth::narrowest(available));
+        if shown == px(0.) {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
         let measure = page_width.fit(available) - 2. * padding;
         let frame = Rc::new(Frame {
             entity: cx.entity(),
@@ -1022,8 +1024,10 @@ impl Render for EditorView {
                     .into_any_element()
             };
             let mut page = div()
-                .w(gpui::relative(page_width.share()))
-                .min_w(narrowest)
+                .w(px(PageWidth::NARROWEST))
+                .min_w(gpui::relative(page_width.share()))
+                .max_w_full()
+                .flex_none()
                 .px(px(padding))
                 .bg(colors.writer_surface_bg)
                 .child(content);
