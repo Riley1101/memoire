@@ -235,6 +235,14 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &NextVersion, window, cx| {
                 shell.step_version(true, window, cx);
             }))
+            .on_action(cx.listener(|shell, _: &PreviousWriting, window, cx| {
+                shell.close_palette(window, cx);
+                shell.step_writing(false, window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &NextWriting, window, cx| {
+                shell.close_palette(window, cx);
+                shell.step_writing(true, window, cx);
+            }))
             .on_action(cx.listener(|shell, _: &ToggleFocusMode, window, cx| {
                 let on = !shell.focus_mode;
                 shell.set_focus_mode(on, window, cx);

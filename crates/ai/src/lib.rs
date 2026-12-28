@@ -51,7 +51,8 @@ mod tools;
 pub mod usage;
 
 pub use event::{
-    AgentEvent, FixKind, MarginNote, MechanicalFix, NoteKind, Passage, Problem, Usage,
+    AgentEvent, FixKind, MarginNote, MechanicalFix, NoteKind, Passage, Problem, Step, StepEnd,
+    StepKind, Usage,
 };
 pub use mode::Mode;
 

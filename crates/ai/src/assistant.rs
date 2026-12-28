@@ -23,18 +23,20 @@
 //! What a run used is sent once, just before it ends ([`crate::usage`]). Where
 //! that is kept is opened when a run starts, not before.
 //!
-//! A reader that can recall has the library index brought up to date first.
+//! A reader that can recall has the library index brought up to date first. That,
+//! and which text it was given, are the first steps the writer is told of; the
+//! rest are its tools' ([`crate::tools`]).
 
 use crate::agents;
 use crate::context::{Turn, WritingContext, recent};
 use crate::error::AiError;
-use crate::event::{AgentEvent, Problem};
+use crate::event::{AgentEvent, Problem, StepEnd, StepKind};
 use crate::index::Index;
-use crate::local::{Failure, Local, Message};
+use crate::local::{Failure, Heard, Local, Message};
 use crate::mode::Mode;
 use crate::provider::{Engine, Settings};
 use crate::runtime::runtime;
-use crate::tools::ToolEnv;
+use crate::tools::{ToolEnv, ToolKind};
 use crate::usage::{self, Meter, Metered, UsageStore};
 use crate::{claude, codex_cli};
 use adk_rust::futures::StreamExt;
@@ -248,21 +250,50 @@ struct Ready {
 impl Job {
     async fn prepare(self) -> Ready {
         let mode = self.request.mode;
-        let index = match self.library.filter(|_| agents::toolbox(mode).recall) {
-            Some(library) => synced(library).await,
-            None => None,
+        let recalls = agents::reader(mode).tools.contains(&ToolKind::Recall);
+        let mut env = ToolEnv {
+            events: self.tx,
+            context: Arc::new(self.request.context),
+            index: None,
+            settings: self.settings,
+            meter: self.meter,
+            steps: Arc::default(),
         };
+        let worked = StepEnd {
+            worked: true,
+            ..StepEnd::default()
+        };
+        if !env.context.passage().trim().is_empty() {
+            let given = if env.context.selected() {
+                "the passage you selected"
+            } else {
+                "the text around your cursor"
+            };
+            let step = env.begin(StepKind::Page, given);
+            env.finish(step, worked.clone());
+        }
+        if let Some(library) = self.library.filter(|_| recalls) {
+            let step = env.begin(StepKind::Library, "");
+            let end = match synced(library).await {
+                Ok(index) => {
+                    env.index = Some(index);
+                    worked
+                }
+                Err(problem) => {
+                    eprintln!("The companion can't search the library: {problem}");
+                    StepEnd {
+                        detail: problem,
+                        ..StepEnd::default()
+                    }
+                }
+            };
+            env.finish(step, end);
+        }
         Ready {
             mode,
             message: self.request.message,
             earlier: recent(&self.request.earlier),
-            env: ToolEnv {
-                events: self.tx,
-                context: Arc::new(self.request.context),
-                index,
-                settings: self.settings,
-                meter: self.meter,
-            },
+            env,
             quiet: self.quiet,
         }
     }
@@ -280,18 +311,23 @@ impl Job {
         let message = Message {
             program,
             model: &model,
-            system: &agents::instruction(mode),
+            system: &agents::instruction(mode, &env),
             context: env.context.render(mode),
             earlier,
             text: message,
             quiet,
         };
         let author = agents::author(mode);
-        let tools = agents::tools(mode, env);
-        let heard = |text: &str| {
-            let _ = events.unbounded_send(AgentEvent::Text {
-                author: author.clone(),
-                delta: text.to_string(),
+        let tools = agents::tools(mode, &env);
+        let heard = |heard: Heard<'_>| {
+            let _ = events.unbounded_send(match heard {
+                Heard::Said(text) => AgentEvent::Text {
+                    author: author.clone(),
+                    delta: text.to_string(),
+                },
+                Heard::Thought(text) => AgentEvent::Thought {
+                    delta: text.to_string(),
+                },
             });
         };
         match local {
@@ -361,7 +397,13 @@ impl Job {
             let Some(content) = &event.llm_response.content else {
                 continue;
             };
-            for text in content.parts.iter().filter_map(|p| p.text()) {
+            for part in &content.parts {
+                if let Some(thought) = part.thinking_text().filter(|t| !t.is_empty()) {
+                    let _ = events.unbounded_send(AgentEvent::Thought {
+                        delta: thought.to_string(),
+                    });
+                }
+                let text = part.text().unwrap_or_default();
                 if !text.is_empty() {
                     let _ = events.unbounded_send(AgentEvent::Text {
                         author: event.author.clone(),
@@ -399,22 +441,20 @@ fn problem(error: &AdkError) -> Problem {
     }
 }
 
-async fn synced(library: Arc<Library>) -> Option<Arc<Index>> {
+async fn synced(library: Arc<Library>) -> std::result::Result<Arc<Index>, String> {
     let sync = tokio::task::spawn_blocking(move || library.synced());
-    let problem = match tokio::time::timeout(INDEXING, sync).await {
-        Ok(Ok(Ok(index))) => return Some(index),
-        Ok(Ok(Err(error))) => error.to_string(),
-        Ok(Err(error)) => error.to_string(),
-        Err(_) => "it is still being read".into(),
-    };
-    eprintln!("The companion can't search the library: {problem}");
-    None
+    match tokio::time::timeout(INDEXING, sync).await {
+        Ok(Ok(Ok(index))) => Ok(index),
+        Ok(Ok(Err(error))) => Err(error.to_string()),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(_) => Err("It is still being read".into()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::FixKind;
+    use crate::event::{FixKind, Step};
     use adk_rust::model::{ScriptedLlm, ScriptedResponse};
     use futures_executor::block_on;
     use serde_json::json;
@@ -437,7 +477,21 @@ mod tests {
         }
     }
 
-    fn collect(mut run: Run) -> Vec<AgentEvent> {
+    fn collect(run: Run) -> Vec<AgentEvent> {
+        let steps = |event: &AgentEvent| matches!(event, AgentEvent::Step(_));
+        let all = collect_all(run).into_iter();
+        all.filter(|event| !steps(event)).collect()
+    }
+
+    fn steps(events: &[AgentEvent]) -> Vec<&Step> {
+        let ended = events.iter().filter_map(|event| match event {
+            AgentEvent::Step(step) if step.end.is_some() => Some(step),
+            _ => None,
+        });
+        ended.collect()
+    }
+
+    fn collect_all(mut run: Run) -> Vec<AgentEvent> {
         block_on(async {
             let mut events = Vec::new();
             while let Some(event) = run.next().await {
@@ -540,12 +594,55 @@ mod tests {
                 ScriptedResponse::text("Done."),
             ],
         ));
-        let events = collect(Assistant::default().start(
+        let events = collect_all(Assistant::default().start(
             Ok(model),
             settings(),
             request(Mode::Proofread, "Proofread this."),
         ));
         assert!(!events.iter().any(|e| matches!(e, AgentEvent::Fix(_))));
+        let [page, fix] = steps(&events)[..] else {
+            panic!("{events:?}");
+        };
+        assert_eq!(page.kind, StepKind::Page);
+        assert_eq!(
+            (fix.kind, fix.about.as_str()),
+            (StepKind::Fix, "Nobody read it.")
+        );
+        let end = fix.end.as_ref().unwrap();
+        assert!(!end.worked && end.detail.contains("mechanical"));
+        let shown = serde_json::to_string(&steps(&events)).unwrap();
+        assert!(!shown.contains("century"), "the rewrite isn't shown");
+    }
+
+    #[test]
+    fn thoughts_are_kept_apart_from_the_reply() {
+        let answer = ScriptedResponse::response(adk_rust::LlmResponse {
+            content: Some(Content {
+                role: "model".into(),
+                parts: vec![
+                    Part::Thinking {
+                        thinking: "Whose is it?".into(),
+                        signature: None,
+                    },
+                    Part::Text {
+                        text: "Yours.".into(),
+                    },
+                ],
+            }),
+            turn_complete: true,
+            ..Default::default()
+        });
+        let model = Arc::new(ScriptedLlm::new("scripted", vec![answer]));
+        let assistant = Assistant::default();
+        let events = collect(assistant.start(Ok(model), settings(), request(Mode::Chat, "Hi")));
+        assert!(
+            matches!(
+                events.as_slice(),
+                [AgentEvent::Thought { delta: thought }, AgentEvent::Text { delta, .. }, AgentEvent::Done]
+                    if thought == "Whose is it?" && delta == "Yours."
+            ),
+            "{events:?}"
+        );
     }
 
     #[test]
@@ -605,18 +702,22 @@ mod tests {
             ],
         ));
         let assistant = Assistant::default().with_library(library, dir.path().join("ai.db"));
-        let events = collect(assistant.start(
+        let events = collect_all(assistant.start(
             Ok(model),
             settings(),
             request(Mode::Chat, "Where is the lighthouse?"),
         ));
-        assert!(
-            events.iter().any(|e| matches!(
-                e,
-                AgentEvent::Recall { passages, .. } if passages[0].writing == "Two.md"
-            )),
-            "{events:?}"
+        let [_, library, recall] = steps(&events)[..] else {
+            panic!("{events:?}");
+        };
+        assert_eq!(library.kind, StepKind::Library);
+        assert_eq!(
+            (recall.kind, recall.about.as_str()),
+            (StepKind::Recall, "lighthouse")
         );
+        let end = recall.end.as_ref().unwrap();
+        assert_eq!(end.detail, "1 passage");
+        assert_eq!(end.passages[0].writing, "Two.md");
     }
 
     #[test]
@@ -711,7 +812,14 @@ mod tests {
         let assistant = Assistant::default();
         let model = open_router("test", "scripted", Some(&url));
         let mut run = assistant.start(model, settings(), request(Mode::Chat, "Hi"));
-        let first = block_on(run.next());
+        let first = block_on(async {
+            loop {
+                let event = run.next().await;
+                if !matches!(event, Some(AgentEvent::Step(_))) {
+                    break event;
+                }
+            }
+        });
         assert!(matches!(first, Some(AgentEvent::Text { .. })), "{first:?}");
         drop(run);
         assert!(closed.recv_timeout(Duration::from_secs(5)).is_ok());

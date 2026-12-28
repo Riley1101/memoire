@@ -104,6 +104,29 @@ impl WritingContext {
         }
     }
 
+    pub fn shown(&self) -> String {
+        let cut = match &self.selection {
+            Some(s) if !s.text.trim().is_empty() => cut_end(&s.text, SELECTION_BUDGET),
+            _ => cut_middle(&self.window, WINDOW_BUDGET),
+        };
+        cut.trim_matches('…').to_string()
+    }
+
+    pub fn sheet(&self, name: &str) -> Option<&memoire_core::codex::Entity> {
+        let name = name.trim().to_lowercase();
+        let named = |other: &str| other.trim().to_lowercase() == name;
+        let by_name = self.sheets.iter().find(|sheet| named(&sheet.name));
+        by_name.or_else(|| {
+            let mut sheets = self.sheets.iter();
+            sheets.find(|sheet| sheet.aliases.iter().any(|alias| named(alias)))
+        })
+    }
+
+    pub fn selected(&self) -> bool {
+        let selection = self.selection.as_ref();
+        selection.is_some_and(|s| !s.text.trim().is_empty())
+    }
+
     pub fn as_written(&self, quote: &str) -> Option<String> {
         if quote.is_empty() {
             return None;

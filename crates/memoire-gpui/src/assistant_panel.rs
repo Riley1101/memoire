@@ -4,6 +4,9 @@
 //! each marked on the page. Nothing here writes into the writing but a fix the
 //! writer accepts.
 //!
+//! Each reply has a line that opens up to all that went into it
+//! (`assistant_panel/trail.rs`).
+//!
 //! What a reply cost shows under it while the pointer is on it; Settings adds
 //! them all up (`settings/usage.rs`).
 //!
@@ -28,6 +31,7 @@
 mod composer;
 mod found;
 mod talk;
+mod trail;
 
 use editor_core::Position;
 use gpui::{
@@ -52,6 +56,7 @@ use crate::toast::{self, Toast};
 use crate::ui::field::{FieldEvent, TextField};
 use crate::ui::{ButtonKind, Chrome, button, field_well};
 use talk::{Conversation, Item, Request, Topic};
+use trail::Trail;
 
 const NEAR_BOTTOM: f32 = 48.;
 

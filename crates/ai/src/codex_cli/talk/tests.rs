@@ -86,12 +86,20 @@ done
 
     fn say(&self, tools: Vec<Arc<dyn Tool>>, meter: &Meter) -> (Result<Ending, Failure>, String) {
         let mut heard = String::new();
-        let said = say(self.message(), tools, meter, |text| heard.push_str(text));
+        let said = say(self.message(), tools, meter, |said| note(&mut heard, said));
         (runtime().block_on(said), heard)
     }
 
     fn fails(&self) -> Problem {
         self.say(Vec::new(), &meter()).0.unwrap_err().problem
+    }
+}
+
+fn note(heard: &mut String, said: Heard<'_>) {
+    match said {
+        Heard::Said(text) => heard.push_str(text),
+        Heard::Thought(text) if text.trim().is_empty() => {}
+        Heard::Thought(text) => heard.push_str(&format!("({text})")),
     }
 }
 
@@ -134,6 +142,18 @@ fn it_streams_the_answer_and_counts_it_on_the_plan() {
         !told.contains(r#""model":"#),
         "the model is Codex's to pick"
     );
+}
+
+#[test]
+fn its_thinking_is_kept_apart_from_what_it_says() {
+    let thinking = r#"{"method":"item/reasoning/summaryPartAdded","params":{"itemId":"r","summaryIndex":0}}
+{"method":"item/reasoning/summaryTextDelta","params":{"itemId":"r","summaryIndex":0,"delta":"Greet them."}}"#;
+    let answers = format!("{thinking}\n{ANSWER}\n{USED}\n{DONE}");
+    let stand = Stand::new(PLAN, THREAD, &answers, "");
+    let (ending, heard) = stand.say(Vec::new(), &meter());
+    assert_eq!(ending.unwrap(), Ending::Answered("Hello.".into()));
+    assert_eq!(heard, "(Greet them.)Hello.");
+    assert!(stand.told().contains(r#""summary":"auto""#));
 }
 
 #[test]

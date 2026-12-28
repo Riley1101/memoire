@@ -190,6 +190,11 @@ impl Shell {
     }
 
     pub fn open_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = self.current_dir(cx);
+        self.export_folder(&dir, window, cx);
+    }
+
+    pub fn export_folder(&mut self, dir: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.content_dir.clone() else {
             return;
         };
@@ -200,10 +205,9 @@ impl Shell {
             }
         }
         let writing = self.open_name.clone();
-        let dir = self.current_dir(cx);
         let library = self.library.clone();
         let dialog =
-            cx.new(|cx| ExportDialog::new(root, writing.as_deref(), &dir, library, window, cx));
+            cx.new(|cx| ExportDialog::new(root, writing.as_deref(), dir, library, window, cx));
         let subscription = cx.subscribe_in(&dialog, window, |shell, _, event, window, cx| {
             let ExportEvent::Close = event;
             shell.close_export(window, cx);

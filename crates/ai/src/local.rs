@@ -369,6 +369,12 @@ impl Message<'_> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Heard<'a> {
+    Said(&'a str),
+    Thought(&'a str),
+}
+
 pub(crate) fn described(tool: &Arc<dyn Tool>) -> Value {
     let mut said = tool.declaration();
     let schema = match said["parameters"].take() {

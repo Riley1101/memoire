@@ -5,6 +5,14 @@
 //! on by the time the note arrives. The editor finds the quote near the
 //! selection and drops a note whose quote it can't find.
 //!
+//! A [`Step`] comes twice with the same `id`, when it starts and when it has
+//! ended: one for every tool the companion uses and for what is made ready
+//! before it answers. `about` is what it was done to (a name, a query, the words
+//! quoted). A fix that was turned back is told without its replacement, which
+//! may be a rewrite. [`AgentEvent::Thought`] is the model's own thinking, or a
+//! summary of it, from those that share it. Nothing checks it, so the UI keeps
+//! it out of sight until it's asked for.
+//!
 //! [`Usage`] comes once, just before the end: the whole run's tokens and what
 //! OpenRouter charged. `cached` is part of `input` and `reasoning` of `output`;
 //! `unpriced` counts the calls whose charge isn't known, which `cost` leaves out,
@@ -64,25 +72,47 @@ impl std::ops::AddAssign for Usage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum AgentEvent {
-    Text {
-        author: String,
-        delta: String,
-    },
+    Text { author: String, delta: String },
     Note(MarginNote),
-    Question {
-        text: String,
-    },
-    Recall {
-        query: String,
-        passages: Vec<Passage>,
-    },
+    Question { text: String },
+    Step(Step),
+    Thought { delta: String },
     Fix(MechanicalFix),
     Usage(Usage),
     Done,
-    Error {
-        message: String,
-        problem: Problem,
-    },
+    Error { message: String, problem: Problem },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StepKind {
+    Page,
+    Library,
+    Note,
+    Ask,
+    Fix,
+    Echoes,
+    Continuity,
+    Sheet,
+    Recall,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Step {
+    pub id: u32,
+    pub kind: StepKind,
+    pub about: String,
+    pub end: Option<StepEnd>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StepEnd {
+    pub worked: bool,
+    pub detail: String,
+    pub entry: Option<String>,
+    pub passages: Vec<Passage>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

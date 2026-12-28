@@ -1,11 +1,12 @@
 use super::found::progress;
 use super::talk::Reading;
+use super::trail::Mark;
 use super::*;
 use crate::local_ai::{self, LocalAi};
 use crate::store::Store;
 use gpui::{TestAppContext, VisualTestContext};
 use memoire_ai::local::Status;
-use memoire_ai::{FixKind, MarginNote, MechanicalFix, NoteKind};
+use memoire_ai::{FixKind, MarginNote, MechanicalFix, NoteKind, Step, StepEnd, StepKind};
 
 const TEXT: &str = "Their was a map.\n\nNobody read the map.";
 
@@ -85,6 +86,39 @@ fn note() -> AgentEvent {
     })
 }
 
+fn step(id: u32, kind: StepKind, about: &str, end: Option<StepEnd>) -> AgentEvent {
+    AgentEvent::Step(Step {
+        id,
+        kind,
+        about: about.into(),
+        end,
+    })
+}
+
+fn worked(detail: &str, passages: Vec<Passage>) -> Option<StepEnd> {
+    Some(StepEnd {
+        worked: true,
+        detail: detail.into(),
+        entry: None,
+        passages,
+    })
+}
+
+fn thought(delta: &str) -> AgentEvent {
+    AgentEvent::Thought {
+        delta: delta.into(),
+    }
+}
+
+fn trail(panel: &AssistantPanel) -> Trail {
+    let items = panel.conversations["One.md"].items.iter().rev();
+    let mut trails = items.filter_map(|item| match item {
+        Item::Trail(trail) => Some(trail.clone()),
+        _ => None,
+    });
+    trails.next().expect("there is a trail")
+}
+
 fn readings(panel: &AssistantPanel) -> Vec<Reading> {
     panel.conversations["One.md"]
         .items
@@ -110,10 +144,13 @@ fn a_reply_streams_into_one_piece_and_draws(cx: &mut TestAppContext) {
     };
     panel.update(cx, |panel, cx| {
         for event in [
-            AgentEvent::Recall {
-                query: "map".into(),
-                passages: vec![passage],
-            },
+            step(0, StepKind::Recall, "map", None),
+            step(
+                0,
+                StepKind::Recall,
+                "map",
+                worked("1 passage", vec![passage]),
+            ),
             text("\nOne "),
             text("slip."),
             AgentEvent::Done,
@@ -126,6 +163,98 @@ fn a_reply_streams_into_one_piece_and_draws(cx: &mut TestAppContext) {
         assert!(!panel.running());
     });
     cx.run_until_parked();
+}
+
+#[gpui::test]
+fn one_line_says_what_goes_on_and_a_click_opens_all_of_it(cx: &mut TestAppContext) {
+    let (panel, editor, _notes, cx) = open(cx);
+    start(&panel, &editor, Mode::Chat, cx);
+    let long = Passage {
+        writing: "Two.md".into(),
+        title: "Two".into(),
+        section: String::new(),
+        text: "The map again. ".repeat(100),
+        start_line: 1,
+        end_line: 1,
+    };
+    let going = |panel: &AssistantPanel| panel.conversations["One.md"].is_going(1);
+    panel.update(cx, |panel, cx| {
+        let mut hear = |event| panel.receive("One.md", event, cx);
+        hear(step(
+            0,
+            StepKind::Page,
+            "the text around your cursor",
+            worked("", vec![]),
+        ));
+        hear(thought("\n\nWhose "));
+        hear(thought("map?"));
+        hear(text("Let me look."));
+        hear(step(1, StepKind::Recall, "map", None));
+        assert_eq!(trail(panel).now(), "Searching your library for “map”…");
+        assert!(going(panel));
+        panel.receive(
+            "One.md",
+            step(1, StepKind::Recall, "map", worked("1 passage", vec![long])),
+            cx,
+        );
+        assert_eq!(trail(panel).now(), "Thinking…");
+        assert!(going(panel));
+        panel.receive("One.md", text("It's hers."), cx);
+        assert!(!going(panel), "the answer is coming");
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("trail-marks").is_none());
+    let line = cx.debug_bounds("trail-line").unwrap();
+    cx.simulate_click(line.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    let marks = cx.debug_bounds("trail-marks").expect("it is open");
+    let window = cx.update(|window, _| window.viewport_size());
+    assert!(marks.size.height > px(60.) && marks.right() <= window.width);
+    panel.update(cx, |panel, cx| {
+        panel.receive("One.md", AgentEvent::Done, cx);
+        let talk = &panel.conversations["One.md"];
+        assert_eq!(talk.items.len(), 3);
+        let said = "Let me look.\n\nIt's hers.";
+        assert_eq!(talk.items[2], Item::Text(said.into()));
+        assert_eq!(
+            talk.earlier()[0].answered,
+            said,
+            "only what it said goes back"
+        );
+        let trail = trail(panel);
+        assert_eq!(trail.summary(), "Searched your library");
+        assert_eq!(trail.marks[1], Mark::Thought("Whose map?".into()));
+
+        let saved = serde_json::to_string(&talk.saved()).unwrap();
+        assert!(!saved.contains("Whose map?"), "thinking isn't kept");
+        assert!(saved.contains("1 passage") && saved.len() < 2_000);
+    });
+}
+
+#[gpui::test]
+fn a_step_cut_short_says_so(cx: &mut TestAppContext) {
+    let (panel, editor, _notes, cx) = open(cx);
+    for mode in [Mode::Chat, Mode::Story] {
+        start(&panel, &editor, mode, cx);
+        panel.update(cx, |panel, cx| {
+            panel.receive("One.md", step(0, StepKind::Sheet, "Ilse", None), cx);
+            panel.stop(cx);
+            let Mark::Step(step) = &trail(panel).marks[0] else {
+                panic!("it's a step");
+            };
+            assert_eq!(super::trail::told(step), "Looked for a sheet for Ilse");
+            assert_eq!(step.end.as_ref().unwrap().detail, "Stopped");
+        });
+    }
+    let from = editor.read_with(cx, |editor, _| editor.passage_start(AROUND_CARET));
+    let mut talk = Conversation::default();
+    talk.ask(asked(Mode::Chat, "Whose map?"), from);
+    talk.receive(step(0, StepKind::Recall, "map", None));
+    let kept = Conversation::from_saved(talk.saved(), from);
+    assert_eq!(kept.items.last(), Some(&Item::Status("Stopped.".into())));
+    talk.receive(AgentEvent::Done);
+    let nothing = Item::Status("Nothing to add.".into());
+    assert_eq!(talk.items.last(), Some(&nothing));
 }
 
 #[gpui::test]
@@ -272,6 +401,11 @@ fn stopping_and_failing_end_the_run_and_nothing_runs_without_ai(cx: &mut TestApp
     });
     start(&panel, &editor, Mode::Proofread, cx);
     panel.update(cx, |panel, cx| {
+        panel.receive(
+            "One.md",
+            step(0, StepKind::Page, "it", worked("", vec![])),
+            cx,
+        );
         let error = AgentEvent::Error {
             message: "402".into(),
             problem: Problem::Credit,

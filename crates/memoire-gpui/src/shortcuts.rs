@@ -93,6 +93,8 @@ fn columns(screenplays: bool) -> [Vec<Section>; 3] {
                     act("Save", editor::Save),
                     act("Close", shell::CloseWriting),
                     act("Back to its folder", shell::GoBack),
+                    act("Previous in its binder", shell::PreviousWriting),
+                    act("Next in its binder", shell::NextWriting),
                     act("History", shell::ToggleHistory),
                     act("Previous version", shell::PreviousVersion),
                     act("Next version", shell::NextVersion),

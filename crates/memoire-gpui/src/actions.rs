@@ -30,5 +30,7 @@ actions!(
         ShowShortcuts,
         PreviousVersion,
         NextVersion,
+        PreviousWriting,
+        NextWriting,
     ]
 );

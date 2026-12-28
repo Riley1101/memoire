@@ -61,8 +61,16 @@ impl Stand {
             text: "Hi".into(),
             quiet,
         };
-        let said = say(message, Vec::new(), meter, |text| heard.push_str(text));
+        let said = say(message, Vec::new(), meter, |said| note(&mut heard, said));
         (runtime().block_on(said), heard)
+    }
+}
+
+fn note(heard: &mut String, said: Heard<'_>) {
+    match said {
+        Heard::Said(text) => heard.push_str(text),
+        Heard::Thought(text) if text.trim().is_empty() => {}
+        Heard::Thought(text) => heard.push_str(&format!("({text})")),
     }
 }
 
@@ -87,9 +95,21 @@ fn it_streams_the_answer_and_counts_it_on_the_plan() {
         "--strict-mcp-config",
         "--no-session-persistence",
         "--setting-sources  ",
+        "showThinkingSummaries",
     ] {
         assert!(started.contains(switch), "{switch}: {started}");
     }
+}
+
+#[test]
+fn its_thinking_is_kept_apart_from_what_it_says() {
+    let thinking = r#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"thinking"}}}
+{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"Greet them."}}}
+{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"signature_delta","signature":"x"}}}"#;
+    let stand = Stand::new(&format!("{INIT}\n{thinking}\n{ANSWER}"));
+    let (ending, heard) = stand.say(Vec::new());
+    assert_eq!(ending.unwrap(), Ending::Answered("Hello.".into()));
+    assert_eq!(heard, "(Greet them.)Hello.");
 }
 
 #[test]

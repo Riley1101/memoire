@@ -180,6 +180,29 @@ impl Shell {
         true
     }
 
+    fn step_writing(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.open_name.clone() else {
+            return;
+        };
+        let Some(binder) = memoire_core::name::binder(&name) else {
+            return;
+        };
+        let outline = self.library.outline(binder);
+        if let Some(to) = crate::manuscript::neighbour(&outline, &name, forward) {
+            self.open_named(to, window, cx);
+        }
+    }
+
+    fn sync_binder(&self, cx: &mut Context<Self>) {
+        let (Some(screen), Some(name)) = (&self.writing, &self.open_name) else {
+            return;
+        };
+        let outline = memoire_core::name::binder(name)
+            .map(|binder| self.library.outline(binder))
+            .unwrap_or_default();
+        screen.update(cx, |screen, cx| screen.set_binder(outline, cx));
+    }
+
     fn show_writing(
         &mut self,
         path: PathBuf,
@@ -269,6 +292,7 @@ impl Shell {
         cx.update_global::<Store, _>(|store, _| store.set(key::LAST_WRITING, name));
         self.refresh_history(cx);
         self.sync_toolbar(cx);
+        self.sync_binder(cx);
         cx.notify();
     }
 

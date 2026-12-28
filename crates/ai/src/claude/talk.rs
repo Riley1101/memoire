@@ -6,6 +6,10 @@
 //! or `CLAUDE.md`, in an empty folder, and keeps no transcript. What it says it
 //! can use is checked before its answer is: anything but the companion's tools
 //! ends the talk.
+//!
+//! Its thinking comes empty unless it's asked for ([`SHARE_THINKING`]), and then
+//! as a summary. It is asked with a setting, as a version too old to know one
+//! passes over it, where an unknown switch would stop it.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -23,8 +27,10 @@ use super::desk::{Desk, NAME};
 use crate::agents::MAX_TURNS;
 use crate::error::AiError;
 use crate::event::{Problem, Usage};
-use crate::local::{self, ASKED, Ending, Failure, Local, Message};
+use crate::local::{self, ASKED, Ending, Failure, Heard, Local, Message};
 use crate::usage::{Call, Meter, PLAN};
+
+const SHARE_THINKING: &str = r#"{"showThinkingSummaries":true}"#;
 
 fn stopped(what: impl std::fmt::Display) -> Failure {
     Failure::stopped(Local::Claude, what)
@@ -65,6 +71,7 @@ impl Live {
             .args(["--max-turns", &MAX_TURNS.to_string()])
             .args(["--tools", "", "--restricted", "--disable-slash-commands"])
             .args(["--setting-sources", "", "--no-session-persistence"])
+            .args(["--settings", SHARE_THINKING])
             .args(["--permission-prompts", "none", "--strict-mcp-config"])
             .arg("--mcp-config")
             .arg(room.path().join("tools.json"))
@@ -98,7 +105,7 @@ impl Live {
         text: &str,
         quiet: Duration,
         meter: &Meter,
-        mut heard: impl FnMut(&str),
+        mut heard: impl FnMut(Heard<'_>),
     ) -> Result<Ending, Failure> {
         let message = json!({ "type": "user", "message": { "role": "user", "content": text } });
         let sent = async {
@@ -167,7 +174,7 @@ impl Reply {
         &mut self,
         event: &Value,
         meter: &Meter,
-        heard: &mut impl FnMut(&str),
+        heard: &mut impl FnMut(Heard<'_>),
     ) -> Result<Option<Ending>, Failure> {
         if event["parent_tool_use_id"].is_string() {
             return Ok(None);
@@ -207,16 +214,25 @@ impl Reply {
         Ok(())
     }
 
-    fn stream(&mut self, event: &Value, meter: &Meter, heard: &mut impl FnMut(&str)) {
+    fn stream(&mut self, event: &Value, meter: &Meter, heard: &mut impl FnMut(Heard<'_>)) {
         match event["type"].as_str().unwrap_or_default() {
             "message_start" => self.call = Some(meter.call(&self.label)),
             "content_block_start" if event["content_block"]["type"] == "text" && self.spoke => {
-                heard("\n\n");
+                heard(Heard::Said("\n\n"));
+            }
+            "content_block_start" if event["content_block"]["type"] == "thinking" => {
+                heard(Heard::Thought("\n\n"));
             }
             "content_block_delta" => {
+                if let Some(text) = event["delta"]["thinking"]
+                    .as_str()
+                    .filter(|t| !t.is_empty())
+                {
+                    heard(Heard::Thought(text));
+                }
                 if let Some(text) = event["delta"]["text"].as_str().filter(|t| !t.is_empty()) {
                     self.spoke = true;
-                    heard(text);
+                    heard(Heard::Said(text));
                 }
             }
             "message_delta" => {
@@ -281,7 +297,7 @@ pub(crate) async fn say(
     message: Message<'_>,
     tools: Vec<Arc<dyn Tool>>,
     meter: &Meter,
-    heard: impl FnMut(&str),
+    heard: impl FnMut(Heard<'_>),
 ) -> Result<Ending, Failure> {
     let text = message.whole();
     let mut live = Live::open(message.program, message.model, message.system, tools).await?;

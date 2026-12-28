@@ -156,13 +156,17 @@ impl Library {
         self.writings.iter().find(|w| w.name == name)
     }
 
-    pub fn children(&self, dir: &str) -> (Vec<&str>, Vec<&Writing>) {
-        let entries = crate::manuscript::outline(
+    pub fn outline(&self, dir: &str) -> Vec<crate::manuscript::Entry> {
+        crate::manuscript::outline(
             self.writings.iter().map(|w| w.name.as_str()),
             self.folders.iter().map(String::as_str),
             dir,
             |name| self.find(name).and_then(|w| w.order.clone()),
-        );
+        )
+    }
+
+    pub fn children(&self, dir: &str) -> (Vec<&str>, Vec<&Writing>) {
+        let entries = self.outline(dir);
         let mut folders = Vec::new();
         let mut writings = Vec::new();
         for entry in entries.iter().filter(|e| e.depth == 1) {

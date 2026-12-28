@@ -5,6 +5,10 @@
 //! restart ([`Saved`]), with passages cut to what is shown of them. A part that
 //! can't be read back is said to be missing, and the rest is kept. The notes
 //! themselves are the writing's (`open_notes.rs`).
+//!
+//! All that went into a reply is one [`Trail`], right after the question. Passages
+//! found have their place in it; [`Item::Recall`] is only read back, from talks
+//! kept before there was one.
 
 use super::*;
 use crate::spent;
@@ -70,6 +74,7 @@ pub(super) enum Item {
     Question(String),
     Reading(Reading),
     Recall(String, Vec<Passage>),
+    Trail(Trail),
     Status(String),
     Failed(Problem, String),
 }
@@ -102,6 +107,13 @@ fn readable<'de, T: DeserializeOwned, D: Deserializer<'de>>(
         .collect())
 }
 
+fn unanswered(items: &[Item]) -> bool {
+    matches!(
+        items,
+        [.., Item::Asked(_)] | [.., Item::Asked(_), Item::Trail(_)]
+    )
+}
+
 #[derive(Default)]
 pub(super) struct Conversation {
     pub items: Vec<Item>,
@@ -112,6 +124,7 @@ pub(super) struct Conversation {
     turn: i64,
     from: Option<Position>,
     used: Option<Usage>,
+    broken_off: bool,
     costs: Vec<(usize, Usage)>,
 }
 
@@ -124,11 +137,15 @@ impl Conversation {
             .map_or(0, |(at, _)| at);
         let mut items = self.items[start..].to_vec();
         for item in &mut items {
-            if let Item::Recall(_, passages) = item {
-                for passage in passages {
-                    let end = passage.text.floor_char_boundary(KEPT_PASSAGE);
-                    passage.text.truncate(end);
+            match item {
+                Item::Recall(_, passages) => {
+                    for passage in passages {
+                        let end = passage.text.floor_char_boundary(KEPT_PASSAGE);
+                        passage.text.truncate(end);
+                    }
                 }
+                Item::Trail(trail) => trail.kept(KEPT_PASSAGE),
+                _ => {}
             }
         }
         let costs = self.costs.iter();
@@ -146,7 +163,12 @@ impl Conversation {
 
     pub fn from_saved(saved: Saved, from: Position) -> Self {
         let mut items = saved.items;
-        if matches!(items.last(), Some(Item::Asked(_))) {
+        for item in &mut items {
+            if let Item::Trail(trail) = item {
+                trail.close();
+            }
+        }
+        if unanswered(&items) {
             items.push(Item::Status(STOPPED.into()));
         }
         let last = items.iter().rev().find_map(|item| match item {
@@ -198,6 +220,7 @@ impl Conversation {
         self.from = Some(from);
         self.last = Some(request.clone());
         self.used = None;
+        self.broken_off = false;
         let mode = request.mode;
         self.items.push(Item::Asked(request));
         if mode != Mode::Chat {
@@ -213,6 +236,44 @@ impl Conversation {
             known: 0,
             finished: false,
         }));
+    }
+
+    fn trail(&mut self) -> &mut Trail {
+        let asked = |item: &Item| matches!(item, Item::Asked(_));
+        let turn = self.items.iter().rposition(asked).unwrap_or(0);
+        let trail = |item: &Item| matches!(item, Item::Trail(_));
+        let at = match self.items[turn..].iter().position(trail) {
+            Some(at) => turn + at,
+            None => {
+                self.items.push(Item::Trail(Trail::default()));
+                self.items.len() - 1
+            }
+        };
+        match &mut self.items[at] {
+            Item::Trail(trail) => trail,
+            _ => unreachable!("it was just found or added"),
+        }
+    }
+
+    fn close_trail(&mut self) {
+        if let Some(Item::Trail(trail)) = self
+            .items
+            .iter_mut()
+            .rev()
+            .take_while(|item| !matches!(item, Item::Asked(_)))
+            .find(|item| matches!(item, Item::Trail(_)))
+        {
+            trail.close();
+        }
+    }
+
+    pub fn is_going(&self, trail: usize) -> bool {
+        let Some(after) = self.items.get(trail + 1..) else {
+            return false;
+        };
+        let speaking = !self.broken_off && matches!(after.last(), Some(Item::Text(_)));
+        let asked = |item: &Item| matches!(item, Item::Asked(_));
+        self.running.is_some() && !speaking && !after.iter().any(asked)
     }
 
     fn reading(&mut self, id: i64) -> Option<&mut Reading> {
@@ -232,11 +293,29 @@ impl Conversation {
 
     pub fn receive(&mut self, event: AgentEvent) -> Option<Left> {
         match event {
-            AgentEvent::Text { delta, .. } => match self.items.last_mut() {
-                Some(Item::Text(text)) => text.push_str(&delta),
-                _ if delta.trim().is_empty() => {}
-                _ => self.items.push(Item::Text(delta.trim_start().into())),
-            },
+            AgentEvent::Text { delta, .. } => {
+                let blank = delta.trim().is_empty();
+                match self.items.last_mut() {
+                    Some(Item::Text(text)) => {
+                        let apart = |c: char| c.is_whitespace();
+                        if self.broken_off && !text.ends_with(apart) && !delta.starts_with(apart) {
+                            text.push_str("\n\n");
+                        }
+                        text.push_str(&delta);
+                    }
+                    _ if blank => {}
+                    _ => self.items.push(Item::Text(delta.trim_start().into())),
+                }
+                self.broken_off &= blank;
+            }
+            AgentEvent::Thought { delta } => {
+                self.broken_off |= !delta.trim().is_empty();
+                self.trail().think(&delta);
+            }
+            AgentEvent::Step(step) => {
+                self.broken_off = true;
+                self.trail().step(step);
+            }
             AgentEvent::Note(note) => return self.leave(Remark::Note(note)),
             AgentEvent::Fix(fix) => return self.leave(Remark::Fix(fix)),
             AgentEvent::Question { text } => {
@@ -245,16 +324,14 @@ impl Conversation {
                 }
                 self.items.push(Item::Question(text));
             }
-            AgentEvent::Recall { query, passages } => {
-                self.items.push(Item::Recall(query, passages));
-            }
             AgentEvent::Usage(used) => self.used = Some(used),
             AgentEvent::Done => {
                 self.running = None;
                 if let Some(reading) = self.reading(self.turn) {
                     reading.finished = true;
                 }
-                if matches!(self.items.last(), Some(Item::Asked(_))) {
+                self.close_trail();
+                if unanswered(&self.items) {
                     self.items.push(Item::Status("Nothing to add.".into()));
                 }
                 self.settle();
@@ -283,10 +360,11 @@ impl Conversation {
 
     pub fn fail(&mut self, problem: Problem, message: String) {
         self.running = None;
-        let empty = |item: &Item| matches!(item, Item::Reading(r) if r.found + r.known == 0);
-        if self.items.last().is_some_and(empty) {
-            self.items.pop();
-        }
+        self.close_trail();
+        let turn = self.turn;
+        self.items.retain(
+            |item| !matches!(item, Item::Reading(r) if r.id == turn && r.found + r.known == 0),
+        );
         self.items.push(Item::Failed(problem, message));
         self.settle();
     }
@@ -305,8 +383,11 @@ impl Conversation {
     }
 
     pub fn stop(&mut self) {
-        if self.running.take().is_some() && self.reading(self.turn).is_none() {
-            self.items.push(Item::Status(STOPPED.into()));
+        if self.running.take().is_some() {
+            self.close_trail();
+            if self.reading(self.turn).is_none() {
+                self.items.push(Item::Status(STOPPED.into()));
+            }
         }
     }
 }
@@ -405,6 +486,10 @@ impl AssistantPanel {
             Item::Status(status) => text(status).text_color(muted).into_any_element(),
             Item::Question(question) => card(i, theme).child(question.clone()).into_any_element(),
             Item::Reading(_) => div().into_any_element(),
+            Item::Trail(trail) => {
+                let going = self.conversation().is_some_and(|c| c.is_going(i));
+                Self::render_trail(i, trail, going, theme, cx)
+            }
             Item::Failed(problem, message) => {
                 self.render_failed(*problem, message, last, theme, cx)
             }
@@ -421,30 +506,43 @@ impl AssistantPanel {
                     .text_color(muted),
                 )
                 .children(passages.iter().enumerate().map(|(n, passage)| {
-                    let writing = passage.writing.clone();
-                    let place = match passage.section.as_str() {
-                        "" => passage.title.clone(),
-                        section => format!("{} · {section}", passage.title),
-                    };
-                    card(SharedString::from(format!("recall-{i}-{n}")), theme)
-                        .cursor_pointer()
-                        .child(
-                            div()
-                                .text_size(theme.companion_px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(place),
-                        )
-                        .child(div().text_color(muted).child(preview(&passage.text)))
-                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                            cx.emit(if memoire_core::codex::is_codex_name(&writing) {
-                                AssistantEvent::OpenEntry(writing.clone())
-                            } else {
-                                AssistantEvent::OpenWriting(writing.clone())
-                            });
-                        }))
+                    Self::render_passage(format!("recall-{i}-{n}"), passage, theme, cx)
                 }))
                 .into_any_element(),
         }
+    }
+
+    pub(super) fn render_passage(
+        id: String,
+        passage: &Passage,
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let writing = passage.writing.clone();
+        let place = match passage.section.as_str() {
+            "" => passage.title.clone(),
+            section => format!("{} · {section}", passage.title),
+        };
+        card(SharedString::from(id), theme)
+            .cursor_pointer()
+            .child(
+                div()
+                    .text_size(theme.companion_px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(place),
+            )
+            .child(
+                div()
+                    .text_color(theme.colors().muted_foreground)
+                    .child(preview(&passage.text)),
+            )
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                cx.emit(if memoire_core::codex::is_codex_name(&writing) {
+                    AssistantEvent::OpenEntry(writing.clone())
+                } else {
+                    AssistantEvent::OpenWriting(writing.clone())
+                });
+            }))
     }
 
     fn render_asked(request: &Request, theme: &Theme) -> AnyElement {

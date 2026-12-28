@@ -21,7 +21,7 @@ use super::{Account, Link, account};
 use crate::agents::MAX_TURNS;
 use crate::error::AiError;
 use crate::event::{Problem, Usage};
-use crate::local::{self, ASKED, Ending, Failure, Local, Message};
+use crate::local::{self, ASKED, Ending, Failure, Heard, Local, Message};
 use crate::usage::{CODEX_PLAN, Call, Meter};
 
 const TRIES: u32 = 6;
@@ -151,7 +151,7 @@ impl<'a> Reply<'a> {
     fn hear(
         &mut self,
         event: &Value,
-        heard: &mut impl FnMut(&str),
+        heard: &mut impl FnMut(Heard<'_>),
     ) -> Result<Option<Ending>, Failure> {
         let params = &event["params"];
         match event["method"].as_str().unwrap_or_default() {
@@ -169,11 +169,15 @@ impl<'a> Reply<'a> {
                 }
                 if self.speaking != id {
                     if !self.speaking.is_empty() {
-                        heard("\n\n");
+                        heard(Heard::Said("\n\n"));
                     }
                     self.speaking = id.to_string();
                 }
-                heard(text);
+                heard(Heard::Said(text));
+            }
+            "item/reasoning/summaryPartAdded" => heard(Heard::Thought("\n\n")),
+            "item/reasoning/summaryTextDelta" => {
+                heard(Heard::Thought(params["delta"].as_str().unwrap_or_default()));
             }
             "item/completed" if params["item"]["type"] == "agentMessage" => {
                 self.said = params["item"]["text"]
@@ -229,7 +233,7 @@ pub(crate) async fn say(
     message: Message<'_>,
     tools: Vec<Arc<dyn Tool>>,
     meter: &Meter,
-    mut heard: impl FnMut(&str),
+    mut heard: impl FnMut(Heard<'_>),
 ) -> Result<Ending, Failure> {
     let mut link = Link::open(message.program).await.map_err(unheard)?;
     let said = link.request("account/read", json!({})).await;
@@ -259,6 +263,7 @@ pub(crate) async fn say(
     let turn = json!({
         "threadId": thread["thread"]["id"],
         "input": [{ "type": "text", "text": message.whole(), "text_elements": [] }],
+        "summary": "auto",
     });
     let turn = link.ask("turn/start", turn).await.map_err(unheard)?;
 

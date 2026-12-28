@@ -70,6 +70,8 @@ pub fn bind(cx: &mut App) {
             ("cmd-alt-shift-h", "ctrl-alt-shift-h", shell::ToggleHistory),
             ("cmd-alt-z", "ctrl-alt-z", shell::PreviousVersion),
             ("cmd-alt-shift-z", "ctrl-alt-shift-z", shell::NextVersion),
+            ("cmd-alt-up", "ctrl-pageup", shell::PreviousWriting),
+            ("cmd-alt-down", "ctrl-pagedown", shell::NextWriting),
             ("cmd-shift-o", "ctrl-shift-o", shell::ToggleScene),
             ("cmd-.", "ctrl-.", shell::ToggleFocusMode),
             ("cmd-shift-e", "ctrl-shift-e", shell::Export),

@@ -133,7 +133,7 @@ pub struct Continuity {
 pub fn continuity_message(entities: &[Entity], scene: &str) -> String {
     let sheets = entities
         .iter()
-        .map(|e| render_for_model(e, true))
+        .map(full_sheet)
         .collect::<Vec<_>>()
         .join("\n\n");
     let (_, body) = split_front_matter(scene);
@@ -146,6 +146,10 @@ pub fn continuity_message(entities: &[Entity], scene: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n\n");
     format!("<sheets>\n{sheets}\n</sheets>\n\n<scene>\n{paragraphs}\n</scene>")
+}
+
+pub fn full_sheet(entity: &Entity) -> String {
+    render_for_model(entity, true)
 }
 
 pub(super) fn attr(value: &str) -> String {

@@ -441,6 +441,7 @@ impl Shell {
         if let Some(Page::Codex { screen: codex, .. }) = &self.page {
             codex.update(cx, |codex, cx| codex.set_library(library, cx));
         }
+        self.sync_binder(cx);
         cx.notify();
     }
 }

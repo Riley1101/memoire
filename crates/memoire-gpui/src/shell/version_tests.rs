@@ -153,3 +153,107 @@ fn in_a_small_window_the_library_does_not_cover_a_writing(cx: &mut TestAppContex
     shell.update_in(cx, Shell::toggle_library);
     assert!(covers(cx));
 }
+
+#[gpui::test]
+fn the_title_lists_its_binder_and_steps_through_it(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("Novel/Part 2")).unwrap();
+    for name in ["Novel/A.md", "Novel/B.md", "Novel/Part 2/C.md"] {
+        std::fs::write(dir.path().join(name), "Mine.").unwrap();
+    }
+    let (path, shell, cx) = shell_on(dir.path(), cx);
+    cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+    open(&shell, &path, cx);
+    assert!(
+        cx.debug_bounds("binder-title").is_none(),
+        "it is in no binder"
+    );
+
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_named("Novel/A.md", window, cx)
+    });
+    cx.run_until_parked();
+    let is_open = |name: &str, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.open_name.as_deref(), Some(name));
+        });
+    };
+    cx.simulate_input("Kept ");
+    let title = cx.debug_bounds("binder-title").unwrap().center();
+    cx.simulate_click(title, gpui::Modifiers::none());
+    let row = cx.debug_bounds("binder-writing-1").unwrap().center();
+    cx.simulate_click(row, gpui::Modifiers::none());
+    cx.run_until_parked();
+    is_open("Novel/B.md", cx);
+    let left = std::fs::read_to_string(dir.path().join("Novel/A.md")).unwrap();
+    assert_eq!(left.trim(), "Kept Mine.");
+    assert!(cx.debug_bounds("binder-writing-1").is_none());
+
+    cx.dispatch_action(NextWriting);
+    is_open("Novel/Part 2/C.md", cx);
+    cx.dispatch_action(NextWriting);
+    is_open("Novel/Part 2/C.md", cx);
+    cx.dispatch_action(PreviousWriting);
+    is_open("Novel/B.md", cx);
+
+    let title = cx.debug_bounds("binder-title").unwrap().center();
+    cx.simulate_click(title, gpui::Modifiers::none());
+    assert!(cx.debug_bounds("binder-writing-1").is_some());
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("binder-writing-1").is_none());
+}
+
+#[gpui::test]
+fn a_right_click_on_the_space_around_the_tiles_makes_and_exports_there(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("Novel")).unwrap();
+    let (_, shell, cx) = shell_on(dir.path(), cx);
+    cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+    let show = |binder: Option<&str>, cx: &mut VisualTestContext| {
+        let binder = binder.map(str::to_string);
+        shell.update_in(cx, |shell, window, cx| shell.go_home(binder, window, cx));
+        cx.run_until_parked();
+    };
+    let right_click = |cx: &mut VisualTestContext| {
+        let space = cx.debug_bounds("home-space").unwrap();
+        let at = space.bottom_right() - gpui::point(px(300.), px(300.));
+        cx.simulate_mouse_down(at, MouseButton::Right, gpui::Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Right, gpui::Modifiers::none());
+    };
+    let pick = |item: &'static str, cx: &mut VisualTestContext| {
+        right_click(cx);
+        let at = cx.debug_bounds(item).unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(item).is_none(), "the menu closes");
+    };
+
+    show(None, cx);
+    right_click(cx);
+    assert!(cx.debug_bounds("space-Import…").is_some());
+    assert!(cx.debug_bounds("space-Export…").is_none());
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("space-Import…").is_none());
+    pick("space-New binder", cx);
+    assert!(dir.path().join("New binder").is_dir());
+
+    show(Some("Novel"), cx);
+    pick("space-New folder", cx);
+    assert!(dir.path().join("Novel/New folder").is_dir());
+    show(Some("Novel"), cx);
+    pick("space-Export…", cx);
+    shell.update_in(cx, |shell, window, cx| {
+        assert!(shell.export.is_some());
+        shell.close_export(window, cx);
+    });
+    pick("space-Import…", cx);
+    shell.update_in(cx, |shell, window, cx| {
+        assert!(shell.import.is_some());
+        shell.close_import(window, cx);
+    });
+    pick("space-New writing", cx);
+    assert!(dir.path().join("Novel/Untitled.md").is_file());
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(shell.open_name.as_deref(), Some("Novel/Untitled.md"));
+    });
+}

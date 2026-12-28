@@ -104,6 +104,17 @@ fn walk(
     }
 }
 
+pub fn neighbour<'a>(outline: &'a [Entry], name: &str, forward: bool) -> Option<&'a str> {
+    let writings: Vec<&str> = outline
+        .iter()
+        .filter(|entry| !entry.folder)
+        .map(|entry| entry.path.as_str())
+        .collect();
+    let at = writings.iter().position(|path| *path == name)?;
+    let to = if forward { at + 1 } else { at.checked_sub(1)? };
+    writings.get(to).copied()
+}
+
 pub fn is_excluded(path: &str, excluded: &HashSet<String>) -> bool {
     if excluded.is_empty() {
         return false;
@@ -169,6 +180,22 @@ mod tests {
         outline(writings, folders, "Novel", |name| {
             (name == "Novel/Part 2/B.md").then(|| "10".to_string())
         })
+    }
+
+    #[test]
+    fn the_next_writing_may_be_in_another_folder() {
+        let outline = sample();
+        let next = |name| neighbour(&outline, name, true);
+        let previous = |name| neighbour(&outline, name, false);
+        assert_eq!(next("Novel/Intro.md"), Some("Novel/Part 2/B.md"));
+        assert_eq!(
+            next("Novel/Part 2/Scene.md"),
+            Some("Novel/Part 10/Scene.md")
+        );
+        assert_eq!(next("Novel/Part 10/Scene.md"), None);
+        assert_eq!(previous("Novel/Part 2/B.md"), Some("Novel/Intro.md"));
+        assert_eq!(previous("Novel/Intro.md"), None);
+        assert_eq!(next("Other/Elsewhere.md"), None);
     }
 
     #[test]
