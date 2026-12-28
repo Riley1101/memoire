@@ -2112,7 +2112,7 @@ dependencies = [
 
 [[package]]
 name = "editor-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "pulldown-cmark",
  "serde",
@@ -4839,7 +4839,7 @@ dependencies = [
 
 [[package]]
 name = "memoire-ai"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "adk-rust",
  "futures-channel",
@@ -4861,7 +4861,7 @@ dependencies = [
 
 [[package]]
 name = "memoire-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "aho-corasick",
  "base64 0.22.1",
@@ -4898,7 +4898,7 @@ dependencies = [
 
 [[package]]
 name = "memoire-gpui"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "arboard",
@@ -4934,7 +4934,7 @@ dependencies = [
 
 [[package]]
 name = "memoire-web"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "futures-channel",
  "gpui",

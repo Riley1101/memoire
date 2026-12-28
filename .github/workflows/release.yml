@@ -157,7 +157,7 @@ jobs:
       # A release is built only from code whose tests pass on its platform.
       - name: test
         if: matrix.target != 'x86_64-apple-darwin'
-        run: cargo test --locked -p memoire-gpui -p editor-core -p memoire-core --target ${{ matrix.target }}
+        run: cargo test --locked -p memoire-gpui -p editor-core -p memoire-core -p memoire-ai --target ${{ matrix.target }}
 
       - name: build
         run: cargo build --release --locked -p memoire-gpui --target ${{ matrix.target }}

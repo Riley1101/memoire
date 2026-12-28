@@ -138,6 +138,10 @@ pub async fn fetch_github_user(token: &str) -> Result<GitHubUser, GitError> {
         .send()
         .await?;
 
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(GitError::Unauthorized);
+    }
+
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();

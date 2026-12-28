@@ -66,6 +66,9 @@ pub enum GitError {
     #[error("Not signed in to GitHub.")]
     NotSignedIn,
 
+    #[error("Your GitHub sign-in has expired or was revoked. Sign in again.")]
+    Unauthorized,
+
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
