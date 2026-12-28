@@ -27,6 +27,7 @@ pub struct PdfLayout<'a> {
     pub toc_depth: Option<usize>,
     pub running_head: Option<String>,
     pub front: &'a str,
+    pub screenplay: bool,
 }
 
 pub(crate) fn escape_text(text: &str) -> String {
@@ -97,6 +98,7 @@ pub(crate) fn events_to_typst(events: Vec<Event<'_>>, pictures: &mut Pictures) -
     let mut buffers: Vec<String> = vec![String::new()];
     let mut tables: Vec<(usize, Vec<String>)> = Vec::new();
     let mut code_block: Option<String> = None;
+    let mut script = false;
     let mut discarding = 0usize;
     let mut picture: Option<Picture> = None;
 
@@ -120,6 +122,10 @@ pub(crate) fn events_to_typst(events: Vec<Event<'_>>, pictures: &mut Pictures) -
                 Event::Text(text) => code.push_str(&text),
                 Event::End(TagEnd::CodeBlock) => {
                     let code = code_block.take().unwrap_or_default();
+                    if script {
+                        out!().push_str(&crate::export::screenplay::to_typst(&code));
+                        continue;
+                    }
                     out!().push_str(&format!(
                         "#raw(block: true, {})\n\n",
                         string_literal(code.trim_end_matches('\n'))
@@ -156,7 +162,10 @@ pub(crate) fn events_to_typst(events: Vec<Event<'_>>, pictures: &mut Pictures) -
                 Tag::BlockQuote(_) => {
                     out!().push_str("#quote(block: true)[");
                 }
-                Tag::CodeBlock(_) => code_block = Some(String::new()),
+                Tag::CodeBlock(_) => {
+                    script = crate::export::screenplay::is_fence(&tag);
+                    code_block = Some(String::new());
+                }
                 Tag::List(start) => match start {
                     Some(n) => out!().push_str(&format!("#enum(start: {n}, ")),
                     None => out!().push_str("#list("),
@@ -261,7 +270,59 @@ fn picture_markup(picture: &Picture, alt: &str, pictures: &mut Pictures) -> Opti
     ))
 }
 
+fn script_preamble(layout: &PdfLayout) -> String {
+    let (paper, right) = match layout.page_size {
+        PageSize::A4 => ("a4", "54.7pt"),
+        PageSize::Letter => ("us-letter", "71.5pt"),
+    };
+    let chapter_break = if layout.chapter_page_breaks {
+        "pagebreak(weak: true)"
+    } else {
+        "none"
+    };
+    let mut out = format!(
+        r#"#set document(title: {title}, author: {author})
+#set page(paper: "{paper}", margin: (left: 1.5in, right: {right}, top: 1in, bottom: 71.5pt), header-ascent: 24pt, header: context {{
+  let start = query(<script-start>)
+  let page = if start.len() == 0 {{ 0 }} else {{ here().page() - start.first().location().page() + 1 }}
+  if page > 1 {{ align(right, script-text[#page.]) }}
+}})
+#set text(lang: {lang})
+#show: script-text
+#let script-title(body) = block(above: 24pt, below: 12pt, width: 100%, sticky: true, align(center, text(size: 12pt, weight: "regular", underline(upper(body)))))
+#show heading: it => script-title(it.body)
+#show heading.where(level: 1): it => {{
+  {chapter_break}
+  script-title(it.body)
+}}
+"#,
+        title = string_literal(layout.title),
+        author = string_literal(layout.author),
+        lang = string_literal(layout.lang),
+    );
+    let (title, author) = (layout.title.trim(), layout.author.trim());
+    if !title.is_empty() {
+        out.push_str(&format!(
+            "#page(header: none)[#v(2.5in)#align(center)[#underline(upper[{}])",
+            escape_text(title)
+        ));
+        if !author.is_empty() {
+            out.push_str(&format!(
+                "#v(48pt)Written by#v(12pt){}",
+                escape_text(author)
+            ));
+        }
+        out.push_str("]]\n");
+    }
+    out.push_str(layout.front);
+    out.push_str("#metadata(none)<script-start>\n\n");
+    out
+}
+
 fn preamble(layout: &PdfLayout) -> String {
+    if layout.screenplay {
+        return script_preamble(layout);
+    }
     let paper = match layout.page_size {
         PageSize::A4 => "a4",
         PageSize::Letter => "us-letter",
@@ -308,7 +369,6 @@ fn preamble(layout: &PdfLayout) -> String {
   align(center, text(size: 1.9em, weight: "regular", it.body))
   v(2.5em)
 }}
-#let separator(body) = block(width: 100%, inset: (y: 0.6em), align(center, body))
 "#,
         title = string_literal(layout.title),
         author = string_literal(layout.author),
@@ -421,7 +481,12 @@ pub(crate) fn typeset(
     body: &str,
     pictures: Pictures,
 ) -> Result<Vec<u8>, ExportError> {
-    let markup = format!("{}{}", preamble(layout), body);
+    let markup = format!(
+        "{}#let separator(body) = block(width: 100%, inset: (y: 0.6em), align(center, body))\n{}{}",
+        crate::export::screenplay::TYPST_RULES,
+        preamble(layout),
+        body
+    );
     let world = ManuscriptWorld {
         source: Source::detached(markup),
         pictures: pictures
@@ -461,6 +526,7 @@ mod tests {
             toc_depth: None,
             running_head: None,
             front: "",
+            screenplay: false,
         }
     }
 
@@ -515,6 +581,7 @@ mod tests {
             toc_depth: None,
             running_head: None,
             front: "",
+            screenplay: false,
         };
         let pdf = typeset(&layout, &convert("Plain text."), Vec::new()).expect("compiles");
         assert!(pdf.starts_with(b"%PDF"));

@@ -32,7 +32,8 @@ keep a backup of your writing.
 - **Open with Memoire.** Open Word, Scrivener, RTF, Markdown and text files with
   Memoire from your file manager, or drop them on the window, to import them.
 - **Screenplays.** Write scripts in the standard elements, stored as plain
-  Fountain. Turn them on in **Settings → Writing**.
+  Fountain. They export as script pages, in Courier with a title page and page
+  numbers. Turn them on in **Settings → Writing**.
 - **A codex that reads along.** It points out who goes missing across your
   chapters, and names you use often that have no entry yet.
 - **Runs in a browser too.** [Try it at memoirewriter.app/write](https://www.memoirewriter.app/write):
