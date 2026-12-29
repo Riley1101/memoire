@@ -18,7 +18,7 @@ use std::ops::Range;
 
 const UNTITLED: &str = "Untitled";
 const LONGEST: usize = 120;
-const LINK: &str = "#writing/";
+pub const LINK: &str = "#writing/";
 
 pub fn file_stem(title: &str) -> String {
     let spaced: String = title

@@ -6,7 +6,7 @@ use editor_core::{Block, Inline};
 
 use super::*;
 
-pub const DOC_REF_PREFIX: &str = "#writing/";
+pub use memoire_core::titles::LINK as DOC_REF_PREFIX;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkRange {

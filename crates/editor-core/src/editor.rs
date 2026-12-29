@@ -630,20 +630,7 @@ fn splice_in_tree(list: &mut Vec<Block>, target: BlockId, blocks: Vec<Block>) ->
         return true;
     }
     for block in list.iter_mut() {
-        let lists: Vec<&mut Vec<Block>> = match &mut block.kind {
-            BlockKind::Quote { blocks } => vec![blocks],
-            BlockKind::List { items, .. } => {
-                items.iter_mut().map(|item| &mut item.blocks).collect()
-            }
-            BlockKind::Table { table } => table
-                .rows
-                .iter_mut()
-                .flat_map(|row| row.cells.iter_mut())
-                .map(|cell| &mut cell.blocks)
-                .collect(),
-            _ => Vec::new(),
-        };
-        for nested in lists {
+        for nested in block.child_lists_mut() {
             if splice_in_tree(nested, target, blocks.clone()) {
                 return true;
             }

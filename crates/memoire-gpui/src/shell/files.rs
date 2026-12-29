@@ -438,6 +438,11 @@ impl Shell {
                 editor.update(cx, |editor, cx| editor.relink(&follow, cx));
                 continue;
             }
+            let affected = memoire_core::disk::read_to_string(&writing.path)
+                .is_ok_and(|text| memoire_core::titles::relink(&text, &follow).is_some());
+            if !affected {
+                continue;
+            }
             let linked = read_writing(&writing.name, &writing.path, cx).and_then(|text| {
                 match memoire_core::titles::relink(&text, &follow) {
                     Some(fresh) => rewrite(root, &writing.name, &text, &fresh, cx),

@@ -25,7 +25,7 @@ pub(crate) use events::{Picture, PictureFile};
 use html::*;
 use markdown::*;
 
-const DOC_REF_PREFIX: &str = "#writing/";
+use crate::titles::LINK as DOC_REF_PREFIX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportFormat {
