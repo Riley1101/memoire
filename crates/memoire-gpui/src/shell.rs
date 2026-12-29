@@ -38,6 +38,9 @@ mod overlays;
 mod render;
 mod side;
 mod sidebar;
+mod trail;
+#[cfg(test)]
+mod trail_tests;
 #[cfg(test)]
 mod version_tests;
 
@@ -62,6 +65,7 @@ pub struct Shell {
     assistant_open: bool,
     side: side::Side,
     page: Option<Page>,
+    trail: trail::Trail,
     export: Option<(Entity<ExportDialog>, Subscription)>,
     import: Option<(Entity<ImportDialog>, Subscription)>,
     shortcuts: Option<(Entity<Shortcuts>, Subscription)>,
@@ -81,8 +85,6 @@ enum Page {
     },
     Codex {
         screen: Entity<CodexScreen>,
-        came_from: Option<(String, CaretPlace)>,
-        in_book: bool,
         _events: Subscription,
     },
 }
@@ -103,6 +105,7 @@ impl Shell {
             history_dir.as_deref(),
             &crate::export_dialog::exclude_statuses(cx),
         ));
+        cx.observe_self(Self::follow_moves).detach();
         let shell = cx.weak_entity();
         let home = cx.new(|cx| HomeScreen::new(library.clone(), shell, cx));
         let toasts = crate::toast::init(cx);
@@ -131,6 +134,7 @@ impl Shell {
             assistant_open: false,
             side: side::Side::default(),
             page: None,
+            trail: trail::Trail::default(),
             export: None,
             import: None,
             shortcuts: None,
@@ -165,6 +169,9 @@ impl Shell {
         if let Some(book) = self.book_view().cloned()
             && book.read(cx).has(&name)
         {
+            if book.read(cx).current_name() != name {
+                self.record_jump(cx);
+            }
             book.update(cx, |book, cx| {
                 book.return_to(&name, None, false, window, cx);
             });
@@ -335,7 +342,7 @@ impl Shell {
         screen.update(cx, |screen, cx| screen.set_focus_mode(focus_mode, cx));
         self.writing = Some(screen);
         self.page = None;
-        self.open_name = Some(name.clone());
+        self.open_name = Some(name);
         self.scene = None;
         let store = cx.global::<Store>();
         let docks = !self.side_floats(store, window);
@@ -345,9 +352,6 @@ impl Shell {
         self.assistant_follows(cx);
         if outline && docks && !self.assistant_open {
             self.open_scene(window, cx);
-        }
-        if self.book.is_none() {
-            cx.update_global::<Store, _>(|store, _| store.set(key::LAST_WRITING, name));
         }
         self.refresh_history(cx);
         self.sync_toolbar(cx);
@@ -602,22 +606,6 @@ impl Shell {
         cx.notify();
     }
 
-    pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.page, Some(Page::Codex { .. })) {
-            self.leave_codex(window, cx);
-            return;
-        }
-        if let Some(binder) = self.book_binder(cx) {
-            self.go_home(Some(binder), window, cx);
-            return;
-        }
-        let Some(name) = self.open_name.clone() else {
-            return;
-        };
-        let folder = memoire_core::name::parent(&name).map(str::to_string);
-        self.go_home(folder, window, cx);
-    }
-
     pub fn save_writing(&mut self, cx: &mut Context<Self>) -> bool {
         self.save_synopsis(cx);
         if let Some(book) = self.book_view() {
@@ -645,6 +633,7 @@ impl Shell {
         if !editor.update(cx, super::editor::EditorView::save_if_dirty) {
             return Err(SaveFailed);
         }
+        self.mark_leaving(cx);
         self.writing = None;
         self.open_name = None;
         self.book = None;

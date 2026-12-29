@@ -274,7 +274,7 @@ fn it_opens_again_where_it_was_left(cx: &mut TestAppContext) {
     manuscript(&shell, cx);
     open(&shell, dir.path(), "Novel/Part 2/Cellar.md", cx);
     is_at(&shell, "Novel/Part 2/Cellar.md", true, cx);
-    shell.update_in(cx, Shell::go_back);
+    shell.update_in(cx, Shell::close_writing);
     cx.run_until_parked();
     assert_eq!(at(&shell, cx), (None, false));
     manuscript(&shell, cx);
@@ -664,7 +664,7 @@ fn dragging_a_scene_in_the_sidebar_keeps_what_was_just_typed(cx: &mut TestAppCon
         assert!(read(dir.path(), landed).starts_with("Then New "));
         assert!(!dir.path().join(name).exists(), "no copy left behind");
         if book {
-            shell.update_in(cx, Shell::go_back);
+            shell.update_in(cx, Shell::close_writing);
             cx.run_until_parked();
         }
     }

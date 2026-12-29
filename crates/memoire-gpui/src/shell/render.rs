@@ -180,6 +180,10 @@ impl Render for Shell {
                 shell.close_palette(window, cx);
                 shell.go_back(window, cx);
             }))
+            .on_action(cx.listener(|shell, _: &GoForward, window, cx| {
+                shell.close_palette(window, cx);
+                shell.go_forward(window, cx);
+            }))
             .on_action(cx.listener(|shell, _: &ToggleHistory, window, cx| {
                 shell.toggle_history(window, cx);
             }))
@@ -216,7 +220,7 @@ impl Render for Shell {
             .on_action(|_: &ResetText, _, cx| theme::reset_font_size(cx))
             .on_action(cx.listener(|shell, _: &CloseWriting, window, cx| {
                 shell.close_palette(window, cx);
-                shell.go_back(window, cx);
+                shell.close_writing(window, cx);
             }))
             .on_action(cx.listener(|shell, _: &OpenSettings, window, cx| {
                 shell.close_palette(window, cx);

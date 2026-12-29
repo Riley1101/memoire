@@ -37,6 +37,12 @@ pub(super) struct BookPage {
     _subscriptions: Vec<Subscription>,
 }
 
+impl BookPage {
+    pub fn page(&self) -> String {
+        self.scope.page()
+    }
+}
+
 struct Suggested {
     field: BookField,
     value: String,

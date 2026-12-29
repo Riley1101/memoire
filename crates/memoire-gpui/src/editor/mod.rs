@@ -256,10 +256,10 @@ pub struct Heading {
     item: usize,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CaretPlace {
-    block: usize,
-    offset: usize,
+    pub block: usize,
+    pub offset: usize,
 }
 
 struct LinkForm {

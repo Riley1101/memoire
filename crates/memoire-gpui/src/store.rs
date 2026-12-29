@@ -1,6 +1,6 @@
 //! Small saved state: the theme and
 //! reading style, panel widths, the daily word log, goals, binder colours, the
-//! last writing. The keys and JSON values are those 0.3 kept
+//! last place. The keys and JSON values are those 0.3 kept
 //! in its browser storage, so they carry over.
 //!
 //! Where the values are kept is the host's: on the desktop a file beside the
@@ -43,6 +43,7 @@ pub mod key {
     pub const LIBRARY_OPEN: &str = "libraryOpen";
     pub const OUTLINE_OPEN: &str = "outlineOpen";
     pub const SCENE_WIDTH: &str = "sceneWidth";
+    pub const LAST_PLACE: &str = "lastPlace";
     pub const LAST_WRITING: &str = "lastWriting";
     pub const CODEX_IGNORED: &str = "codexIgnored";
     pub const BOOK_DISMISSED: &str = "bookDismissed";

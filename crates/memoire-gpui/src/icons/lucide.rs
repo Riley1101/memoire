@@ -6,6 +6,7 @@ pub enum IconName {
     ArrowDown,
     ArrowDownWideNarrow,
     ArrowLeft,
+    ArrowRight,
     ArrowUp,
     Bold,
     BookOpen,
@@ -98,6 +99,7 @@ impl IconName {
             Self::ArrowDown => "arrow-down",
             Self::ArrowDownWideNarrow => "arrow-down-wide-narrow",
             Self::ArrowLeft => "arrow-left",
+            Self::ArrowRight => "arrow-right",
             Self::ArrowUp => "arrow-up",
             Self::Bold => "bold",
             Self::BookOpen => "book-open",
@@ -190,6 +192,7 @@ impl IconName {
             "arrow-down" => Self::ArrowDown,
             "arrow-down-wide-narrow" => Self::ArrowDownWideNarrow,
             "arrow-left" => Self::ArrowLeft,
+            "arrow-right" => Self::ArrowRight,
             "arrow-up" => Self::ArrowUp,
             "bold" => Self::Bold,
             "book-open" => Self::BookOpen,
@@ -285,6 +288,7 @@ impl IconName {
                 r#"<path d="m3 16 4 4 4-4"/><path d="M7 20V4"/><path d="M11 4h10"/><path d="M11 8h7"/><path d="M11 12h4"/>"#
             }
             Self::ArrowLeft => r#"<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>"#,
+            Self::ArrowRight => r#"<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>"#,
             Self::ArrowUp => r#"<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>"#,
             Self::Bold => {
                 r#"<path d="M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8"/>"#

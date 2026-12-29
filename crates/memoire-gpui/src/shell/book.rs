@@ -29,6 +29,7 @@ impl Shell {
         self.book.as_ref().map(|(book, _)| book)
     }
 
+    #[cfg(test)]
     pub(crate) fn book_binder(&self, cx: &App) -> Option<String> {
         self.book_view()
             .map(|book| book.read(cx).binder().to_string())
@@ -140,6 +141,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.save_synopsis(cx);
+        self.mark_leaving(cx);
         if let Some(screen) = &self.writing {
             screen.update(cx, WritingScreen::put_away);
         }
@@ -164,6 +166,7 @@ impl Shell {
             return;
         }
         self.remember_place(cx);
+        self.mark_leaving(cx);
         let (current, spot) = book.read(cx).place(cx);
         let spot = book.read(cx).kept_place(name, cx).unwrap_or(spot);
         let holds_caret = book.read(cx).holds_caret(name);

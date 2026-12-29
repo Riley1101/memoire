@@ -740,12 +740,12 @@ impl Render for WritingScreen {
                             IconName::ArrowLeft,
                             crate::keymap::with_hint(
                                 &format!("Back to {back}"),
-                                &crate::actions::GoBack,
+                                &crate::actions::CloseWriting,
                                 cx,
                             ),
                         )
                         .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(crate::actions::GoBack), cx);
+                            window.dispatch_action(Box::new(crate::actions::CloseWriting), cx);
                         })
                         .render(&theme),
                     )

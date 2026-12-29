@@ -1,6 +1,7 @@
 arrow-down
 arrow-down-wide-narrow
 arrow-left
+arrow-right
 arrow-up
 bold
 book-open

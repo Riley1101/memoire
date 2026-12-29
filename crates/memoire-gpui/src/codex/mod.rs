@@ -414,6 +414,22 @@ impl CodexScreen {
         self.writing = Some(writing);
     }
 
+    pub fn binder(&self) -> Option<&str> {
+        self.binder.as_deref()
+    }
+
+    pub fn writing(&self) -> Option<&str> {
+        self.writing.as_deref()
+    }
+
+    pub fn showing(&self) -> Option<String> {
+        match (&self.sheet, &self.book) {
+            (Some(sheet), _) => sheet.path.clone(),
+            (None, Some(page)) => Some(page.page()),
+            (None, None) => None,
+        }
+    }
+
     pub fn show_entry(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(scope) = BookScope::of_page(path) {
             self.open_book(scope, window, cx);

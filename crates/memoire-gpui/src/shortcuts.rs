@@ -60,6 +60,8 @@ fn columns(screenplays: bool) -> [Vec<Section>; 3] {
                     act("Settings", shell::OpenSettings),
                     act("New writing", shell::NewWriting),
                     act("Home", shell::GoHome),
+                    act("Back", shell::GoBack),
+                    act("Forward", shell::GoForward),
                     act("Show or hide the library", shell::ToggleLibrary),
                     act("Export", shell::Export),
                     act("Import", shell::Import),
@@ -91,8 +93,7 @@ fn columns(screenplays: bool) -> [Vec<Section>; 3] {
                 "This writing",
                 vec![
                     act("Save", editor::Save),
-                    act("Close", shell::CloseWriting),
-                    act("Back to its folder", shell::GoBack),
+                    act("Close, back to its folder", shell::CloseWriting),
                     act("Previous in its binder", shell::PreviousWriting),
                     act("Next in its binder", shell::NextWriting),
                     act("Its binder’s manuscript", shell::ToggleBook),

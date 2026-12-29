@@ -10,6 +10,7 @@ actions!(
         OpenPalette,
         GoHome,
         GoBack,
+        GoForward,
         NewWriting,
         NewScreenplay,
         ToggleHistory,

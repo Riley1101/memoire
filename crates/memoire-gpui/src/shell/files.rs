@@ -2,7 +2,6 @@
 //! reordering, and the trash.
 
 use super::*;
-use crate::store::key;
 
 impl Shell {
     pub fn create(&mut self, dir: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -386,22 +385,8 @@ impl Shell {
         relink_images(&root, from, to, folder, cx);
         self.sidebar.follow(from, to, folder);
         self.save_sidebar(cx);
-        let last = cx
-            .global::<Store>()
-            .get(key::LAST_WRITING)
-            .map(str::to_string);
-        if let Some(last) = last {
-            let followed = if folder {
-                last.strip_prefix(from)
-                    .filter(|rest| rest.starts_with('/'))
-                    .map(|rest| format!("{to}{rest}"))
-            } else {
-                (last == from).then(|| to.to_string())
-            };
-            if let Some(name) = followed {
-                cx.update_global::<Store, _>(|store, _| store.set(key::LAST_WRITING, &name));
-            }
-        }
+        self.trail.follow(from, to, folder);
+        trail::last_place_moved(from, to, folder, cx);
         self.reload_library(cx);
         true
     }

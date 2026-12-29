@@ -32,6 +32,8 @@ pub enum Choice {
     NewScreenplay,
     GoHome,
     GoBack,
+    GoForward,
+    CloseWriting,
     Save,
     ToggleLibrary,
     ToggleBook,
@@ -346,8 +348,8 @@ impl Palette {
                     IconName::ArrowLeft,
                     "Back to its folder",
                     "back folder binder up return",
-                    crate::keymap::hint(&crate::shell::GoBack, cx),
-                    Choice::GoBack,
+                    crate::keymap::hint(&crate::shell::CloseWriting, cx),
+                    Choice::CloseWriting,
                 ),
                 (
                     IconName::Save,
@@ -453,6 +455,33 @@ impl Palette {
                     detail: None,
                     dot: None,
                     choice: Choice::Trash,
+                });
+            }
+        }
+        for (icon, label, words, action, choice) in [
+            (
+                IconName::ArrowLeft,
+                "Back",
+                "go back previous place",
+                &crate::shell::GoBack as &dyn gpui::Action,
+                Choice::GoBack,
+            ),
+            (
+                IconName::ArrowRight,
+                "Forward",
+                "go forward next place",
+                &crate::shell::GoForward,
+                Choice::GoForward,
+            ),
+        ] {
+            if !query.is_empty() && matches(words) {
+                rows.push(Row {
+                    group: "Library",
+                    icon,
+                    label: label.into(),
+                    detail: crate::keymap::hint(action, cx),
+                    dot: None,
+                    choice,
                 });
             }
         }
