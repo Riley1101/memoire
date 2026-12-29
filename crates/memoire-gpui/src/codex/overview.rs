@@ -273,7 +273,7 @@ impl CodexScreen {
             .meta(theme)
             .child(div().w(px(NAME)).flex_none());
         for i in 0..chapters {
-            let title: SharedString = self.study.chapter_title(i).into();
+            let title: SharedString = self.study.chapter_title(i, cx).into();
             header = header.child(
                 div()
                     .id(("across-chapter", i))
@@ -316,8 +316,12 @@ impl CodexScreen {
                 line = line.child(if n == 0 {
                     cell.child(div().size(px(3.)).rounded_full().bg(ink.opacity(0.15)))
                 } else {
-                    let tip: SharedString =
-                        format!("{}: {}", self.study.chapter_title(i), plural(n, "mention")).into();
+                    let tip: SharedString = format!(
+                        "{}: {}",
+                        self.study.chapter_title(i, cx),
+                        plural(n, "mention")
+                    )
+                    .into();
                     let open = entry.clone();
                     cell.cursor_pointer()
                         .tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone())).into())

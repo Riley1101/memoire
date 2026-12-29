@@ -158,6 +158,15 @@ impl Render for Shell {
                 .child(dialog)
         });
 
+        let tidy = self.tidy.as_ref().map(|(dialog, _)| {
+            scrim("tidy-scrim")
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|shell, _, window, cx| shell.close_tidy(window, cx)),
+                )
+                .child(dialog.clone())
+        });
+
         let desk = div();
         #[cfg(feature = "desktop")]
         let desk = desk.on_action(cx.listener(|shell, _: &ToggleAssistant, window, cx| {
@@ -295,6 +304,7 @@ impl Render for Shell {
             .children(palette)
             .children(export)
             .children(import)
+            .children(tidy)
             .children(shortcuts)
             .child(self.toasts.clone())
     }

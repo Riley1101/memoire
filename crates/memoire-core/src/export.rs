@@ -217,6 +217,10 @@ fn load_parts(content_dir: &Path, items: &[ExportItem]) -> Result<Vec<Part>, Exp
                 let markdown =
                     crate::disk::read_to_string(&path).map_err(ExportError::read(&path))?;
                 let status = front_matter_value(&markdown, "status");
+                let mut label = crate::titles::of(name, &markdown);
+                if crate::titles::is_untitled(&label) {
+                    label.clear();
+                }
                 let screenplay = is_screenplay(&markdown);
                 let body = strip_front_matter(&markdown);
                 let markdown = if screenplay {
@@ -224,10 +228,6 @@ fn load_parts(content_dir: &Path, items: &[ExportItem]) -> Result<Vec<Part>, Exp
                 } else {
                     crate::images::absolutize(path.parent().unwrap_or(content_dir), body)
                 };
-                let label = Path::new(name)
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default();
                 Ok(Part::Document {
                     title: title.clone(),
                     label,
@@ -450,7 +450,10 @@ fn chapter_heading(template: &str, n: usize, name: &str) -> String {
         .replace("{word}", &number_word(n))
         .replace("{roman}", &roman(n))
         .replace("{title}", name.trim());
-    let heading = heading.trim();
+    let mut heading = heading.trim();
+    if name.trim().is_empty() && template.contains("{title}") {
+        heading = heading.trim_matches([' ', ':', ',', '.', '-', '–', '—', '|', '·']);
+    }
     if heading.is_empty() {
         name.to_string()
     } else {

@@ -19,6 +19,10 @@ pub(crate) struct LoadedBook {
 }
 
 impl LoadedBook {
+    pub(super) fn forget(&mut self, name: &str) {
+        self.editors.remove(name);
+    }
+
     pub(super) fn holds(&self, name: &str) -> bool {
         name::binder(name) == Some(self.binder.as_str())
     }

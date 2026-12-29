@@ -121,9 +121,9 @@ impl Palette {
         cx: &mut Context<Self>,
     ) -> Self {
         let placeholder = match &mode {
-            Mode::Move { name, .. } => format!("Move “{}” to…", memoire_core::name::title(name)),
+            Mode::Move { name, .. } => format!("Move “{}” to…", library.title_of(name)),
             Mode::Status { name, .. } => {
-                format!("Status of “{}”…", memoire_core::name::title(name))
+                format!("Status of “{}”…", library.title_of(name))
             }
             Mode::Commands if open.is_some() => "What would you like to do?".into(),
             Mode::Commands => "Go to a writing, or type a new title…".into(),
@@ -653,7 +653,7 @@ impl Palette {
                 rows.push(Row {
                     group: "In your writing",
                     icon: IconName::FileText,
-                    label: memoire_core::name::title(&hit.name).to_string(),
+                    label: self.library.title_of(&hit.name),
                     detail: Some(format!("“{}”", hit.preview)),
                     dot: None,
                     choice: Choice::Open(hit.name.clone()),
@@ -661,7 +661,7 @@ impl Palette {
             }
         }
 
-        let title = sanitize_title(&query);
+        let title = query.split_whitespace().collect::<Vec<_>>().join(" ");
         let taken = self
             .library
             .writings
@@ -914,23 +914,6 @@ fn search(query: &str, files: Vec<(String, PathBuf)>) -> Vec<Hit> {
         .collect()
 }
 
-pub fn sanitize_title(text: &str) -> String {
-    let kept: String = text
-        .chars()
-        .filter(|c| {
-            !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') && !c.is_control()
-        })
-        .collect();
-    let words = kept.split_whitespace().collect::<Vec<_>>().join(" ");
-    let trimmed = words.trim_end_matches('.');
-    trimmed
-        .chars()
-        .take(80)
-        .collect::<String>()
-        .trim()
-        .to_string()
-}
-
 fn sanitize_status(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()
@@ -998,18 +981,9 @@ fn companion_commands(cx: &App) -> Vec<Command> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn a_typed_status_is_one_tidy_line() {
         assert_eq!(super::sanitize_status("  Beta   read \n"), "Beta read");
         assert_eq!(super::sanitize_status(&"x".repeat(60)).len(), 40);
-    }
-
-    #[test]
-    fn titles_are_safe_file_names() {
-        assert_eq!(sanitize_title("  A  new/day:  "), "A newday");
-        assert_eq!(sanitize_title("Ends..."), "Ends");
-        assert_eq!(sanitize_title("   "), "");
     }
 }

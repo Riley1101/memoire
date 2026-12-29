@@ -202,7 +202,12 @@ impl CodexScreen {
                 div()
                     .flex()
                     .gap(px(8.))
-                    .child(div().flex_1().truncate().child(crate::trash::label(name)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .child(crate::titles::title_of(name, cx)),
+                    )
                     .child(div().meta(theme).child(n.to_string())),
             );
         }
@@ -809,8 +814,8 @@ impl CodexScreen {
                 continue;
             }
             let title = match order.iter().position(|n| **n == writing.name) {
-                Some(i) => self.study.chapter_title(i),
-                None => crate::trash::label(&writing.name),
+                Some(i) => self.study.chapter_title(i, cx),
+                None => crate::titles::title_of(&writing.name, cx),
             };
             let open = writing.name.clone();
             let mut group = div().flex().flex_col().gap(px(2.)).child(

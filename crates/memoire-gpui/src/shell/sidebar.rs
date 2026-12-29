@@ -92,6 +92,7 @@ impl Shell {
                     self.start_sidebar_rename(Entry::Folder(made), window, cx);
                 }
             }
+            MenuAct::Tidy => self.open_tidy(&path, window, cx),
             MenuAct::Rename => self.start_sidebar_rename(entry, window, cx),
             MenuAct::Duplicate => {
                 self.duplicate(&path, cx);
@@ -152,7 +153,7 @@ impl Shell {
     ) {
         let current = match &entry {
             library::Entry::Folder(path) => memoire_core::name::base(path).to_string(),
-            library::Entry::Writing(name) => crate::manuscript::label_of(name),
+            library::Entry::Writing(name) => crate::titles::title_of(name, cx),
         };
         let field = cx.new(|cx| {
             let mut field = crate::ui::field::TextField::new("Name", cx);
@@ -195,7 +196,7 @@ impl Shell {
         let (path, folder) = (entry.path().to_string(), entry.is_folder());
         let current = match &entry {
             library::Entry::Folder(path) => memoire_core::name::base(path).to_string(),
-            library::Entry::Writing(name) => crate::manuscript::label_of(name),
+            library::Entry::Writing(name) => crate::titles::title_of(name, cx),
         };
         if text.is_empty() || text == current {
             self.focus(window, cx);
@@ -203,14 +204,17 @@ impl Shell {
             return;
         }
         let open = self.open_inside(&path, folder, cx);
-        let loaded = self.loaded_book(cx);
+        let mut loaded = self.loaded_book(cx);
+        if let Some(loaded) = loaded.as_mut().filter(|_| !folder) {
+            loaded.forget(&path);
+        }
         if !self.close_if_inside(&path, folder, window, cx) {
             return;
         }
         let target = if folder {
             memoire_core::name::sibling(&path, &text)
         } else {
-            memoire_core::name::sibling(&path, &format!("{text}.md"))
+            files::renamed(&path, &text)
         };
         if folder {
             self.rename_folder(&path, &text, cx);

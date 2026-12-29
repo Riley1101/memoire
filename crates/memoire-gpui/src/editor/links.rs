@@ -112,18 +112,6 @@ pub fn normalize_href(raw: &str) -> String {
     href.to_string()
 }
 
-pub fn label(href: &str) -> String {
-    let Some(name) = href.strip_prefix(DOC_REF_PREFIX) else {
-        return href.to_string();
-    };
-    let name = memoire_core::url::percent_decode(name);
-    let base = memoire_core::name::base(&name);
-    base.strip_suffix(".md")
-        .or_else(|| base.strip_suffix(".MD"))
-        .unwrap_or(base)
-        .to_string()
-}
-
 impl EditorView {
     pub(super) fn edit_link_action(
         &mut self,
@@ -327,11 +315,5 @@ mod tests {
         assert_eq!(normalize_href("#writing/a.md"), "#writing/a.md");
         assert_eq!(normalize_href("just words"), "just words");
         assert_eq!(normalize_href(""), "");
-    }
-
-    #[test]
-    fn a_link_to_a_writing_shows_its_title() {
-        assert_eq!(label("#writing/Work%2FChapter%2011.md"), "Chapter 11");
-        assert_eq!(label("https://x.org"), "https://x.org");
     }
 }

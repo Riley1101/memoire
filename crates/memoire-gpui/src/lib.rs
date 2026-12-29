@@ -59,8 +59,10 @@ pub mod store;
 #[cfg(feature = "desktop")]
 mod sync;
 pub mod theme;
+mod tidy_dialog;
 mod tiles;
 pub mod time;
+mod titles;
 pub mod toast;
 pub mod toc_rail;
 mod trash;

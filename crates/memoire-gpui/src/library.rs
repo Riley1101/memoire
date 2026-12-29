@@ -28,6 +28,7 @@ pub struct Writing {
     pub edited: SystemTime,
     pub status: Option<String>,
     pub order: Option<String>,
+    pub saved_title: Option<String>,
     pub opening: String,
     pub synopsis: String,
     pub left_out: bool,
@@ -36,7 +37,7 @@ pub struct Writing {
 
 impl Writing {
     pub fn title(&self) -> String {
-        memoire_core::name::title(&self.name).to_string()
+        memoire_core::titles::shown(&self.name, self.saved_title.as_deref())
     }
 }
 
@@ -85,6 +86,7 @@ impl Library {
                     binder: file.folder,
                     status: matter("status"),
                     order: matter("order"),
+                    saved_title: matter("title"),
                     opening: crate::editor::first_words(body, OPENING),
                     synopsis: synopsis_of(&text),
                     words: crate::editor::text::markdown_word_count(body),
@@ -197,11 +199,17 @@ impl Library {
             self.folders.iter().map(String::as_str),
             dir,
             |path| self.order_of(path),
+            |path| self.title_of(path),
         ));
         self.outlines
             .borrow_mut()
             .insert(dir.to_string(), outline.clone());
         outline
+    }
+
+    pub fn title_of(&self, path: &str) -> String {
+        self.find(path)
+            .map_or_else(|| memoire_core::titles::shown(path, None), Writing::title)
     }
 
     pub fn order_of(&self, path: &str) -> Option<String> {
@@ -373,6 +381,7 @@ pub enum MenuAct {
     NewScreenplay,
     NewFolder,
     Rename,
+    Tidy,
     Duplicate,
     Move,
     Status,
@@ -901,7 +910,9 @@ fn sidebar_menu(ui: &SidebarUi, theme: &Theme, shell: &WeakEntity<Shell>) -> Opt
         items.push(("New folder here", MenuAct::NewFolder));
     }
     items.push(("Rename", MenuAct::Rename));
-    if !folder {
+    if folder {
+        items.push(("Tidy titles…", MenuAct::Tidy));
+    } else {
         items.push(("Duplicate", MenuAct::Duplicate));
     }
     items.push(("Move to…", MenuAct::Move));
@@ -1070,7 +1081,7 @@ impl Rows<'_> {
                 shell.open(path.clone(), name.clone(), window, cx);
             }));
         }
-        if writing.left_out {
+        if writing.left_out || memoire_core::titles::is_untitled(&writing.title()) {
             row = row.text_color(c.muted_foreground);
         }
         if self.open_writing == Some(writing.name.as_str()) {

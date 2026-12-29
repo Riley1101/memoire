@@ -7,7 +7,7 @@ use gpui::Hsla;
 
 use crate::theme::Colors;
 
-const KEYS: [&str; 5] = ["synopsis", "status", "label", "order", "notes"];
+const KEYS: [&str; 6] = ["title", "synopsis", "status", "label", "order", "notes"];
 
 pub const STATUS_PRESETS: [&str; 5] = [
     "To Do",
@@ -221,8 +221,8 @@ pub fn backlinks(target: &str, files: Vec<(String, String)>) -> Vec<Backlink> {
     let mut found: Vec<Backlink> = files
         .into_iter()
         .filter(|(name, text)| name != target && hrefs.iter().any(|h| text.contains(h)))
-        .map(|(name, _)| Backlink {
-            title: memoire_core::name::title(&name).to_string(),
+        .map(|(name, text)| Backlink {
+            title: memoire_core::titles::of(&name, &text),
             folder: memoire_core::name::dir(&name).to_string(),
             name: name.clone(),
         })

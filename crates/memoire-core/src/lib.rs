@@ -28,6 +28,7 @@ pub mod rtf;
 pub mod search;
 #[cfg(feature = "desktop")]
 pub mod secret;
+pub mod titles;
 pub mod trash;
 pub mod undotree;
 pub mod url;

@@ -238,7 +238,7 @@ impl ExportDialog {
         let mut scopes = Vec::new();
         if let Some(name) = writing {
             scopes.push(Scope {
-                label: format!("This writing — {}", manuscript::label_of(name)),
+                label: format!("This writing — {}", library.title_of(name)),
                 path: name.to_string(),
                 file: true,
             });
@@ -523,7 +523,7 @@ impl ExportDialog {
         let (path, file) = (scope.path.clone(), scope.file);
         if first {
             self.title
-                .update(cx, |f, cx| f.set_text(&manuscript::label_of(&path), cx));
+                .update(cx, |f, cx| f.set_text(&book_title(library, &path), cx));
         }
         self.outline.clear();
         self.status_of.clear();
@@ -562,6 +562,7 @@ impl ExportDialog {
                 Some(text) => memoire_core::export::front_matter_value(text, "order"),
                 None => library.order_of(name),
             },
+            |name| library.title_of(name),
         );
         self.screenplays = texts
             .iter()
@@ -579,13 +580,13 @@ impl ExportDialog {
     }
 
     fn choose_scope(&mut self, index: usize, library: &Library, cx: &mut Context<Self>) {
-        let previous = self.scope().map(|s| manuscript::label_of(&s.path));
+        let previous = self.scope().map(|s| book_title(library, &s.path));
         self.save_book(cx);
         self.scope = index;
         if previous.as_deref() == Some(self.title.read(cx).text())
             && let Some(scope) = self.scope()
         {
-            let title = manuscript::label_of(&scope.path);
+            let title = book_title(library, &scope.path);
             self.title.update(cx, |f, cx| f.set_text(&title, cx));
         }
         self.enter_scope(false, library, cx);
@@ -1707,6 +1708,15 @@ fn menu_key(menu: Menu) -> String {
         Menu::Heading => "heading".into(),
         Menu::PageSize => "page-size".into(),
         Menu::Matter(i) => format!("matter-{i}"),
+    }
+}
+
+fn book_title(library: &Library, path: &str) -> String {
+    let title = library.title_of(path);
+    if memoire_core::titles::is_untitled(&title) {
+        String::new()
+    } else {
+        title
     }
 }
 

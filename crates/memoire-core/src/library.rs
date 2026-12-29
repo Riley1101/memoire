@@ -3,6 +3,7 @@
 
 use crate::disk;
 use crate::error::FileError;
+use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use web_time::SystemTime;
@@ -211,6 +212,22 @@ pub fn rename_folder(directory: &Path, old_path: &str, new_path: &str) -> Result
         resolve_in(directory, new_path)?,
     )?;
     Ok(())
+}
+
+pub const ORDER_STEP: usize = 10;
+
+pub fn order_key(n: usize) -> String {
+    format!("{n:04}")
+}
+
+pub fn compare_places(a: (Option<&str>, &str), b: (Option<&str>, &str)) -> Ordering {
+    let key = |order: Option<&str>| order.map(|k| format!("{:0>4}", k.trim()));
+    match (key(a.0), key(b.0)) {
+        (Some(x), Some(y)) if x != y => x.cmp(&y),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        _ => crate::import::natural_cmp(a.1, b.1),
+    }
 }
 
 const PART_ORDER_FILE: &str = ".order.json";

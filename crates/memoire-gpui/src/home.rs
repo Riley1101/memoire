@@ -330,7 +330,7 @@ impl HomeScreen {
     fn start_rename(&mut self, tile: Tile, window: &mut Window, cx: &mut Context<Self>) {
         let current = match &tile {
             Tile::Folder(path) => memoire_core::name::base(path).to_string(),
-            Tile::Writing(name) => crate::manuscript::label_of(name),
+            Tile::Writing(name) => crate::titles::title_of(name, cx),
         };
         let field = cx.new(|cx| {
             let mut field = TextField::new("Name", cx);

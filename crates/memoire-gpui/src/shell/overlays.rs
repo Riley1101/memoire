@@ -270,6 +270,49 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn open_tidy(&mut self, dir: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.save_writing(cx) {
+            return;
+        }
+        self.reload_library(cx);
+        let plan = match self.tidy_plan(dir, cx) {
+            Ok(plan) => plan,
+            Err(error) => {
+                toast::error("Couldn't read the chapters", error, cx);
+                return;
+            }
+        };
+        if plan.titles() == 0 {
+            toast::show(
+                Toast::success("Nothing to tidy")
+                    .description("No chapter here repeats its title as a heading."),
+                cx,
+            );
+            return;
+        }
+        let dialog = cx.new(|cx| crate::tidy_dialog::TidyDialog::new(dir.to_string(), plan, cx));
+        let subscription = cx.subscribe_in(&dialog, window, |shell, dialog, event, window, cx| {
+            let (dir, plan) = {
+                let dialog = dialog.read(cx);
+                (dialog.dir.clone(), dialog.plan.clone())
+            };
+            shell.close_tidy(window, cx);
+            if let crate::tidy_dialog::TidyEvent::Tidy = event {
+                shell.tidy(&dir, &plan, window, cx);
+            }
+        });
+        dialog.focus_handle(cx).focus(window, cx);
+        self.tidy = Some((dialog, subscription));
+        cx.notify();
+    }
+
+    pub(super) fn close_tidy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tidy.take().is_some() {
+            self.focus(window, cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn close_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.import.take().is_some() {
             self.focus(window, cx);

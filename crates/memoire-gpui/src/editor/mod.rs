@@ -403,11 +403,9 @@ impl EditorView {
     }
 
     fn title(&self) -> String {
-        let name = self
-            .path
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map_or("Untitled".into(), |n| n.to_string_lossy().into_owned());
+        let name = Some(self.name())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| UNTITLED.into());
         let dirty = if self.is_dirty() { "• " } else { "" };
         format!("{dirty}{name} — Memoire")
     }
@@ -793,9 +791,12 @@ impl EditorView {
             .as_ref()
             .and_then(|p| p.file_name())
             .map(|n| {
-                let n = n.to_string_lossy();
-                n.strip_suffix(".md").unwrap_or(&n).trim().to_string()
+                memoire_core::titles::shown(
+                    &n.to_string_lossy(),
+                    Some(self.front.meta.get("title")),
+                )
             })
+            .filter(|title| !memoire_core::titles::is_untitled(title))
             .unwrap_or_default()
     }
 

@@ -159,7 +159,7 @@ pub fn snapshot(name: &str, editor: &EditorView) -> WritingContext {
     }
     WritingContext {
         writing_id: name.to_string(),
-        title: memoire_core::name::title(name).to_string(),
+        title: memoire_core::titles::shown(name, Some(editor.meta().get("title"))),
         binder: memoire_core::name::binder(name).map(str::to_string),
         selection: editor.selected_text().map(|text| Selection { text }),
         window: editor.text_around_caret(AROUND_CARET),

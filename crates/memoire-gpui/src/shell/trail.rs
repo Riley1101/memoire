@@ -77,14 +77,14 @@ impl Stop {
         }
     }
 
-    fn label(&self, from: Option<&Self>) -> String {
+    fn label(&self, from: Option<&Self>, cx: &App) -> String {
         match self {
             Self::Home { dir: None } => "Home".into(),
             Self::Home { dir: Some(dir) } => name::base(dir).into(),
-            Self::Writing { name, .. } => name::title(name).into(),
+            Self::Writing { name, .. } => crate::titles::title_of(name, cx),
             Self::Book { at, .. } => match at {
                 Some((scene, _)) if from.is_some_and(|from| self.same_screen(from)) => {
-                    name::title(scene).into()
+                    crate::titles::title_of(scene, cx)
                 }
                 _ => "Manuscript".into(),
             },
@@ -306,7 +306,7 @@ impl Shell {
 
     fn name_the_way(&mut self, cx: &App) {
         let here = self.here(cx);
-        let label = |stop: &Stop| stop.label(here.as_ref());
+        let label = |stop: &Stop| stop.label(here.as_ref(), cx);
         let over = here.is_none().then(|| self.trail.left());
         let back_to = over
             .into_iter()

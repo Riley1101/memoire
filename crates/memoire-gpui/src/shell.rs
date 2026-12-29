@@ -38,6 +38,8 @@ mod overlays;
 mod render;
 mod side;
 mod sidebar;
+#[cfg(test)]
+mod title_tests;
 mod trail;
 #[cfg(test)]
 mod trail_tests;
@@ -68,6 +70,7 @@ pub struct Shell {
     trail: trail::Trail,
     export: Option<(Entity<ExportDialog>, Subscription)>,
     import: Option<(Entity<ImportDialog>, Subscription)>,
+    tidy: Option<(Entity<crate::tidy_dialog::TidyDialog>, Subscription)>,
     shortcuts: Option<(Entity<Shortcuts>, Subscription)>,
     toasts: Entity<crate::toast::Toasts>,
     home_sheet: bool,
@@ -105,6 +108,7 @@ impl Shell {
             history_dir.as_deref(),
             &crate::export_dialog::exclude_statuses(cx),
         ));
+        crate::titles::follow(&library, cx);
         cx.observe_self(Self::follow_moves).detach();
         let shell = cx.weak_entity();
         let home = cx.new(|cx| HomeScreen::new(library.clone(), shell, cx));
@@ -137,6 +141,7 @@ impl Shell {
             trail: trail::Trail::default(),
             export: None,
             import: None,
+            tidy: None,
             shortcuts: None,
             toasts,
             home_sheet: false,
@@ -499,7 +504,7 @@ impl Shell {
             return;
         };
         let summary = cx.update_global::<Versions, _>(|versions, _| versions.summary(name));
-        let title = memoire_core::name::title(name).to_string();
+        let title = crate::titles::title_of(name, cx);
         panel.update(cx, |panel, cx| {
             *panel = HistoryPanel::new(title, summary);
             cx.notify();
