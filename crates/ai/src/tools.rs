@@ -3,7 +3,8 @@
 //! Each of those sends an [`AgentEvent`] to the UI as it's called, so notes
 //! appear while the reply is still coming, and answers the model so it knows
 //! what landed. Two only look things up for the model: a codex sheet, and the
-//! words the passage repeats ([`crate::analysis`]).
+//! words the passage repeats ([`crate::analysis`]). One has the UI show all the
+//! open notes together, and tells the model what they say.
 //!
 //! Every use of a tool is also a [`Step`] ([`ToolEnv::watch`]), told as it starts
 //! and as it ends, so the writer can see all that was done, turned back or not.
@@ -53,11 +54,12 @@ pub enum ToolKind {
     CheckContinuity,
     ReadSheet,
     Recall,
+    ListNotes,
 }
 
 impl ToolKind {
     #[cfg(test)]
-    pub const ALL: [ToolKind; 7] = [
+    pub const ALL: [ToolKind; 8] = [
         ToolKind::AddNote,
         ToolKind::Ask,
         ToolKind::ProposeFix,
@@ -65,6 +67,7 @@ impl ToolKind {
         ToolKind::CheckContinuity,
         ToolKind::ReadSheet,
         ToolKind::Recall,
+        ToolKind::ListNotes,
     ];
 
     pub fn guidance(self) -> &'static str {
@@ -88,6 +91,9 @@ impl ToolKind {
             ToolKind::Recall => {
                 "- Use `recall` to look up what the writer wrote elsewhere in their library before claiming something about it."
             }
+            ToolKind::ListNotes => {
+                "- Use `list_notes` when the writer asks to see, list or go through their notes. It shows them all together in the conversation, so don't repeat them: say in one sentence which to start with."
+            }
         }
     }
 
@@ -103,6 +109,7 @@ impl ToolKind {
                 let index = env.index.clone()?;
                 recall(env, index)
             }
+            ToolKind::ListNotes => list_notes(env),
         })
     }
 }
@@ -192,6 +199,11 @@ impl ToolEnv {
                     n => format!("{n} passages"),
                 })
             },
+            StepKind::Notes => done(match many("notes") {
+                0 => "None are open".into(),
+                1 => "1 note".into(),
+                n => format!("{n} notes"),
+            }),
             _ => done(String::new()),
         }
     }
@@ -529,6 +541,32 @@ fn read_sheet(env: ToolEnv) -> Arc<dyn Tool> {
             },
         )
         .with_parameters_schema::<ReadSheetArgs>()
+        .with_read_only(true)
+        .with_concurrency_safe(true),
+    )
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct ListNotesArgs {}
+
+fn list_notes(env: ToolEnv) -> Arc<dyn Tool> {
+    Arc::new(
+        FunctionTool::new(
+            "list_notes",
+            "Show the writer every note and fix still open on this writing, together in one \
+             list. Use it when they ask to see their notes. With none open, nothing is shown.",
+            move |_ctx, args| {
+                let env = env.clone();
+                env.clone().watch(StepKind::Notes, args, async move {
+                    let notes = &env.context.notes;
+                    if !notes.is_empty() {
+                        env.send(AgentEvent::ListNotes);
+                    }
+                    Ok(json!({ "notes": notes, "shown": !notes.is_empty() }))
+                })
+            },
+        )
+        .with_parameters_schema::<ListNotesArgs>()
         .with_read_only(true)
         .with_concurrency_safe(true),
     )

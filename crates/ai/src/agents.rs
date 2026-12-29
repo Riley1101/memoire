@@ -29,7 +29,9 @@ pub struct Reader {
 }
 
 pub fn reader(mode: Mode) -> Reader {
-    use ToolKind::{AddNote, Ask, CheckContinuity, FindEchoes, ProposeFix, ReadSheet, Recall};
+    use ToolKind::{
+        AddNote, Ask, CheckContinuity, FindEchoes, ListNotes, ProposeFix, ReadSheet, Recall,
+    };
     match mode {
         Mode::Proofread => Reader {
             brief: include_str!("../prompts/proofread.md"),
@@ -58,7 +60,7 @@ pub fn reader(mode: Mode) -> Reader {
         },
         Mode::Chat => Reader {
             brief: include_str!("../prompts/chat.md"),
-            tools: &[AddNote, Ask, FindEchoes, ReadSheet, Recall],
+            tools: &[AddNote, Ask, FindEchoes, ReadSheet, Recall, ListNotes],
             temperature: 0.5,
         },
     }

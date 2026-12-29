@@ -10,6 +10,9 @@
 //! A full read has the readers follow one another, waiting for the writer after
 //! each (`assistant_panel/full_read.rs`).
 //!
+//! Asked for the notes, it lists all that are open in one place in the talk, and
+//! the blocks above say they are listed below.
+//!
 //! What a reply cost shows under it while the pointer is on it; Settings adds
 //! them all up (`settings/usage.rs`).
 //!
@@ -48,8 +51,10 @@ use memoire_ai::notes::Remark;
 use memoire_ai::{AgentEvent, AgentRequest, Assistant, Local, Mode, Passage, Problem, Usage};
 use memoire_core::codex::{Book, BookScope};
 use memoire_core::config::AiProvider;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use crate::actions::{LargerText, ResetText, SmallerText};
 use crate::companion::{self, AROUND_CARET, preview, snapshot};
@@ -109,6 +114,7 @@ pub struct AssistantPanel {
     key: Entity<TextField>,
     engine: Option<AiProvider>,
     scroll: ScrollHandle,
+    reveal: Rc<Cell<bool>>,
     _fields: [Subscription; 2],
     _writing: Vec<Subscription>,
 }
@@ -174,6 +180,7 @@ impl AssistantPanel {
             key,
             engine: None,
             scroll: ScrollHandle::new(),
+            reveal: Rc::default(),
             _fields: fields,
             _writing: Vec::new(),
         }
@@ -514,6 +521,8 @@ impl AssistantPanel {
             },
             _ => None,
         };
+        let listing = matches!(event, AgentEvent::ListNotes);
+        let step = matches!(event, AgentEvent::Step(_));
         let ended = matches!(event, AgentEvent::Done | AgentEvent::Error { .. });
         let left = self.scroll.max_offset().y + self.scroll.offset().y;
         if let Some((reading, remark, from)) = conversation.receive(event) {
@@ -532,8 +541,14 @@ impl AssistantPanel {
             crate::local_ai::check(which, cx);
         }
         if name == self.name {
+            let list = self.conversation().filter(|c| c.just_listed());
+            let list = list.and_then(Conversation::listed);
             if left <= px(NEAR_BOTTOM) {
-                self.scroll.scroll_to_bottom();
+                match list {
+                    Some(at) if listing => self.scroll.scroll_to_top_of_item(at),
+                    Some(_) if step => {}
+                    _ => self.scroll.scroll_to_bottom(),
+                }
             }
             cx.notify();
         }
