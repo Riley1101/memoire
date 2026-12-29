@@ -6,8 +6,10 @@ pub enum IconName {
     ArrowDown,
     ArrowDownWideNarrow,
     ArrowLeft,
+    ArrowRight,
     ArrowUp,
     Bold,
+    BookOpen,
     BookUser,
     Box,
     Brain,
@@ -97,8 +99,10 @@ impl IconName {
             Self::ArrowDown => "arrow-down",
             Self::ArrowDownWideNarrow => "arrow-down-wide-narrow",
             Self::ArrowLeft => "arrow-left",
+            Self::ArrowRight => "arrow-right",
             Self::ArrowUp => "arrow-up",
             Self::Bold => "bold",
+            Self::BookOpen => "book-open",
             Self::BookUser => "book-user",
             Self::Box => "box",
             Self::Brain => "brain",
@@ -188,8 +192,10 @@ impl IconName {
             "arrow-down" => Self::ArrowDown,
             "arrow-down-wide-narrow" => Self::ArrowDownWideNarrow,
             "arrow-left" => Self::ArrowLeft,
+            "arrow-right" => Self::ArrowRight,
             "arrow-up" => Self::ArrowUp,
             "bold" => Self::Bold,
+            "book-open" => Self::BookOpen,
             "book-user" => Self::BookUser,
             "box" => Self::Box,
             "brain" => Self::Brain,
@@ -282,9 +288,13 @@ impl IconName {
                 r#"<path d="m3 16 4 4 4-4"/><path d="M7 20V4"/><path d="M11 4h10"/><path d="M11 8h7"/><path d="M11 12h4"/>"#
             }
             Self::ArrowLeft => r#"<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>"#,
+            Self::ArrowRight => r#"<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>"#,
             Self::ArrowUp => r#"<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>"#,
             Self::Bold => {
                 r#"<path d="M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8"/>"#
+            }
+            Self::BookOpen => {
+                r#"<path d="M12 5v16"/><path d="M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/>"#
             }
             Self::BookUser => {
                 r#"<path d="M15 13a3 3 0 1 0-6 0"/><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/><circle cx="12" cy="8" r="2"/>"#

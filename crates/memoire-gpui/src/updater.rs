@@ -286,7 +286,7 @@ pub fn restart(window: &mut Window, cx: &mut App) {
     let shell = window.root::<Shell>().flatten();
     if let Some(shell) = shell
         && shell
-            .update(cx, super::shell::Shell::leave_writing)
+            .update(cx, super::shell::Shell::leave_for_good)
             .is_err()
     {
         return;

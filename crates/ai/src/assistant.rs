@@ -615,6 +615,28 @@ mod tests {
     }
 
     #[test]
+    fn open_notes_are_listed_only_when_there_are_some() {
+        for notes in [vec![], vec!["on “a map”: Whose map?".to_string()]] {
+            let model = Arc::new(ScriptedLlm::new(
+                "scripted",
+                vec![
+                    ScriptedResponse::function_call("list_notes", json!({})),
+                    ScriptedResponse::text("Start with the map."),
+                ],
+            ));
+            let mut asked = request(Mode::Chat, "Show me my notes");
+            asked.context.notes = notes.clone();
+            let events = collect_all(Assistant::default().start(Ok(model), settings(), asked));
+            let listed = events.contains(&AgentEvent::ListNotes);
+            assert_eq!(listed, !notes.is_empty(), "{events:?}");
+            let steps = steps(&events);
+            let step = steps.iter().find(|s| s.kind == StepKind::Notes).unwrap();
+            let detail = if listed { "1 note" } else { "None are open" };
+            assert_eq!(step.end.as_ref().unwrap().detail, detail);
+        }
+    }
+
+    #[test]
     fn thoughts_are_kept_apart_from_the_reply() {
         let answer = ScriptedResponse::response(adk_rust::LlmResponse {
             content: Some(Content {

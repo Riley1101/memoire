@@ -1,4 +1,4 @@
-//! Brings existing writing into the content directory: Word documents,
+//! Brings existing writing into the content directory: Word documents, PDFs,
 //! Scrivener projects, RTF, and folders of Markdown (including Obsidian vaults).
 //!
 //! Imports only ever create new files and folders; nothing existing is
@@ -159,7 +159,7 @@ fn write_new(path: &Path, content: &str) -> Result<(), ImportError> {
 }
 
 #[derive(Debug, PartialEq)]
-enum DocBlock {
+pub(crate) enum DocBlock {
     Title(String),
     Heading(u8, String),
     Body(String),
@@ -290,7 +290,7 @@ fn parse_docx_blocks(document_xml: &str) -> Result<Vec<DocBlock>, ImportError> {
                     if text.trim().is_empty() {
                         continue;
                     }
-                    let plain = render_docx_run(
+                    let plain = render_run(
                         text.split_whitespace()
                             .collect::<Vec<_>>()
                             .join(" ")
@@ -304,7 +304,7 @@ fn parse_docx_blocks(document_xml: &str) -> Result<Vec<DocBlock>, ImportError> {
                         None => {
                             let mut line = String::new();
                             for (text, bold, italic) in merge_runs(std::mem::take(&mut runs)) {
-                                line.push_str(&render_docx_run(&text, bold, italic));
+                                line.push_str(&render_run(&text, bold, italic));
                             }
                             let line = line
                                 .split('\n')
@@ -348,7 +348,7 @@ fn push_run(runs: &mut Vec<(String, bool, bool)>, text: &str, bold: bool, italic
     runs.push((text.to_string(), bold, italic));
 }
 
-fn merge_runs(runs: Vec<(String, bool, bool)>) -> Vec<(String, bool, bool)> {
+pub(crate) fn merge_runs(runs: Vec<(String, bool, bool)>) -> Vec<(String, bool, bool)> {
     let mut merged: Vec<(String, bool, bool)> = Vec::new();
     for (text, bold, italic) in runs {
         match merged.last_mut() {
@@ -359,7 +359,7 @@ fn merge_runs(runs: Vec<(String, bool, bool)>) -> Vec<(String, bool, bool)> {
     merged
 }
 
-fn render_docx_run(text: &str, bold: bool, italic: bool) -> String {
+pub(crate) fn render_run(text: &str, bold: bool, italic: bool) -> String {
     let escaped: String = text
         .chars()
         .flat_map(|c| {
@@ -431,7 +431,51 @@ fn import_docx(
     split: bool,
     report: &mut ImportReport,
 ) -> Result<(), ImportError> {
-    let blocks = read_docx_blocks(path)?;
+    write_blocks(
+        &read_docx_blocks(path)?,
+        path,
+        target,
+        content_dir,
+        split,
+        report,
+    )
+}
+
+#[cfg(feature = "pdf")]
+fn import_pdf(
+    path: &Path,
+    target: &Path,
+    content_dir: &Path,
+    split: bool,
+    report: &mut ImportReport,
+) -> Result<(), ImportError> {
+    let bytes = crate::disk::read(path).map_err(ImportError::io("open", &path))?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let pdf = crate::pdf_import::read_pdf(bytes, &name)?;
+    write_blocks(&pdf.blocks, path, target, content_dir, split, report)?;
+    report.warnings.extend(pdf.warnings);
+    Ok(())
+}
+
+#[cfg(not(feature = "pdf"))]
+fn import_pdf(
+    path: &Path,
+    _: &Path,
+    _: &Path,
+    _: bool,
+    _: &mut ImportReport,
+) -> Result<(), ImportError> {
+    Err(ImportError::Unsupported(path.display().to_string()))
+}
+
+fn write_blocks(
+    blocks: &[DocBlock],
+    path: &Path,
+    target: &Path,
+    content_dir: &Path,
+    split: bool,
+    report: &mut ImportReport,
+) -> Result<(), ImportError> {
     let stem = clean_name(&path.file_stem().unwrap_or_default().to_string_lossy());
 
     let top = blocks
@@ -444,13 +488,13 @@ fn import_docx(
 
     let Some(top) = top.filter(|_| split) else {
         let file = unique_child(target, &stem, ".md");
-        write_new(&file, &blocks_to_markdown(&blocks))?;
+        write_new(&file, &blocks_to_markdown(blocks))?;
         report.created.push(relative(content_dir, &file));
         return Ok(());
     };
 
     let mut sections: Vec<(String, Vec<&DocBlock>)> = Vec::new();
-    for block in &blocks {
+    for block in blocks {
         match block {
             DocBlock::Heading(level, text) if *level == top => {
                 sections.push((clean_name(text), Vec::new()));
@@ -929,7 +973,7 @@ fn project_of(source: &Path) -> &Path {
 pub fn import_sources(
     sources: &[PathBuf],
     target_dir: &str,
-    split_docx: bool,
+    split_at_headings: bool,
     content_dir: &Path,
 ) -> Result<ImportReport, ImportError> {
     if Path::new(target_dir)
@@ -956,7 +1000,9 @@ pub fn import_sources(
         } else if crate::disk::is_dir(source) {
             import_markdown_folder(source, &target, content_dir, &mut report)
         } else if has_extension(source, &["docx"]) {
-            import_docx(source, &target, content_dir, split_docx, &mut report)
+            import_docx(source, &target, content_dir, split_at_headings, &mut report)
+        } else if has_extension(source, &["pdf"]) {
+            import_pdf(source, &target, content_dir, split_at_headings, &mut report)
         } else if has_extension(source, &["md", "markdown", "txt", "rtf"]) {
             import_single_text(source, &target, content_dir, &mut report)
         } else {
@@ -1078,6 +1124,19 @@ mod tests {
         );
         let winter = std::fs::read_to_string(content.path().join("My Book/02 Winter.md")).unwrap();
         assert_eq!(winter, "Cold.\n");
+    }
+
+    #[cfg(feature = "pdf")]
+    #[test]
+    fn a_damaged_pdf_makes_nothing_and_says_so() {
+        let content = tempdir().unwrap();
+        let sources = tempdir().unwrap();
+        let pdf = sources.path().join("Book.PDF");
+        std::fs::write(&pdf, "nothing").unwrap();
+        let report = import_sources(&[pdf], "", true, content.path()).unwrap();
+        assert!(report.created.is_empty() && report.folders.is_empty());
+        assert_eq!(report.warnings.len(), 1);
+        assert!(report.warnings[0].starts_with("Book.PDF"));
     }
 
     #[test]

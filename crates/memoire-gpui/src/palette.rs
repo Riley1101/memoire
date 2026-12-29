@@ -32,8 +32,11 @@ pub enum Choice {
     NewScreenplay,
     GoHome,
     GoBack,
+    GoForward,
+    CloseWriting,
     Save,
     ToggleLibrary,
+    ToggleBook,
     ToggleHistory,
     ToggleScene,
     #[cfg(feature = "desktop")]
@@ -345,8 +348,8 @@ impl Palette {
                     IconName::ArrowLeft,
                     "Back to its folder",
                     "back folder binder up return",
-                    crate::keymap::hint(&crate::shell::GoBack, cx),
-                    Choice::GoBack,
+                    crate::keymap::hint(&crate::shell::CloseWriting, cx),
+                    Choice::CloseWriting,
                 ),
                 (
                     IconName::Save,
@@ -354,6 +357,13 @@ impl Palette {
                     "save write :w",
                     crate::keymap::hint(&crate::editor::Save, cx),
                     Choice::Save,
+                ),
+                (
+                    IconName::BookOpen,
+                    "Manuscript or only this writing",
+                    "manuscript book binder whole scrivenings zoom continuous",
+                    crate::keymap::hint(&crate::shell::ToggleBook, cx),
+                    Choice::ToggleBook,
                 ),
                 (
                     IconName::History,
@@ -448,6 +458,33 @@ impl Palette {
                 });
             }
         }
+        for (icon, label, words, action, choice) in [
+            (
+                IconName::ArrowLeft,
+                "Back",
+                "go back previous place",
+                &crate::shell::GoBack as &dyn gpui::Action,
+                Choice::GoBack,
+            ),
+            (
+                IconName::ArrowRight,
+                "Forward",
+                "go forward next place",
+                &crate::shell::GoForward,
+                Choice::GoForward,
+            ),
+        ] {
+            if !query.is_empty() && matches(words) {
+                rows.push(Row {
+                    group: "Library",
+                    icon,
+                    label: label.into(),
+                    detail: crate::keymap::hint(action, cx),
+                    dot: None,
+                    choice,
+                });
+            }
+        }
         if !query.is_empty() && matches("recently deleted trash restore recover undo bin") {
             rows.push(Row {
                 group: "Library",
@@ -473,6 +510,21 @@ impl Palette {
         }
 
         if self.open.is_none()
+            && !self.target.is_empty()
+            && !query.is_empty()
+            && matches("open manuscript book whole binder scrivenings continuous")
+        {
+            rows.push(Row {
+                group: "Library",
+                icon: IconName::BookOpen,
+                label: "Open manuscript".into(),
+                detail: crate::keymap::hint(&crate::shell::ToggleBook, cx),
+                dot: None,
+                choice: Choice::ToggleBook,
+            });
+        }
+
+        if self.open.is_none()
             && !query.is_empty()
             && matches("export compile binder word docx pdf epub html markdown")
         {
@@ -490,7 +542,7 @@ impl Palette {
             });
         }
         if !query.is_empty()
-            && matches("import word docx scrivener scriv rtf markdown text obsidian vault")
+            && matches("import word docx pdf scrivener scriv rtf markdown text obsidian vault")
         {
             rows.push(Row {
                 group: "Library",

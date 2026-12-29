@@ -1,13 +1,15 @@
 //! The contents rail: a dash for each of the writing's headings down the
 //! paper's right edge, the one being read lit in the accent. When the pointer
 //! reaches it, it opens into the list of their titles; a title jumps there.
-//! Two levels deep, from the writing's top heading level.
+//! Two levels deep, from the writing's top heading level. In a manuscript the
+//! dashes are its writings instead.
 
 use gpui::{
     Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 
+use crate::book::BookView;
 use crate::editor::EditorView;
 use crate::theme::{self, Theme};
 use crate::ui::{Chrome, mix};
@@ -28,10 +30,23 @@ fn dash_window(len: usize, at: Option<usize>) -> std::ops::Range<usize> {
     start..start + MAX_DASHES
 }
 
+enum Target {
+    Heading(editor_core::BlockId),
+    Writing(String),
+}
+
+struct Row {
+    at: usize,
+    indent: usize,
+    text: String,
+    target: Target,
+}
+
 pub struct TocRail {
     editor: Entity<EditorView>,
+    book: Option<Entity<BookView>>,
     open: bool,
-    _editor: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl TocRail {
@@ -39,8 +54,65 @@ impl TocRail {
         let observe = cx.observe(&editor, |_, _, cx| cx.notify());
         Self {
             editor,
+            book: None,
             open: false,
-            _editor: observe,
+            _subscriptions: vec![observe],
+        }
+    }
+
+    pub fn set_book(&mut self, book: Entity<BookView>, cx: &mut Context<Self>) {
+        self._subscriptions
+            .push(cx.observe(&book, |_, _, cx| cx.notify()));
+        self.book = Some(book);
+        cx.notify();
+    }
+
+    fn rows(&self, cx: &gpui::App) -> (Vec<Row>, Option<usize>) {
+        if let Some(book) = &self.book {
+            let book = book.read(cx);
+            let rows = book
+                .leaves()
+                .enumerate()
+                .map(|(at, leaf)| Row {
+                    at,
+                    indent: leaf.depth.saturating_sub(1),
+                    text: leaf.label.clone(),
+                    target: Target::Writing(leaf.name.clone()),
+                })
+                .collect();
+            return (rows, Some(book.current()));
+        }
+        let editor = self.editor.read(cx);
+        let headings = editor.headings();
+        let in_view = editor.heading_in_view(&headings);
+        let top = headings.iter().map(|h| h.level).min().unwrap_or(1);
+        let active = in_view.and_then(|i| (0..=i).rev().find(|&j| headings[j].level <= top + 1));
+        let rows = headings
+            .into_iter()
+            .enumerate()
+            .filter(|(_, h)| h.level <= top + 1)
+            .map(|(at, heading)| Row {
+                at,
+                indent: usize::from(heading.level - top),
+                text: heading.text,
+                target: Target::Heading(heading.id),
+            })
+            .collect();
+        (rows, active)
+    }
+
+    fn go(&self, target: &Target, window: &mut Window, cx: &mut Context<Self>) {
+        match target {
+            Target::Heading(id) => self
+                .editor
+                .update(cx, |editor, cx| editor.reveal_heading(*id, window, cx)),
+            Target::Writing(name) => {
+                if let Some(book) = &self.book {
+                    book.update(cx, |book, cx| {
+                        book.return_to(name, None, false, window, cx);
+                    });
+                }
+            }
         }
     }
 
@@ -70,28 +142,17 @@ impl Render for TocRail {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme::theme(cx);
         let c = theme.colors();
-        let (headings, in_view) = {
-            let editor = self.editor.read(cx);
-            let headings = editor.headings();
-            let in_view = editor.heading_in_view(&headings);
-            (headings, in_view)
-        };
-        let top = headings.iter().map(|h| h.level).min().unwrap_or(1);
-        let active = in_view.and_then(|i| (0..=i).rev().find(|&j| headings[j].level <= top + 1));
-        let shown: Vec<_> = headings
-            .into_iter()
-            .enumerate()
-            .filter(|(_, h)| h.level <= top + 1)
-            .collect();
+        let (shown, active) = self.rows(cx);
         if shown.len() < MIN_HEADINGS {
             self.open = false;
             return div().into_any_element();
         }
 
         if self.open {
-            let rows = shown.into_iter().map(|(i, heading)| {
+            let rows = shown.into_iter().map(|row| {
+                let i = row.at;
                 let on = Some(i) == active;
-                let id = heading.id;
+                let target = row.target;
                 let (fill, foreground) = (c.fill, c.foreground);
                 div()
                     .id(("toc", i))
@@ -99,17 +160,16 @@ impl Render for TocRail {
                     .items_center()
                     .gap(px(12.))
                     .h(px(26.))
-                    .pl(px(8. + (heading.level - top) as f32 * 12.))
+                    .pl(px(8. + row.indent as f32 * 12.))
                     .pr(px(6.))
                     .rounded(px(6.))
                     .cursor_pointer()
                     .text_color(if on { c.primary } else { c.muted_foreground })
                     .hover(move |r| r.bg(fill).text_color(foreground))
-                    .child(div().flex_1().min_w_0().truncate().child(heading.text))
+                    .child(div().flex_1().min_w_0().truncate().child(row.text))
                     .child(Self::dash(on, &theme))
                     .on_click(cx.listener(move |rail, _, window, cx| {
-                        rail.editor
-                            .update(cx, |editor, cx| editor.reveal_heading(id, window, cx));
+                        rail.go(&target, window, cx);
                     }))
             });
             div()
@@ -146,17 +206,17 @@ impl Render for TocRail {
                 .p(px(8.))
                 .children(
                     {
-                        let at = shown.iter().position(|(i, _)| Some(*i) == active);
+                        let at = shown.iter().position(|row| Some(row.at) == active);
                         let window = dash_window(shown.len(), at);
                         shown.into_iter().skip(window.start).take(window.len())
                     }
-                    .map(|(i, _)| {
+                    .map(|row| {
                         div()
                             .h(px(ROW))
                             .flex_none()
                             .flex()
                             .items_center()
-                            .child(Self::dash(Some(i) == active, &theme))
+                            .child(Self::dash(Some(row.at) == active, &theme))
                     }),
                 )
                 .into_any_element()

@@ -13,6 +13,7 @@ pub mod actions;
 mod ai;
 #[cfg(feature = "desktop")]
 mod assistant_panel;
+mod book;
 mod codex;
 #[cfg(feature = "desktop")]
 mod companion;
@@ -198,7 +199,10 @@ pub fn run() {
                     .observe_window_appearance(|_, cx| theme::refresh(cx))
                     .detach();
                 let shell = cx.new(|cx| shell::Shell::new(content_dir, history_dir, window, cx));
-                shell.update(cx, |shell, cx| shell.focus(window, cx));
+                shell.update(cx, |shell, cx| {
+                    shell.reopen_last(window, cx);
+                    shell.focus(window, cx);
+                });
                 let inbox = shell.downgrade();
                 window
                     .spawn(cx, async move |cx| {
@@ -216,7 +220,7 @@ pub fn run() {
                 let closing = shell.downgrade();
                 window.on_window_should_close(cx, move |_, cx| {
                     let saved = closing
-                        .update(cx, |shell, cx| shell.leave_writing(cx).is_ok())
+                        .update(cx, |shell, cx| shell.leave_for_good(cx).is_ok())
                         .unwrap_or(true);
                     saved && !sync::hold_close_for_push(cx)
                 });
@@ -228,7 +232,7 @@ pub fn run() {
                 cx.update(|cx| {
                     cx.on_action(move |_: &menu::Quit, cx| {
                         let saved = window
-                            .update(cx, |shell, _, cx| shell.leave_writing(cx).is_ok())
+                            .update(cx, |shell, _, cx| shell.leave_for_good(cx).is_ok())
                             .unwrap_or(true);
                         if saved && !sync::hold_close_for_push(cx) {
                             cx.quit();

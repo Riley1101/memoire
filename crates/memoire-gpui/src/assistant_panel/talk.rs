@@ -9,6 +9,9 @@
 //! All that went into a reply is one [`Trail`], right after the question. Passages
 //! found have their place in it; [`Item::Recall`] is only read back, from talks
 //! kept before there was one.
+//!
+//! [`Item::AllNotes`] is where the writer asked to see every note. Only the last
+//! one is a list, always of what is open now (`assistant_panel/found.rs`).
 
 use super::*;
 use crate::spent;
@@ -96,6 +99,7 @@ pub(super) enum Item {
     Reading(Reading),
     Recall(String, Vec<Passage>),
     Trail(Trail),
+    AllNotes,
     Status(String),
     Failed(Problem, String),
 }
@@ -380,6 +384,11 @@ impl Conversation {
                 }
                 self.items.push(Item::Question(text));
             }
+            AgentEvent::ListNotes => {
+                if !self.just_listed() {
+                    self.items.push(Item::AllNotes);
+                }
+            }
             AgentEvent::Usage(used) => self.used = Some(used),
             AgentEvent::Done => {
                 self.running = None;
@@ -395,6 +404,16 @@ impl Conversation {
             AgentEvent::Error { message, problem } => self.fail(problem, message),
         }
         None
+    }
+
+    pub fn listed(&self) -> Option<usize> {
+        let list = |item: &Item| matches!(item, Item::AllNotes);
+        self.items.iter().rposition(list)
+    }
+
+    pub fn just_listed(&self) -> bool {
+        let asked = |item: &Item| matches!(item, Item::Asked(_));
+        self.listed() > self.items.iter().rposition(asked)
     }
 
     pub fn found(&mut self, id: i64, added: Added) {
@@ -472,6 +491,9 @@ impl AssistantPanel {
                     (Item::Reading(reading), Some(notes)) => {
                         self.render_reading(reading, notes, shown, theme, cx)
                     }
+                    (Item::AllNotes, Some(notes)) => {
+                        self.render_all_notes(i, notes, shown, theme, cx)
+                    }
                     _ => self.render_item(i, item, last, theme, cx),
                 };
                 self.with_cost(i, drawn, theme, cx)
@@ -547,7 +569,7 @@ impl AssistantPanel {
             Item::Text(reply) => text(reply).into_any_element(),
             Item::Status(status) => text(status).text_color(muted).into_any_element(),
             Item::Question(question) => card(i, theme).child(question.clone()).into_any_element(),
-            Item::Reading(_) => div().into_any_element(),
+            Item::Reading(_) | Item::AllNotes => div().into_any_element(),
             Item::Trail(trail) => {
                 let going = self.conversation().is_some_and(|c| c.is_going(i));
                 if !going && trail.marks.is_empty() {

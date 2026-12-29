@@ -70,6 +70,7 @@ impl Shell {
                     }
                 }
             },
+            MenuAct::Manuscript => self.open_manuscript(&path, None, window, cx),
             MenuAct::Favourite => {
                 self.sidebar.toggle_favourite(entry);
                 self.save_sidebar(cx);
@@ -94,6 +95,7 @@ impl Shell {
             MenuAct::Rename => self.start_sidebar_rename(entry, window, cx),
             MenuAct::Duplicate => {
                 self.duplicate(&path, cx);
+                self.refill_book(window, cx);
             }
             MenuAct::Move => {
                 if self.close_if_inside(&path, folder, window, cx) {
@@ -103,17 +105,24 @@ impl Shell {
             MenuAct::Status => self.pick_status(path, window, cx),
             MenuAct::Reveal => self.reveal(&path, cx),
             MenuAct::Trash => {
+                let loaded = self
+                    .open_inside(&path, folder, cx)
+                    .and_then(|_| self.loaded_book(cx));
                 if self.close_if_inside(&path, folder, window, cx) {
                     self.trash_item(&path, folder, cx);
+                    self.reopen_book(loaded, None, window, cx);
                 }
             }
         }
         cx.notify();
     }
 
-    pub(super) fn open_inside(&self, path: &str, folder: bool) -> Option<String> {
+    pub(super) fn open_inside(&self, path: &str, folder: bool, cx: &App) -> Option<String> {
         self.open_name.clone().filter(|open| {
-            open == path || (folder && open.strip_prefix(path).is_some_and(|r| r.starts_with('/')))
+            self.book_view()
+                .is_some_and(|book| book.read(cx).has_inside(path, folder))
+                || open == path
+                || (folder && memoire_core::name::is_within(open, path))
         })
     }
 
@@ -124,7 +133,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(open) = self.open_inside(path, folder) else {
+        let Some(open) = self.open_inside(path, folder, cx) else {
             return true;
         };
         if self.leave_writing(cx).is_err() {
@@ -193,8 +202,9 @@ impl Shell {
             cx.notify();
             return;
         }
-        let open = self.open_inside(&path, folder);
-        if open.is_some() && !self.close_if_inside(&path, folder, window, cx) {
+        let open = self.open_inside(&path, folder, cx);
+        let loaded = self.loaded_book(cx);
+        if !self.close_if_inside(&path, folder, window, cx) {
             return;
         }
         let target = if folder {
@@ -207,19 +217,10 @@ impl Shell {
         } else {
             self.rename_writing(&path, &text, cx);
         }
-        if let Some(open) = open {
-            let renamed = if open == path {
-                target
-            } else {
-                format!("{target}{}", &open[path.len()..])
-            };
-            let found = [renamed, open]
-                .into_iter()
-                .find_map(|name| self.library.find(&name).map(|w| (w.path.clone(), name)));
-            if let Some((file, name)) = found {
-                self.open(file, name, window, cx);
-                return;
-            }
+        if let Some(open) = open
+            && self.reopen_moved(open, loaded, (&path, &target), window, cx)
+        {
+            return;
         }
         self.focus(window, cx);
         cx.notify();

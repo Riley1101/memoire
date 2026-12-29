@@ -120,6 +120,11 @@ fn trail(panel: &AssistantPanel) -> Trail {
     trails.next().expect("there is a trail")
 }
 
+fn has_earlier(panel: &AssistantPanel, cx: &App) -> bool {
+    let notes = panel.notes.upgrade().expect("a writing is open");
+    !panel.earlier(&notes.read(cx).shown(cx)).is_empty()
+}
+
 fn readings(panel: &AssistantPanel) -> Vec<Reading> {
     panel.conversations["One.md"]
         .items
@@ -332,6 +337,97 @@ fn notes_left_by_a_question_get_a_block_of_their_own(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn all_notes_are_listed_once_and_stay_live(cx: &mut TestAppContext) {
+    let (panel, editor, notes, cx) = open(cx);
+    let hear = |mode, events: Vec<AgentEvent>, cx: &mut VisualTestContext| {
+        start(&panel, &editor, mode, cx);
+        panel.update(cx, |panel, cx| {
+            for event in events {
+                panel.receive("One.md", event, cx);
+            }
+        });
+        cx.run_until_parked();
+    };
+    let groups = |cx: &mut VisualTestContext| {
+        panel.read_with(cx, |panel, cx| {
+            let groups = panel.listed_groups(&notes.read(cx).shown(cx)).into_iter();
+            groups
+                .map(|(name, ids)| (name, ids.len()))
+                .collect::<Vec<_>>()
+        })
+    };
+    let done = || AgentEvent::Done;
+    hear(Mode::Story, vec![note(), done()], cx);
+    hear(Mode::Proofread, vec![fix("Their", "There"), done()], cx);
+    assert!(groups(cx).is_empty(), "nobody asked yet");
+    let list = || vec![AgentEvent::ListNotes, AgentEvent::ListNotes, done()];
+    hear(Mode::Chat, list(), cx);
+    assert_eq!(groups(cx), [("Story", 1), ("Proofread", 1)]);
+    panel.read_with(cx, |panel, _| {
+        let items = &panel.conversations["One.md"].items;
+        assert_eq!(items.last(), Some(&Item::AllNotes), "once, and no more");
+        assert_eq!(items.iter().filter(|i| **i == Item::AllNotes).count(), 1);
+    });
+    assert!(cx.debug_bounds("all-notes").is_some());
+
+    notes.update(cx, |notes, cx| notes.step(true, cx));
+    cx.run_until_parked();
+    let opened = cx.debug_bounds("open-note").expect("it opens in the list");
+    let listed = cx.debug_bounds("all-notes").unwrap();
+    assert!(opened.top() > listed.top() && opened.bottom() <= listed.bottom());
+
+    hear(Mode::Proofread, vec![fix("Nobody", "No body"), done()], cx);
+    assert_eq!(groups(cx), [("Story", 1), ("Proofread", 1)]);
+    hear(Mode::Chat, list(), cx);
+    assert_eq!(groups(cx), [("Story", 1), ("Proofread", 2)]);
+
+    notes.update(cx, |notes, cx| {
+        let id = notes.shown(cx)[0].id;
+        notes.close(id, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(groups(cx), [("Story", 1), ("Proofread", 1)]);
+    panel.update(cx, |panel, cx| {
+        panel.clear(cx);
+        assert!(has_earlier(panel, cx));
+    });
+}
+
+#[gpui::test]
+fn a_note_far_down_the_list_is_scrolled_to(cx: &mut TestAppContext) {
+    let (panel, editor, notes, cx) = open(cx);
+    start(&panel, &editor, Mode::Story, cx);
+    panel.update(cx, |panel, cx| {
+        for n in 0..60 {
+            let text = format!("Question {n}?");
+            panel.receive("One.md", AgentEvent::Question { text }, cx);
+        }
+        panel.receive("One.md", note(), cx);
+        panel.receive("One.md", AgentEvent::Done, cx);
+    });
+    start(&panel, &editor, Mode::Chat, cx);
+    panel.update(cx, |panel, cx| {
+        panel.receive("One.md", AgentEvent::ListNotes, cx);
+        panel.receive("One.md", AgentEvent::Done, cx);
+    });
+    cx.run_until_parked();
+    let (first, last) = notes.read_with(cx, |notes, cx| {
+        let shown = notes.shown(cx);
+        (shown[0].id, shown[shown.len() - 1].id)
+    });
+    for id in [last, first] {
+        notes.update(cx, |notes, cx| notes.go_to(Some(id), cx));
+        cx.run_until_parked();
+        let view = panel.read_with(cx, |panel, _| panel.scroll.bounds());
+        let opened = cx.debug_bounds("open-note").unwrap();
+        assert!(
+            opened.top() >= view.top() && opened.bottom() <= view.bottom(),
+            "{opened:?} in {view:?}"
+        );
+    }
+}
+
+#[gpui::test]
 fn notes_for_a_closed_writing_wait_until_it_is_open(cx: &mut TestAppContext) {
     let (panel, editor, notes, cx) = open(cx);
     start(&panel, &editor, Mode::Story, cx);
@@ -354,7 +450,7 @@ fn notes_for_a_closed_writing_wait_until_it_is_open(cx: &mut TestAppContext) {
         panel.stop(cx);
         panel.clear(cx);
         assert!(panel.conversations.is_empty());
-        assert!(panel.has_earlier(cx), "clearing the talk keeps the notes");
+        assert!(has_earlier(panel, cx), "clearing the talk keeps the notes");
     });
     cx.run_until_parked();
 }
@@ -461,7 +557,7 @@ fn a_talk_is_there_after_a_restart_and_goes_with_the_next_question(cx: &mut Test
             answered: "Nobody's yet.".into(),
         };
         assert_eq!(talk.earlier(), [turn], "a reading isn't part of the talk");
-        assert!(!panel.has_earlier(cx), "its notes are still its own");
+        assert!(!has_earlier(panel, cx), "its notes are still its own");
 
         panel.clear(cx);
         assert!(panel.conversations.is_empty());

@@ -257,3 +257,36 @@ fn a_right_click_on_the_space_around_the_tiles_makes_and_exports_there(cx: &mut 
         assert_eq!(shell.open_name.as_deref(), Some("Novel/Untitled.md"));
     });
 }
+
+#[gpui::test]
+fn the_more_button_opens_the_same_menu_and_closes_it(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("Novel")).unwrap();
+    std::fs::write(dir.path().join("Novel/One.md"), "One").unwrap();
+    let (_, shell, cx) = shell_on(dir.path(), cx);
+    cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+    let click = |target: &'static str, cx: &mut VisualTestContext| {
+        let at = cx.debug_bounds(target).unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+
+    click("home-more", cx);
+    assert!(cx.debug_bounds("space-New binder").is_some());
+    assert!(cx.debug_bounds("space-Cards").is_none());
+    click("home-more", cx);
+    assert!(cx.debug_bounds("space-New binder").is_none());
+
+    shell.update_in(cx, |shell, window, cx| {
+        shell.go_home(Some("Novel".into()), window, cx);
+    });
+    cx.run_until_parked();
+    click("home-more", cx);
+    let menu = cx.debug_bounds("space-Export…").unwrap();
+    assert!(menu.right() <= px(1280.));
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("space-Export…").is_none());
+    click("home-more", cx);
+    click("space-Open manuscript", cx);
+    shell.read_with(cx, |shell, _| assert!(shell.book_view().is_some()));
+}

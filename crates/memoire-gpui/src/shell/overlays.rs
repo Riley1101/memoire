@@ -111,13 +111,13 @@ impl Shell {
             Choice::NewScreenplay => self.create_screenplay(target, window, cx),
             Choice::GoHome => self.go_home(None, window, cx),
             Choice::GoBack => self.go_back(window, cx),
+            Choice::GoForward => self.go_forward(window, cx),
+            Choice::CloseWriting => self.close_writing(window, cx),
             Choice::Save => {
-                if let Some(screen) = &self.writing {
-                    let editor = screen.read(cx).editor().clone();
-                    editor.update(cx, crate::editor::EditorView::save_if_dirty);
-                }
+                self.save_writing(cx);
             }
             Choice::ToggleLibrary => self.toggle_library(window, cx),
+            Choice::ToggleBook => self.toggle_book(window, cx),
             Choice::ToggleHistory => self.toggle_history(window, cx),
             Choice::ToggleScene => self.toggle_scene(window, cx),
             #[cfg(feature = "desktop")]
@@ -198,11 +198,8 @@ impl Shell {
         let Some(root) = self.content_dir.clone() else {
             return;
         };
-        if let Some(screen) = &self.writing {
-            let editor = screen.read(cx).editor().clone();
-            if !editor.update(cx, crate::editor::EditorView::save_if_dirty) {
-                return;
-            }
+        if !self.save_writing(cx) {
+            return;
         }
         let writing = self.open_name.clone();
         let library = self.library.clone();
@@ -264,6 +261,7 @@ impl Shell {
                 } => {
                     shell.close_import(window, cx);
                     shell.reload_library(cx);
+                    shell.refill_book(window, cx);
                     shell.show_imported(report, destination, window, cx);
                 }
             });
@@ -355,27 +353,44 @@ impl Shell {
         {
             return false;
         }
+        if matches!(self.page, Some(Page::Codex { .. })) {
+            self.mark_leaving(cx);
+        }
         self.page = None;
         self.home_sheet = false;
         true
     }
 
     pub fn open_codex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use trail::Stop;
+        let (binder, writing) = match self.opened_over(cx) {
+            Stop::Home { dir } => (dir, None),
+            Stop::Writing { name, .. } => (None, Some(name)),
+            Stop::Book { binder, at } => (Some(binder), at.map(|(name, _)| name)),
+            Stop::Codex {
+                binder, writing, ..
+            } => (binder, writing),
+        };
+        let binder = match &writing {
+            Some(name) => memoire_core::name::binder(name).map(str::to_string),
+            None => binder.map(|dir| memoire_core::name::top(&dir).to_string()),
+        };
+        self.open_codex_for(binder, writing, window, cx);
+    }
+
+    pub(super) fn open_codex_for(
+        &mut self,
+        binder: Option<String>,
+        writing: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = self.content_dir.clone() else {
             return;
         };
         if matches!(self.page, Some(Page::Codex { .. })) {
             return;
         }
-        let binder = match &self.open_name {
-            Some(name) => memoire_core::name::binder(name).map(str::to_string),
-            None => self.home.read(cx).binder().map(str::to_string),
-        };
-        let came_from = self
-            .open_name
-            .clone()
-            .zip(self.writing.as_ref())
-            .map(|(name, screen)| (name, screen.read(cx).editor().read(cx).place()));
         if !self.leave_pages(cx) {
             return;
         }
@@ -386,16 +401,14 @@ impl Shell {
             Err(SaveFailed) => return,
         }
         let library = self.library.clone();
-        let title = came_from
-            .as_ref()
-            .map(|(name, _)| memoire_core::name::title(name).to_string());
-        let screen = cx.new(|cx| CodexScreen::new(root, library, binder, title, window, cx));
-        if let Some((name, _)) = &came_from {
-            screen.update(cx, |screen, _| screen.opened_from(name.clone()));
+        let shell = cx.weak_entity();
+        let screen = cx.new(|cx| CodexScreen::new(root, library, binder, shell, window, cx));
+        if let Some(name) = writing {
+            screen.update(cx, |screen, _| screen.opened_from(name));
         }
         let subscription =
             cx.subscribe_in(&screen, window, |shell, _, event, window, cx| match event {
-                CodexEvent::Close => shell.leave_codex(window, cx),
+                CodexEvent::Close => shell.go_back(window, cx),
                 CodexEvent::Open(name) => {
                     shell.open_named(name, window, cx);
                 }
@@ -403,7 +416,6 @@ impl Shell {
         screen.focus_handle(cx).focus(window, cx);
         self.page = Some(Page::Codex {
             screen,
-            came_from,
             _events: subscription,
         });
         cx.notify();
@@ -419,24 +431,6 @@ impl Shell {
         if let Some(Page::Codex { screen: codex, .. }) = &self.page {
             codex.update(cx, |codex, cx| codex.show_entry(path, window, cx));
         }
-    }
-
-    pub(super) fn leave_codex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let came_from = match &self.page {
-            Some(Page::Codex { came_from, .. }) => came_from.clone(),
-            _ => None,
-        };
-        if let Some((name, place)) = came_from
-            && self.open_named(&name, window, cx)
-        {
-            if let Some(screen) = &self.writing {
-                let editor = screen.read(cx).editor().clone();
-                editor.update(cx, |editor, cx| editor.return_to(place, window, cx));
-            }
-            return;
-        }
-        let dir = self.home.read(cx).dir().map(str::to_string);
-        self.go_home(dir, window, cx);
     }
 
     pub fn open_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {

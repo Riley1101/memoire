@@ -77,9 +77,9 @@ fn accepting_all_takes_only_the_fixes_of_that_reading(cx: &mut TestAppContext) {
         add(notes, fix(), cx);
         add(notes, note("read the map"), cx);
         add(notes, fix(), cx);
-        notes.accept_all(8, cx);
+        notes.accept_all(&[8], cx);
         assert_eq!(notes.shown(cx).len(), 3);
-        notes.accept_all(7, cx);
+        notes.accept_all(&[7], cx);
         assert_eq!(notes.shown_ids(cx), [2]);
     });
     editor.read_with(cx, |editor, _| {

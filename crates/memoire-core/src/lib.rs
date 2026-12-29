@@ -19,6 +19,8 @@ pub mod name;
 pub mod paths;
 #[cfg(feature = "pdf")]
 pub mod pdf;
+#[cfg(feature = "pdf")]
+mod pdf_import;
 pub mod rtf;
 pub mod search;
 #[cfg(feature = "desktop")]

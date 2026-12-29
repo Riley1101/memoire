@@ -2,8 +2,13 @@
 //! the writings edited last; a binder or a folder in one shows its folders,
 //! then its writings in book order. A page opens its writing, a folder opens
 //! itself; dropping a page on a folder moves the writing there. A right click
-//! on a tile acts on it, and one on the space around them makes, imports or
-//! exports here.
+//! on a tile acts on it. The … in the bar and a right click on the space
+//! around the tiles open the same menu: how a binder is shown, then making,
+//! importing and exporting here.
+//!
+//! A binder can show all its scenes as cards instead, part by part, each page
+//! with its synopsis on it; each binder remembers which it shows. There pages
+//! drag from part to part and parts drag into a new order.
 //!
 //! Keys (bound in `keymap`): arrows move between tiles, ↵ opens, ⌫ or esc
 //! goes up a level, F2 renames, Delete moves to the trash.
@@ -21,7 +26,7 @@ use crate::icons::{IconName, icon};
 use crate::library::{Library, Writing, binder_colour};
 use crate::shell::Shell;
 use crate::stats::words_label;
-use crate::store::Store;
+use crate::store::{Store, key};
 use crate::theme::{self, Theme};
 use crate::tiles;
 pub use crate::time::when;
@@ -31,6 +36,7 @@ use crate::ui::{Chrome, tb_btn};
 const RECENT: usize = 10;
 const FOLDER_TILE: f32 = 200.;
 const PAGE_TILE: f32 = 140.;
+const SCENE_TILE: f32 = 196.;
 const GAP: f32 = 12.;
 
 gpui::actions!(
@@ -58,6 +64,30 @@ pub enum Tile {
 pub struct Dragged {
     pub name: String,
     pub title: String,
+}
+
+#[derive(Clone)]
+struct DraggedPart {
+    path: String,
+    label: String,
+}
+
+struct Group {
+    path: String,
+    label: Option<String>,
+    depth: usize,
+    names: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum SpaceMenu {
+    At(Point<Pixels>),
+    Bar,
+}
+
+enum SpaceItem {
+    View(bool),
+    Act(Box<dyn gpui::Action>),
 }
 
 pub struct Ghost(String);
@@ -98,10 +128,13 @@ pub struct HomeScreen {
     selected: Option<usize>,
     hovered: Option<usize>,
     menu: Option<(usize, Point<Pixels>)>,
-    space_menu: Option<Point<Pixels>>,
+    space_menu: Option<SpaceMenu>,
+    more_closed_at: Option<Point<Pixels>>,
     fold: Option<Point<Pixels>>,
     fold_closed_at: Option<Point<Pixels>>,
     drop_at: Option<(usize, bool)>,
+    part_drop_at: Option<(usize, bool)>,
+    cards: bool,
     renaming: Option<Rename>,
 }
 
@@ -116,9 +149,12 @@ impl HomeScreen {
             hovered: None,
             menu: None,
             space_menu: None,
+            more_closed_at: None,
             fold: None,
             fold_closed_at: None,
             drop_at: None,
+            part_drop_at: None,
+            cards: false,
             renaming: None,
         }
     }
@@ -131,6 +167,7 @@ impl HomeScreen {
             self.dir = parent(dir);
         }
         self.library = library;
+        self.cards = self.shows_cards(cx);
         self.selected = None;
         self.hovered = None;
         self.menu = None;
@@ -141,6 +178,7 @@ impl HomeScreen {
 
     pub fn show(&mut self, dir: Option<String>, cx: &mut Context<Self>) {
         self.dir = dir;
+        self.cards = self.shows_cards(cx);
         self.selected = None;
         self.hovered = None;
         self.menu = None;
@@ -154,12 +192,65 @@ impl HomeScreen {
         self.dir.as_deref()
     }
 
+    #[cfg(test)]
+    pub fn cards(&self) -> bool {
+        self.cards
+    }
+
     pub fn binder(&self) -> Option<&str> {
         self.dir.as_deref().map(memoire_core::name::top)
     }
 
+    fn groups(&self) -> Option<Vec<Group>> {
+        let dir = self.dir.as_ref().filter(|_| self.cards)?;
+        let mut groups = vec![Group {
+            path: dir.clone(),
+            label: None,
+            depth: 0,
+            names: Vec::new(),
+        }];
+        for entry in self.library.outline(dir).iter() {
+            if entry.folder {
+                groups.push(Group {
+                    path: entry.path.clone(),
+                    label: Some(entry.label.clone()),
+                    depth: entry.depth,
+                    names: Vec::new(),
+                });
+            } else if let Some(group) = groups.last_mut() {
+                group.names.push(entry.path.clone());
+            }
+        }
+        groups.retain(|group| group.label.is_some() || !group.names.is_empty());
+        Some(groups)
+    }
+
+    fn shows_cards(&self, cx: &App) -> bool {
+        let Some((binder, store)) = self.binder().zip(cx.try_global::<Store>()) else {
+            return false;
+        };
+        store.object(key::CARDS).get(binder) == Some(&true.into())
+    }
+
+    fn show_cards(&mut self, cards: bool, cx: &mut Context<Self>) {
+        let Some(binder) = self.binder().map(str::to_string) else {
+            return;
+        };
+        self.cards = cards;
+        cx.update_global::<Store, _>(|store, _| store.set_in(key::CARDS, &binder, cards.into()));
+        self.selected = None;
+        self.hovered = None;
+        self.menu = None;
+        self.renaming = None;
+        cx.notify();
+    }
+
     fn tiles(&self) -> (Vec<Tile>, Vec<Tile>) {
         let library = &self.library;
+        if let Some(groups) = self.groups() {
+            let names = groups.into_iter().flat_map(|group| group.names);
+            return (Vec::new(), names.map(Tile::Writing).collect());
+        }
         match &self.dir {
             None => (
                 library
@@ -326,6 +417,19 @@ impl HomeScreen {
         });
     }
 
+    fn open_manuscript(&mut self, tile: &Tile, window: &mut Window, cx: &mut Context<Self>) {
+        let (binder, at) = match tile {
+            Tile::Folder(path) => (path.clone(), None),
+            Tile::Writing(name) => match memoire_core::name::binder(name) {
+                Some(binder) => (binder.to_string(), Some(name.clone())),
+                None => return,
+            },
+        };
+        self.with_shell(window, cx, move |shell, window, cx| {
+            shell.open_manuscript(&binder, at.as_deref(), window, cx);
+        });
+    }
+
     fn export(&mut self, tile: &Tile, window: &mut Window, cx: &mut Context<Self>) {
         let Tile::Folder(path) = tile else { return };
         let path = path.clone();
@@ -438,7 +542,14 @@ impl HomeScreen {
         let per_row = |tile: f32| (((width + GAP) / (tile + GAP)).floor() as usize).max(1);
         let mut places = Vec::with_capacity(count);
         let mut row = 0;
-        for (len, tile) in [(folders.len(), FOLDER_TILE), (writings.len(), PAGE_TILE)] {
+        let runs = match self.groups() {
+            Some(groups) => groups
+                .iter()
+                .map(|group| (group.names.len(), SCENE_TILE))
+                .collect(),
+            None => vec![(folders.len(), FOLDER_TILE), (writings.len(), PAGE_TILE)],
+        };
+        for (len, tile) in runs {
             let cols = per_row(tile);
             for i in 0..len {
                 places.push((row + i / cols, (i % cols) as f32 * (tile + GAP) + tile / 2.));
@@ -552,35 +663,66 @@ impl HomeScreen {
             }
         }
 
+        let back = self
+            .shell
+            .upgrade()
+            .and_then(|shell| shell.read(cx).been_before())
+            .map(|place| {
+                let tip = crate::keymap::with_hint(
+                    &format!("Back to {place}"),
+                    &crate::shell::GoBack,
+                    cx,
+                );
+                div().debug_selector(|| "home-back".into()).child(
+                    tb_btn("back", IconName::ArrowLeft, tip)
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::shell::GoBack), cx);
+                        })
+                        .render(theme),
+                )
+            });
         let in_dir = self.dir.clone();
-        let import = tb_btn(
-            "import",
-            IconName::FileInput,
-            crate::keymap::with_hint("Import…", &crate::shell::Import, cx),
-        )
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::shell::Import), cx))
-        .render(theme);
-        let export = self.dir.is_some().then(|| {
-            tb_btn("export", IconName::Share, "Export…")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.with_shell(window, cx, move |shell, window, cx| {
-                        shell.open_export(window, cx);
-                    });
-                }))
-                .render(theme)
-        });
-        let folder_tip = crate::keymap::with_hint(
-            if self.dir.is_some() {
-                "New folder"
-            } else {
-                "New binder"
-            },
-            &NewFolder,
-            cx,
-        );
-        let new_folder = tb_btn("new-folder", IconName::FolderPlus, folder_tip)
-            .on_click(cx.listener(|this, _, window, cx| this.new_folder(&NewFolder, window, cx)))
-            .render(theme);
+        let more = div()
+            .relative()
+            .flex_none()
+            .child(
+                div()
+                    .debug_selector(|| "home-more".into())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            if this.more_closed_at.take() == Some(event.position) {
+                                return;
+                            }
+                            this.focus.focus(window, cx);
+                            this.space_menu = match this.space_menu {
+                                Some(SpaceMenu::Bar) => None,
+                                _ => Some(SpaceMenu::Bar),
+                            };
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        tb_btn("more", IconName::Ellipsis, "More")
+                            .pressed(self.space_menu == Some(SpaceMenu::Bar))
+                            .render(theme),
+                    ),
+            )
+            .children((self.space_menu == Some(SpaceMenu::Bar)).then(|| {
+                div()
+                    .absolute()
+                    .top(px(l.field_height + 6.))
+                    .right_0()
+                    .child(
+                        deferred(
+                            anchored()
+                                .anchor(gpui::Anchor::TopRight)
+                                .snap_to_window()
+                                .child(self.space_list(theme, cx)),
+                        )
+                        .with_priority(1),
+                    )
+            }));
         let writing_tip = crate::keymap::with_hint("New writing", &crate::shell::NewWriting, cx);
         let new_writing = tb_btn("new-writing", IconName::SquarePen, writing_tip)
             .accent(true)
@@ -601,6 +743,7 @@ impl HomeScreen {
             .pl(px(l.toolbar_pad_left))
             .pr(px(l.toolbar_pad_right))
             .text_size(px(13.))
+            .children(back)
             .children(narrow.then(|| {
                 tb_btn(
                     "library",
@@ -613,9 +756,7 @@ impl HomeScreen {
                 .render(theme)
             }))
             .child(crumbs.flex_1())
-            .child(import)
-            .children(export)
-            .child(new_folder)
+            .child(more)
             .child(new_writing)
             .into_any_element()
     }
@@ -662,6 +803,7 @@ impl HomeScreen {
         };
         div()
             .id(SharedString::from(format!("tile-{index}")))
+            .debug_selector(move || format!("tile-{index}"))
             .relative()
             .flex()
             .flex_col()
@@ -832,6 +974,28 @@ impl HomeScreen {
             .into_any_element()
     }
 
+    fn details(&self, writing: &Writing, hovered: bool) -> Vec<String> {
+        let words = words_label(writing.words);
+        let left_out = (hovered && writing.left_out).then(|| "not exported".to_string());
+        let mut details = Vec::new();
+        if self.cards {
+            details.extend(writing.status.clone().filter(|status| !status.is_empty()));
+            if writing.words > 0 || details.is_empty() {
+                details.push(words);
+            }
+        } else {
+            let at_home = self.dir.is_none();
+            details.extend(writing.binder.clone().filter(|_| at_home));
+            if hovered {
+                details.push(words);
+            } else if at_home {
+                details.push(when(writing.edited));
+            }
+        }
+        details.extend(left_out);
+        details
+    }
+
     fn page_tile(
         &self,
         index: usize,
@@ -842,18 +1006,8 @@ impl HomeScreen {
         let c = theme.colors();
         let hovered = self.hovered == Some(index);
         let title = writing.title();
-        let mut meta = Vec::new();
-        if self.dir.is_none() {
-            meta.extend(writing.binder.clone());
-        }
-        if hovered {
-            meta.push(words_label(writing.words));
-            if writing.left_out {
-                meta.push("not exported".into());
-            }
-        } else if self.dir.is_none() {
-            meta.push(when(writing.edited));
-        }
+        let scene = self.cards;
+        let meta = self.details(writing, hovered);
         let dot = writing
             .status
             .as_deref()
@@ -864,11 +1018,17 @@ impl HomeScreen {
             title: title.clone(),
         };
         let mut frame = self
-            .tile_frame(index, &tile, PAGE_TILE, theme, cx)
+            .tile_frame(
+                index,
+                &tile,
+                if scene { SCENE_TILE } else { PAGE_TILE },
+                theme,
+                cx,
+            )
             .on_drag(dragged, |dragged, _, _, cx| {
                 cx.new(|_| Ghost(dragged.title.clone()))
             });
-        if let Some(dir) = self.dir.clone() {
+        if self.dir.is_some() {
             let target = writing.name.clone();
             let this_page = target.clone();
             frame = frame
@@ -895,9 +1055,9 @@ impl HomeScreen {
                         return;
                     };
                     cx.notify();
-                    let (dir, moved, target) = (dir.clone(), dragged.name.clone(), target.clone());
+                    let (moved, target) = (dragged.name.clone(), target.clone());
                     this.with_shell(window, cx, move |shell, _, cx| {
-                        shell.reorder(&dir, &moved, &target, before, cx);
+                        shell.place_beside(&moved, &target, before, cx);
                     });
                 }));
             if let Some((_, before)) = self.drop_at.filter(|(i, _)| *i == index) {
@@ -918,13 +1078,146 @@ impl HomeScreen {
         }
         frame
             .child(faded(
-                tiles::page(&title, &writing.opening, theme),
+                if scene {
+                    tiles::scene(&writing.synopsis, &writing.opening, theme)
+                } else {
+                    tiles::page(&title, &writing.opening, theme)
+                },
                 writing.left_out,
                 theme,
             ))
             .child(self.name_line(&tile, title, dot, theme, cx))
             .child(Self::meta_line(meta.join(" · "), theme))
             .into_any_element()
+    }
+
+    fn part_head(
+        &self,
+        i: usize,
+        group: &Group,
+        label: &str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = theme.colors();
+        let words: usize = group
+            .names
+            .iter()
+            .filter_map(|name| self.library.find(name))
+            .map(|w| w.words)
+            .sum();
+        let count = format!(
+            "{}, {}",
+            writings_label(group.names.len()),
+            words_label(words)
+        );
+        let (path, into, beside) = (group.path.clone(), group.path.clone(), group.path.clone());
+        let dragged = DraggedPart {
+            path: path.clone(),
+            label: label.to_string(),
+        };
+        let fill = c.selection;
+        let mut head = div()
+            .id(("part", i))
+            .debug_selector(move || format!("part-{i}"))
+            .relative()
+            .flex()
+            .items_baseline()
+            .gap(px(8.))
+            .mt(px(if i == 0 { 0. } else { 22. }))
+            .mb(px(8.))
+            .ml(px(group.depth.saturating_sub(1) as f32 * 14.))
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(8.))
+            .cursor_grab()
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.heading_foreground)
+                    .child(label.to_string()),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(c.muted_foreground)
+                    .child(count),
+            )
+            .on_drag(dragged, |dragged, _, _, cx| {
+                cx.new(|_| Ghost(dragged.label.clone()))
+            })
+            .drag_over::<Dragged>(move |s, _, _, _| s.bg(fill))
+            .on_drop(cx.listener(move |this, dragged: &Dragged, window, cx| {
+                let (name, into) = (dragged.name.clone(), into.clone());
+                this.with_shell(window, cx, move |shell, _, cx| {
+                    shell.move_writing(&name, &into, cx);
+                });
+            }))
+            .on_drag_move(cx.listener(
+                move |this, event: &gpui::DragMoveEvent<DraggedPart>, _, cx| {
+                    let moved = &event.drag(cx).path;
+                    let over = event.bounds.contains(&event.event.position)
+                        && *moved != path
+                        && parent(moved) == parent(&path);
+                    let now = if over {
+                        Some((i, event.event.position.y < event.bounds.center().y))
+                    } else if this.part_drop_at.is_some_and(|(at, _)| at == i) {
+                        None
+                    } else {
+                        this.part_drop_at
+                    };
+                    if now != this.part_drop_at {
+                        this.part_drop_at = now;
+                        cx.notify();
+                    }
+                },
+            ))
+            .on_drop(cx.listener(move |this, dragged: &DraggedPart, window, cx| {
+                let Some((_, before)) = this.part_drop_at.take() else {
+                    return;
+                };
+                cx.notify();
+                let (moved, target) = (dragged.path.clone(), beside.clone());
+                this.with_shell(window, cx, move |shell, _, cx| {
+                    shell.reorder_parts(&moved, &target, before, cx);
+                });
+            }));
+        if let Some((_, before)) = self.part_drop_at.filter(|(at, _)| *at == i) {
+            let bar = div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .h(px(3.))
+                .rounded(px(2.))
+                .bg(c.primary);
+            head = head.child(if before {
+                bar.top(px(-3.))
+            } else {
+                bar.bottom(px(-3.))
+            });
+        }
+        head.into_any_element()
+    }
+
+    fn card_groups(&self, groups: &[Group], theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let library = self.library.clone();
+        let mut body = div().flex().flex_col();
+        let mut index = 0;
+        for (i, group) in groups.iter().enumerate() {
+            if let Some(label) = &group.label {
+                body = body.child(self.part_head(i, group, label, theme, cx));
+            }
+            let mut grid = div().flex().flex_wrap().gap(px(GAP));
+            for name in &group.names {
+                if let Some(writing) = library.find(name) {
+                    grid = grid.child(self.page_tile(index, writing, theme, cx));
+                }
+                index += 1;
+            }
+            body = body.child(grid);
+        }
+        body.into_any_element()
     }
 
     fn menu(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -954,6 +1247,17 @@ impl HomeScreen {
                 |this, tile, window, cx| this.start_rename(tile.clone(), window, cx),
             ),
         ];
+        if writing && self.dir.is_some() {
+            items.insert(
+                1,
+                (
+                    "Open in manuscript",
+                    String::new(),
+                    false,
+                    |this, tile, window, cx| this.open_manuscript(tile, window, cx),
+                ),
+            );
+        }
         if writing {
             items.push((
                 "Duplicate",
@@ -963,6 +1267,16 @@ impl HomeScreen {
             ));
         }
         if !writing {
+            if let Tile::Folder(path) = &tile
+                && !path.contains('/')
+            {
+                items.push((
+                    "Open manuscript",
+                    key(&crate::shell::ToggleBook),
+                    false,
+                    |this, tile, window, cx| this.open_manuscript(tile, window, cx),
+                ));
+            }
             items.push((
                 "Export…",
                 String::new(),
@@ -1023,50 +1337,96 @@ impl HomeScreen {
 
 impl HomeScreen {
     fn space_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let at = self.space_menu?;
+        let Some(SpaceMenu::At(at)) = self.space_menu else {
+            return None;
+        };
+        Some(
+            deferred(
+                anchored()
+                    .position(at)
+                    .snap_to_window()
+                    .child(self.space_list(theme, cx)),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
+    }
+
+    fn space_groups(&self, cx: &App) -> Vec<Vec<(&'static str, SpaceItem)>> {
+        let act = |action: Box<dyn gpui::Action>| SpaceItem::Act(action);
         let inside = self.dir.is_some();
-        let mut making: Vec<(&str, Box<dyn gpui::Action>)> =
-            vec![("New writing", Box::new(crate::shell::NewWriting))];
+        let mut groups = Vec::new();
+        if inside {
+            groups.push(vec![
+                ("Folders", SpaceItem::View(false)),
+                ("Cards", SpaceItem::View(true)),
+                ("Open manuscript", act(Box::new(crate::shell::ToggleBook))),
+            ]);
+        }
+        let mut making = vec![("New writing", act(Box::new(crate::shell::NewWriting)))];
         if cx.global::<Store>().screenplays() {
-            making.push(("New screenplay", Box::new(crate::shell::NewScreenplay)));
+            making.push(("New screenplay", act(Box::new(crate::shell::NewScreenplay))));
         }
         making.push((
             if inside { "New folder" } else { "New binder" },
-            Box::new(NewFolder),
+            act(Box::new(NewFolder)),
         ));
-        let mut moving: Vec<(&str, Box<dyn gpui::Action>)> =
-            vec![("Import…", Box::new(crate::shell::Import))];
+        groups.push(making);
+        let mut moving = vec![("Import…", act(Box::new(crate::shell::Import)))];
         if inside {
-            moving.push(("Export…", Box::new(crate::shell::Export)));
+            moving.push(("Export…", act(Box::new(crate::shell::Export))));
         }
-        let rule_before = making.len();
+        groups.push(moving);
+        groups
+    }
+
+    fn space_list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let c = theme.colors();
+        let inside = self.dir.is_some();
         let mut list = crate::ui::menu(theme)
             .id("space-menu")
             .occlude()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.space_menu = None;
+            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                if this.space_menu.take() == Some(SpaceMenu::Bar) {
+                    this.more_closed_at = Some(event.position);
+                }
                 cx.notify();
             }));
-        for (i, (label, action)) in making.into_iter().chain(moving).enumerate() {
-            if i == rule_before {
+        for (g, group) in self.space_groups(cx).into_iter().enumerate() {
+            if g > 0 {
                 list = list.child(crate::ui::menu_rule(theme));
             }
-            let key = crate::keymap::hint(action.as_ref(), cx).unwrap_or_default();
-            list = list.child(
-                crate::ui::menu_item(i, label, key, false, theme)
-                    .debug_selector(|| format!("space-{label}"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.space_menu = None;
-                        window.dispatch_action(action.boxed_clone(), cx);
-                        cx.notify();
-                    })),
-            );
+            for (label, item) in group {
+                let (key, checked) = match &item {
+                    SpaceItem::View(cards) => (None, self.cards == *cards),
+                    SpaceItem::Act(action) => (crate::keymap::hint(action.as_ref(), cx), false),
+                };
+                let row = div()
+                    .flex()
+                    .items_center()
+                    .children(inside.then(|| {
+                        div().flex_none().w(px(20.)).children(
+                            checked.then(|| icon(IconName::Check, 13., 1.9).text_color(c.primary)),
+                        )
+                    }))
+                    .child(label);
+                list = list.child(
+                    crate::ui::menu_item(label, row, key.unwrap_or_default(), false, theme)
+                        .debug_selector(|| format!("space-{label}"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.space_menu = None;
+                            match &item {
+                                SpaceItem::View(cards) => this.show_cards(*cards, cx),
+                                SpaceItem::Act(action) => {
+                                    window.dispatch_action(action.boxed_clone(), cx);
+                                }
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
         }
-        Some(
-            deferred(anchored().position(at).snap_to_window().child(list))
-                .with_priority(1)
-                .into_any_element(),
-        )
+        list.into_any_element()
     }
 
     fn fold_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1166,6 +1526,10 @@ impl Render for HomeScreen {
         let mut body = div().flex().flex_col().px(px(36.)).pt(px(8.)).pb(px(48.));
         let headed = self.dir.is_none() && !folders.is_empty() && !writings.is_empty();
         body = body.when(!headed, |b| b.pt(px(20.)));
+        let groups = self.groups();
+        if let Some(groups) = &groups {
+            body = body.child(self.card_groups(groups, &theme, cx));
+        }
         if !folders.is_empty() {
             let mut grid = div().flex().flex_wrap().gap(px(GAP)).mb(px(26.));
             for (i, tile) in folders.iter().enumerate() {
@@ -1179,7 +1543,7 @@ impl Render for HomeScreen {
                 })
                 .child(grid);
         }
-        if !writings.is_empty() {
+        if !writings.is_empty() && groups.is_none() {
             let mut grid = div().flex().flex_wrap().gap(px(GAP));
             let library = self.library.clone();
             for (i, tile) in writings.iter().enumerate() {
@@ -1193,11 +1557,11 @@ impl Render for HomeScreen {
                 .when(headed, |b| b.child(Self::section(&theme, "Recent", None)))
                 .child(grid);
         }
-        if folders.is_empty() && writings.is_empty() {
+        if folders.is_empty() && writings.is_empty() && groups.is_none_or(|g| g.is_empty()) {
             let empty = if self.dir.is_some() {
-                "Nothing here yet. New makes a writing."
+                "Nothing here yet. The pen starts a writing, the … menu has the rest."
             } else {
-                "No binders yet. The folder button makes one."
+                "No binders yet. Make one from the … menu, or right-click here."
             };
             body = body.child(
                 div()
@@ -1262,7 +1626,7 @@ impl Render for HomeScreen {
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
                             this.focus.focus(window, cx);
                             this.selected = None;
-                            this.space_menu = Some(event.position);
+                            this.space_menu = Some(SpaceMenu::At(event.position));
                             cx.notify();
                         }),
                     )

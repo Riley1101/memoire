@@ -398,11 +398,11 @@ impl OpenNotes {
         self.save(cx);
     }
 
-    pub fn accept_all(&mut self, reading: i64, cx: &mut Context<Self>) {
+    pub fn accept_all(&mut self, readings: &[i64], cx: &mut Context<Self>) {
         let fixes: Vec<u64> = self
             .notes
             .iter()
-            .filter(|note| note.reading == reading)
+            .filter(|note| readings.contains(&note.reading))
             .map(|note| note.id)
             .collect();
         let settled: Vec<(u64, Settled)> = fixes

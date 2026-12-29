@@ -103,6 +103,7 @@ impl Trail {
             (StepKind::Recall, "searched your library"),
             (StepKind::Continuity, "checked the codex"),
             (StepKind::Echoes, "counted repeats"),
+            (StepKind::Notes, "listed your notes"),
         ] {
             if did(kind) > 0 {
                 parts.push(what.into());
@@ -146,6 +147,7 @@ fn going_on(step: &Step) -> String {
         StepKind::Continuity => "Checking against the codex".into(),
         StepKind::Sheet => format!("Reading the sheet for {}", step.about),
         StepKind::Recall => format!("Searching your library for {}", quoted(step)),
+        StepKind::Notes => "Gathering your notes".into(),
     }
 }
 
@@ -164,6 +166,7 @@ pub(super) fn told(step: &Step) -> String {
             StepKind::Continuity => "Tried to check against the codex".into(),
             StepKind::Sheet => format!("Looked for a sheet for {}", step.about),
             StepKind::Recall => format!("Tried to search your library for {}", quoted(step)),
+            StepKind::Notes => "Tried to list your notes".into(),
         };
     }
     match step.kind {
@@ -176,6 +179,7 @@ pub(super) fn told(step: &Step) -> String {
         StepKind::Continuity => "Checked against the codex".into(),
         StepKind::Sheet => format!("Read the sheet for {}", step.about),
         StepKind::Recall => format!("Searched your library for {}", quoted(step)),
+        StepKind::Notes => "Listed your notes".into(),
     }
 }
 
@@ -197,6 +201,7 @@ fn glyph(kind: StepKind) -> IconName {
         StepKind::Continuity => IconName::GitCompare,
         StepKind::Sheet => IconName::BookUser,
         StepKind::Recall => IconName::Search,
+        StepKind::Notes => IconName::List,
     }
 }
 

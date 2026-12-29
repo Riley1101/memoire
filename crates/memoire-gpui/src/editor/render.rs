@@ -34,75 +34,11 @@ impl EditorView {
     }
 
     pub(super) fn render_header(&self, theme: &Theme, viewport: Pixels) -> AnyElement {
-        let colors = theme.colors();
-        let layout = theme.layout();
-        let paper = theme.flavour == Flavour::Paper;
-        let name = self.name();
-        let size = if self.wide {
-            layout.writer_title_size_md
-        } else {
-            layout.writer_title_size
-        };
-        let look = theme.title();
-        let rem = theme.rem();
-        let (color, text) = match (name.is_empty(), paper) {
-            (false, true) => (colors.paper_ink.into(), name),
-            (false, false) => (colors.foreground.into(), name),
-            (true, true) => (Hsla::from(colors.paper_meta).opacity(0.5), UNTITLED.into()),
-            (true, false) => (
-                Hsla::from(colors.muted_foreground).opacity(0.35),
-                UNTITLED.into(),
-            ),
-        };
-        let mut title = div()
-            .w_full()
-            .font_family(look.family)
-            .text_size(px(size))
-            .line_height(px((size * look.leading).round()))
-            .font_weight(look.weight)
-            .text_color(color)
-            .child(text);
-        if look.italic {
-            title = title.italic();
-        }
-        let gap = px(layout.writer_gap_title);
-        let mut header =
-            div()
-                .flex()
-                .flex_col()
-                .pt(px(layout.writer_padding_y))
-                .pb(if self.focus_mode {
-                    gap + viewport * 0.4
-                } else {
-                    gap + px(layout.writer_editor_pt)
-                });
-        if paper {
-            let rule = || {
-                div()
-                    .mx_auto()
-                    .w(px(4. * rem))
-                    .h(px(1.))
-                    .bg(colors.paper_ornament)
-            };
-            header = header
-                .child(rule())
-                .child(title.text_center().py(px((1.75 * rem).round())))
-                .child(rule())
-                .child(
-                    div()
-                        .mt(px(1.5 * rem))
-                        .mb(px(2. * rem))
-                        .text_center()
-                        .font_family(theme::SERIF)
-                        .text_size(px(0.95 * rem))
-                        .line_height(px(0.95 * rem * 1.4))
-                        .text_color(colors.paper_meta)
-                        .child(self.byline.clone()),
-                );
-        } else {
-            header = header.child(title);
-        }
-        header.into_any_element()
+        title_block(&self.name(), &self.byline, self.wide, theme)
+            .when(self.focus_mode, |header| {
+                header.pb(viewport * 0.4 - px(theme.layout().writer_editor_pt))
+            })
+            .into_any_element()
     }
 
     pub(super) fn render_footer(theme: &Theme, viewport: Pixels) -> AnyElement {
@@ -859,16 +795,21 @@ pub(super) fn ornament(theme: &Theme) -> gpui::Div {
         .child("❧")
 }
 
-impl Render for EditorView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl EditorView {
+    pub(crate) fn begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let title = self.title();
         if title != self.window_title {
+            self.window_title.clone_from(&title);
             window.set_window_title(&title);
-            self.window_title = title;
         }
         self.refresh_find();
         let head = self.editor.selection().head;
         let drawn = self.drawn.take();
+        if self.reveal_caret
+            && let Some(ix) = self.item_of(head.block)
+        {
+            self.list.unfold_to(ix);
+        }
         if self.reveal_caret
             && self.reveal_frames < 4
             && !self.layouts.borrow().contains_key(&head.block)
@@ -885,17 +826,12 @@ impl Render for EditorView {
             } else if drawn.is_some_and(beside) {
                 self.list.scroll_to_reveal_item(ix);
             } else {
-                self.list.scroll_to(ListOffset {
-                    item_ix: ix,
-                    offset_in_item: px(0.),
-                });
+                self.list.scroll_to(ix, px(0.));
             }
             self.reveal_frames += 1;
             window.request_animation_frame();
         }
         let caret_drawn = self.layouts.borrow().contains_key(&head.block);
-        self.layouts.borrow_mut().clear();
-        self.marks.laid().borrow_mut().clear();
         let focused = self.focus.is_focused(window);
         self.keep_blinking(focused, head, cx);
         let popover = self.popover().filter(|p| {
@@ -915,6 +851,27 @@ impl Render for EditorView {
                 self.anchor.set(None);
             }
         }
+        self.popped = popover;
+    }
+
+    pub(crate) fn clear_laid(&self) {
+        self.layouts.borrow_mut().clear();
+        self.marks.laid().borrow_mut().clear();
+    }
+
+    pub(crate) fn frame(
+        &mut self,
+        active: bool,
+        page: &BookPage,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Rc<Frame> {
+        if !active {
+            self.reveal_caret = false;
+            self.blink = None;
+            self.blink_for = None;
+        }
+        let theme = &page.theme;
         let document = self.editor.document();
         let selection = self.editor.selection();
         let order: HashMap<BlockId, usize> = text_blocks(document)
@@ -924,138 +881,103 @@ impl Render for EditorView {
             .collect();
         let (start, end) = selection.ordered(document);
         let index = |p: Position| order.get(&p.block).copied().unwrap_or(0);
-        let theme = theme::theme(cx);
-        let colors = theme.colors();
-        let layout = theme.layout();
-        let page_width = theme.page_width;
-        let padding = page_width.padding(layout.writer_padding_x);
-        if self.page_width != page_width {
-            self.page_width = page_width;
-            self.list.remeasure();
-        }
-        let viewport = window.viewport_size().height;
-        let shown = self.list.viewport_bounds().size.width;
-        let available = f32::from(if shown > px(0.) {
-            shown
-        } else {
-            window.viewport_size().width
-        });
-        if shown == px(0.) {
-            cx.on_next_frame(window, |_, _, cx| cx.notify());
-        }
-        let measure = page_width.fit(available) - 2. * padding;
-        let frame = Rc::new(Frame {
+        self.decorate
+            .set((theme.flavour != Flavour::Paper, theme.indented));
+        self.wide = page.wide;
+        Rc::new(Frame {
             entity: cx.entity(),
-            focused: self.focus.is_focused(window),
+            focused: active && self.focus.is_focused(window),
             caret_shown: self.caret_shown,
             head: selection.head,
             reveal_caret: self.reveal_caret,
             start: (index(start), start),
             end: (index(end), end),
             order,
-            prose: Prose::new(&theme),
+            prose: Prose::new(theme),
             caret: theme.colors().primary.into(),
-            popover: popover.is_some(),
+            popover: active && self.popped.is_some(),
             spell: crate::spell::checker(cx),
             mentions: self.codex.is_some()
                 && cx
                     .global::<crate::store::Store>()
                     .writing_flag("codexHighlight", false),
-            lit: self
-                .focus_mode
+            dimmed: self.focus_mode && !active,
+            lit: (self.focus_mode && active)
                 .then(|| self.top_level_of(selection.head.block))
                 .flatten(),
-            measure: measure.max(80.),
-            viewport: f32::from(viewport),
-        });
-        self.decorate
-            .set((theme.flavour != Flavour::Paper, theme.indented));
-        let body = frame.prose.body;
-        let entity = cx.entity();
-        let drawn = self.drawn.clone();
-        self.wide = window.viewport_size().width >= px(768.);
-        let paper = theme.flavour == Flavour::Paper;
-        let card: Option<Hsla> = paper.then(|| {
-            colors
-                .writer_surface_shadow
-                .first()
-                .map_or(gpui::transparent_black(), |s| s.color.into())
-        });
-        let blocks = list(self.list.clone(), move |ix, _, cx| {
-            drawn.set(Some(
-                drawn
-                    .get()
-                    .map_or((ix, ix), |(a, b)| (a.min(ix), b.max(ix))),
-            ));
-            let view = entity.read(cx);
-            let blocks = view.editor.document().blocks();
-            let footer_ix = HEADER + blocks.len();
-            let content = if ix < HEADER {
-                view.render_header(&theme, viewport)
-            } else if ix >= footer_ix {
-                Self::render_footer(&theme, viewport)
-            } else {
-                let i = ix - HEADER;
-                let block = &blocks[i];
-                let prose = &frame.prose;
-                let at = |i: usize| margins(&blocks[i], prose, prose.size, Nest::Top);
-                let (top, bottom) = at(i);
-                let top = if i == 0 { top } else { at(i - 1).1.max(top) };
-                let bottom = if i + 1 == blocks.len() { bottom } else { 0. };
-                let body = if blocks.len() == 1
-                    && view.engine_text(block.id).is_empty()
-                    && block.kind.script_element().is_none()
-                {
-                    view.render_placeholder(block, &frame, &theme)
-                } else {
-                    view.render_block(block, &frame, Around::body(prose))
-                };
-                let choice = (i + 1 == blocks.len())
-                    .then(|| view.format_choice(cx))
-                    .flatten()
-                    .map(|screenplay| Self::render_format_choice(screenplay, &theme, &entity));
-                let dimmed = frame.lit.is_some_and(|lit| lit != block.id);
-                div()
-                    .pt(px(top))
-                    .pb(px(bottom))
-                    .when(dimmed, |item| item.opacity(0.3))
-                    .child(body)
-                    .children(choice)
-                    .into_any_element()
-            };
-            let mut page = div()
-                .w(px(PageWidth::NARROWEST))
-                .min_w(gpui::relative(page_width.share()))
-                .max_w_full()
-                .flex_none()
-                .px(px(padding))
-                .bg(colors.writer_surface_bg)
-                .child(content);
-            if let Some(rim) = card {
-                page = page.border_l_1().border_r_1().border_color(rim);
-                if ix == 0 {
-                    page = page.border_t_1().rounded_t(px(6.));
-                }
-                if ix == footer_ix {
-                    page = page.border_b_1().rounded_b(px(6.));
-                }
-            }
-            div()
-                .w_full()
-                .flex()
-                .justify_center()
-                .child(page)
-                .into_any_element()
+            measure: page.measure,
+            viewport: f32::from(page.viewport),
         })
-        .size_full()
-        .when(paper, |list| {
-            list.pt(px(1.5 * theme.rem())).pb(px(3. * theme.rem()))
-        });
+    }
 
+    pub(crate) fn block_count(&self) -> usize {
+        self.items.len()
+    }
+
+    pub(crate) fn note_drawn(&self, item: usize) {
+        self.drawn.set(Some(
+            self.drawn
+                .get()
+                .map_or((item, item), |(a, b)| (a.min(item), b.max(item))),
+        ));
+    }
+
+    pub(crate) fn draw_block(
+        &self,
+        i: usize,
+        frame: &Frame,
+        page: &BookPage,
+        cx: &App,
+    ) -> AnyElement {
+        let blocks = self.editor.document().blocks();
+        let Some(block) = blocks.get(i) else {
+            return div().into_any_element();
+        };
+        let prose = &frame.prose;
+        let at = |i: usize| margins(&blocks[i], prose, prose.size, Nest::Top);
+        let (top, bottom) = at(i);
+        let top = if i == 0 { top } else { at(i - 1).1.max(top) };
+        let last = i + 1 == blocks.len();
+        let bottom = if last { bottom } else { 0. };
+        let body = if blocks.len() == 1
+            && self.engine_text(block.id).is_empty()
+            && block.kind.script_element().is_none()
+        {
+            self.render_placeholder(block, frame, &page.theme)
+        } else {
+            self.render_block(block, frame, Around::body(prose))
+        };
+        let choice = last
+            .then(|| self.format_choice(cx))
+            .flatten()
+            .map(|screenplay| Self::render_format_choice(screenplay, &page.theme, &frame.entity));
+        let dimmed = frame.dimmed || frame.lit.is_some_and(|lit| lit != block.id);
         div()
-            .id("editor")
-            .key_context("Editor")
+            .pt(px(top))
+            .pb(px(bottom))
+            .when(dimmed, |item| item.opacity(0.3))
+            .child(body)
+            .children(choice)
+            .into_any_element()
+    }
+
+    pub(crate) fn wire(
+        &self,
+        root: gpui::Stateful<gpui::Div>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let (focus, entity) = (self.focus.clone(), cx.entity());
+        let typing_off_screen = canvas(
+            |_, _, _| {},
+            move |bounds, (), window, cx| {
+                window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
+            },
+        )
+        .absolute()
+        .size_0();
+        root.key_context("Editor")
             .track_focus(&self.focus)
+            .child(typing_off_screen)
             .on_drop(
                 cx.listener(|view, paths: &gpui::ExternalPaths, window, cx| {
                     view.drop_files(paths, window, cx);
@@ -1117,6 +1039,212 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(Self::edit_link_action))
+            .on_key_down(cx.listener(|view, _: &gpui::KeyDownEvent, _, cx| view.clear_hover(cx)))
+            .cursor(if self.resize.is_some() {
+                CursorStyle::ResizeLeftRight
+            } else {
+                CursorStyle::IBeam
+            })
+    }
+
+    pub(crate) fn overlays(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let popover = self.popped.take();
+        let dragging = (self.selecting || self.resize.is_some()).then(|| {
+            let entity = cx.entity();
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                        if phase == gpui::DispatchPhase::Bubble {
+                            entity.update(cx, |view, cx| view.mouse_move(event, cx));
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_0()
+            .into_any_element()
+        });
+        dragging
+            .into_iter()
+            .chain(self.render_hover_card(theme, cx))
+            .chain(self.render_popover(popover, theme, cx))
+            .collect()
+    }
+}
+
+pub struct BookPage {
+    pub theme: Theme,
+    pub viewport: Pixels,
+    pub measure: f32,
+    pub wide: bool,
+    padding: f32,
+    rim: Option<Hsla>,
+}
+
+impl BookPage {
+    pub fn new(theme: Theme, list: &ListState, window: &Window) -> Self {
+        let padding = theme.page_width.padding(theme.layout().writer_padding_x);
+        let shown = list.viewport_bounds().size.width;
+        let available = f32::from(if shown > px(0.) {
+            shown
+        } else {
+            window.viewport_size().width
+        });
+        let rim = (theme.flavour == Flavour::Paper).then(|| {
+            theme
+                .colors()
+                .writer_surface_shadow
+                .first()
+                .map_or(gpui::transparent_black(), |s| s.color.into())
+        });
+        Self {
+            viewport: window.viewport_size().height,
+            wide: window.viewport_size().width >= px(768.),
+            measure: (theme.page_width.fit(available) - 2. * padding).max(80.),
+            padding,
+            rim,
+            theme,
+        }
+    }
+
+    pub fn sheet(&self, content: AnyElement, first: bool, last: bool) -> AnyElement {
+        let mut page = div()
+            .w(px(PageWidth::NARROWEST))
+            .min_w(gpui::relative(self.theme.page_width.share()))
+            .max_w_full()
+            .flex_none()
+            .px(px(self.padding))
+            .bg(self.theme.colors().writer_surface_bg)
+            .child(content);
+        if let Some(rim) = self.rim {
+            page = page.border_l_1().border_r_1().border_color(rim);
+            if first {
+                page = page.border_t_1().rounded_t(px(6.));
+            }
+            if last {
+                page = page.border_b_1().rounded_b(px(6.));
+            }
+        }
+        div()
+            .w_full()
+            .flex()
+            .justify_center()
+            .child(page)
+            .into_any_element()
+    }
+
+    pub fn list(
+        &self,
+        state: &ListState,
+        draw: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> gpui::List {
+        let rem = self.theme.rem();
+        list(state.clone(), draw)
+            .size_full()
+            .when(self.rim.is_some(), |list| {
+                list.pt(px(1.5 * rem)).pb(px(3. * rem))
+            })
+    }
+
+    pub fn body_color(&self) -> Hsla {
+        Prose::new(&self.theme).body
+    }
+
+    pub fn title(&self, name: &str, byline: &str) -> AnyElement {
+        title_block(name, byline, self.wide, &self.theme).into_any_element()
+    }
+
+    pub fn part(&self, label: &str, level: u8) -> AnyElement {
+        let prose = Prose::new(&self.theme);
+        let heading = prose.heading(level);
+        let size = prose.size * heading.scale;
+        let mut part = div()
+            .pt(px((size * heading.top).max(prose.size * 2.)))
+            .w_full()
+            .font_family(heading.family)
+            .font_weight(heading.weight)
+            .text_size(px(size))
+            .line_height(px(size * heading.line_height))
+            .text_color(heading.color)
+            .child(label.to_string());
+        if heading.italic {
+            part = part.italic();
+        }
+        if heading.centred {
+            part = part.text_center();
+        }
+        part.into_any_element()
+    }
+
+    pub fn ground(&self) -> Hsla {
+        let c = self.theme.colors();
+        if self.theme.flavour == Flavour::Paper {
+            c.writer_surface_bg.into()
+        } else {
+            c.page.into()
+        }
+    }
+
+    pub fn faded(&self, content: AnyElement) -> AnyElement {
+        let paper = self.ground();
+        let fade = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .h(px(3.5 * self.theme.rem()))
+            .bg(gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(paper.opacity(0.), 0.),
+                gpui::linear_color_stop(paper.opacity(0.9), 1.),
+            ));
+        div()
+            .relative()
+            .child(content)
+            .child(fade)
+            .into_any_element()
+    }
+
+    pub fn footer(&self) -> AnyElement {
+        EditorView::render_footer(&self.theme, self.viewport)
+    }
+}
+
+impl Render for EditorView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.begin(window, cx);
+        self.clear_laid();
+        let theme = theme::theme(cx);
+        if self.page_width != theme.page_width {
+            self.page_width = theme.page_width;
+            self.list.remeasure();
+        }
+        if self.list.viewport_bounds().size.width == px(0.) {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+        let page = Rc::new(BookPage::new(theme, self.list.list(), window));
+        let frame = self.frame(true, &page, window, cx);
+        let body = frame.prose.body;
+        let entity = cx.entity();
+        let blocks = page.list(self.list.list(), {
+            let page = page.clone();
+            move |ix, _, cx| {
+                let view = entity.read(cx);
+                view.note_drawn(ix);
+                let footer = HEADER + view.block_count();
+                let content = if ix < HEADER {
+                    view.render_header(&page.theme, page.viewport)
+                } else if ix >= footer {
+                    page.footer()
+                } else {
+                    view.draw_block(ix - HEADER, &frame, &page, cx)
+                };
+                page.sheet(content, ix == 0, ix == footer)
+            }
+        });
+
+        self.wire(div().id("editor"), cx)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::right_click))
             .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
@@ -1125,43 +1253,82 @@ impl Render for EditorView {
                 }
             }))
             .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
-                if !*hovered && view.hover.as_ref().is_some_and(|h| !h.on_card()) {
-                    view.clear_hover(cx);
+                if !*hovered {
+                    view.pointer_left(cx);
                 }
             }))
-            .on_key_down(cx.listener(|view, _: &gpui::KeyDownEvent, _, cx| view.clear_hover(cx)))
             .on_scroll(cx.listener(|view, _: &gpui::ScrollEvent, _, cx| view.clear_hover(cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
-            .cursor(if self.resize.is_some() {
-                CursorStyle::ResizeLeftRight
-            } else {
-                CursorStyle::IBeam
-            })
             .size_full()
             .text_color(body)
             .font_family(theme::SERIF)
             .child(blocks)
-            .when(self.selecting || self.resize.is_some(), |root| {
-                let entity = cx.entity();
-                root.child(
-                    canvas(
-                        |_, _, _| {},
-                        move |_, _, window, _| {
-                            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                                if phase == gpui::DispatchPhase::Bubble {
-                                    entity.update(cx, |view, cx| view.mouse_move(event, cx));
-                                }
-                            });
-                        },
-                    )
-                    .absolute()
-                    .size_0(),
-                )
-            })
-            .children(self.render_hover_card(&theme, cx))
-            .children(self.render_popover(popover, &theme, cx))
+            .children(self.overlays(&page.theme, cx))
     }
+}
+
+fn title_block(name: &str, byline: &str, wide: bool, theme: &Theme) -> gpui::Div {
+    let colors = theme.colors();
+    let layout = theme.layout();
+    let paper = theme.flavour == Flavour::Paper;
+    let size = if wide {
+        layout.writer_title_size_md
+    } else {
+        layout.writer_title_size
+    };
+    let look = theme.title();
+    let rem = theme.rem();
+    let (color, text) = match (name.is_empty(), paper) {
+        (false, true) => (colors.paper_ink.into(), name.to_string()),
+        (false, false) => (colors.foreground.into(), name.to_string()),
+        (true, true) => (Hsla::from(colors.paper_meta).opacity(0.5), UNTITLED.into()),
+        (true, false) => (
+            Hsla::from(colors.muted_foreground).opacity(0.35),
+            UNTITLED.into(),
+        ),
+    };
+    let mut title = div()
+        .w_full()
+        .font_family(look.family)
+        .text_size(px(size))
+        .line_height(px((size * look.leading).round()))
+        .font_weight(look.weight)
+        .text_color(color)
+        .child(text);
+    if look.italic {
+        title = title.italic();
+    }
+    let header = div().flex().flex_col().pt(px(layout.writer_padding_y));
+    let gap = div()
+        .flex_none()
+        .h(px(layout.writer_gap_title + layout.writer_editor_pt));
+    if !paper {
+        return header.child(title).child(gap);
+    }
+    let rule = || {
+        div()
+            .mx_auto()
+            .w(px(4. * rem))
+            .h(px(1.))
+            .bg(colors.paper_ornament)
+    };
+    header
+        .child(rule())
+        .child(title.text_center().py(px((1.75 * rem).round())))
+        .child(rule())
+        .child(
+            div()
+                .mt(px(1.5 * rem))
+                .mb(px(2. * rem))
+                .text_center()
+                .font_family(theme::SERIF)
+                .text_size(px(0.95 * rem))
+                .line_height(px(0.95 * rem * 1.4))
+                .text_color(colors.paper_meta)
+                .child(byline.to_string()),
+        )
+        .child(gap)
 }
 
 impl Around {
