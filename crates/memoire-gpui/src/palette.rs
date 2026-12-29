@@ -34,6 +34,7 @@ pub enum Choice {
     GoBack,
     Save,
     ToggleLibrary,
+    ToggleBook,
     ToggleHistory,
     ToggleScene,
     #[cfg(feature = "desktop")]
@@ -356,6 +357,13 @@ impl Palette {
                     Choice::Save,
                 ),
                 (
+                    IconName::BookOpen,
+                    "Manuscript or only this writing",
+                    "manuscript book binder whole all scenes scrivenings zoom continuous",
+                    crate::keymap::hint(&crate::shell::ToggleBook, cx),
+                    Choice::ToggleBook,
+                ),
+                (
                     IconName::History,
                     "Show or hide history",
                     "history versions restore go back",
@@ -469,6 +477,21 @@ impl Palette {
                 detail: None,
                 dot: None,
                 choice: Choice::OpenCodex,
+            });
+        }
+
+        if self.open.is_none()
+            && !self.target.is_empty()
+            && !query.is_empty()
+            && matches("open manuscript book whole binder all scenes scrivenings continuous")
+        {
+            rows.push(Row {
+                group: "Library",
+                icon: IconName::BookOpen,
+                label: "Open manuscript".into(),
+                detail: crate::keymap::hint(&crate::shell::ToggleBook, cx),
+                dot: None,
+                choice: Choice::ToggleBook,
             });
         }
 

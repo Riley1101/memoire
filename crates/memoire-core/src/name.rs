@@ -39,9 +39,29 @@ pub fn sibling(name: &str, base: &str) -> String {
     join(dir(name), base)
 }
 
+pub fn is_within(name: &str, folder: &str) -> bool {
+    name.strip_prefix(folder)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+pub fn after_move(name: &str, from: &str, to: &str) -> Option<String> {
+    is_within(name, from).then(|| format!("{to}{}", &name[from.len()..]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_move_takes_along_only_what_is_inside() {
+        assert_eq!(
+            after_move("Novel/A.md", "Novel", "Book").unwrap(),
+            "Book/A.md"
+        );
+        assert_eq!(after_move("Novel", "Novel", "Book").unwrap(), "Book");
+        assert_eq!(after_move("Novella/A.md", "Novel", "Book"), None);
+        assert!(!is_within("Novel", "Novel/Part 1"));
+    }
 
     #[test]
     fn a_nested_name_comes_apart() {

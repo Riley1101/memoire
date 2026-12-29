@@ -3,6 +3,7 @@ arrow-down-wide-narrow
 arrow-left
 arrow-up
 bold
+book-open
 book-user
 box
 brain

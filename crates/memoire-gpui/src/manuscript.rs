@@ -91,7 +91,7 @@ fn walk(
         });
     }
     let mut folders: Vec<_> = node.folders.iter().collect();
-    folders.sort_by(|a, b| natural_cmp(a.0, b.0));
+    folders.sort_by(|a, b| compare(&format!("{path}/{}", a.0), &format!("{path}/{}", b.0)));
     for (name, child) in folders {
         let child_path = format!("{path}/{name}");
         out.push(Entry {
@@ -214,6 +214,18 @@ mod tests {
                 ("Novel/Part 10/Scene.md".to_string(), 2),
             ]
         );
+    }
+
+    #[test]
+    fn folders_can_be_put_in_an_order_of_their_own() {
+        let entries = outline(
+            [],
+            ["Novel/Act 1", "Novel/Act 2", "Novel/Prologue"],
+            "Novel",
+            |path| (path == "Novel/Prologue").then(|| "0000".to_string()),
+        );
+        let labels: Vec<_> = entries.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(labels, ["Prologue", "Act 1", "Act 2"]);
     }
 
     #[test]

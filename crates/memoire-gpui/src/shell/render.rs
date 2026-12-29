@@ -243,6 +243,10 @@ impl Render for Shell {
                 shell.close_palette(window, cx);
                 shell.step_writing(true, window, cx);
             }))
+            .on_action(cx.listener(|shell, _: &ToggleBook, window, cx| {
+                shell.close_palette(window, cx);
+                shell.toggle_book(window, cx);
+            }))
             .on_action(cx.listener(|shell, _: &ToggleFocusMode, window, cx| {
                 let on = !shell.focus_mode;
                 shell.set_focus_mode(on, window, cx);

@@ -279,10 +279,7 @@ impl EditorView {
             .filter(|mark| !mark.gone)
             .and_then(|mark| self.item_of(mark.block))
         {
-            self.list.scroll_to(ListOffset {
-                item_ix: item,
-                offset_in_item: px(-80.),
-            });
+            self.list.scroll_to(item, px(-80.));
             self.reveal_caret = false;
             cx.notify();
         }

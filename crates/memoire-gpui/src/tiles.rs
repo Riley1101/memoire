@@ -14,6 +14,7 @@ const FOLDER_H: f32 = 140.;
 
 pub const FOLDER_SIZE: (f32, f32) = (176., 112.);
 pub const PAGE_SIZE: (f32, f32) = (104., 134.);
+pub const SCENE_SIZE: (f32, f32) = (164., 212.);
 
 fn paper(theme: &Theme) -> Hsla {
     let c = theme.colors();
@@ -170,12 +171,11 @@ pub fn folder(colour: Hsla, theme: &Theme, pages: usize, badge: Option<String>) 
         .into_any_element()
 }
 
-pub fn page(title: &str, opening: &str, theme: &Theme) -> AnyElement {
+fn sheet(size: (f32, f32), ear: f32, text: gpui::Div, fade: f32, theme: &Theme) -> AnyElement {
     let c = theme.colors();
     let paper = paper(theme);
     let fold = paper.blend(Hsla::from(c.foreground).opacity(0.14));
-    let (w, h) = PAGE_SIZE;
-    let ear = 22.;
+    let (w, h) = size;
     let drawing = canvas(
         |_, _, _| (),
         move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
@@ -210,14 +210,41 @@ pub fn page(title: &str, opening: &str, theme: &Theme) -> AnyElement {
     )
     .absolute()
     .inset_0();
-    let text = div()
+    let fade = div()
         .absolute()
-        .inset_0()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(px(fade))
+        .rounded_b(px(4.))
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(paper.opacity(0.), 0.),
+            linear_color_stop(paper, 0.85),
+        ));
+    div()
+        .relative()
+        .w(px(w))
+        .h(px(h))
+        .flex_none()
+        .child(drawing)
+        .child(
+            text.absolute()
+                .inset_0()
+                .overflow_hidden()
+                .font_family(theme::SERIF),
+        )
+        .child(fade)
+        .into_any_element()
+}
+
+pub fn page(title: &str, opening: &str, theme: &Theme) -> AnyElement {
+    let c = theme.colors();
+    let ear = 22.;
+    let text = div()
         .pt(px(12.))
         .pl(px(11.))
         .pr(px(10.))
-        .overflow_hidden()
-        .font_family(theme::SERIF)
         .child(
             div()
                 .pr(px(ear - 6.))
@@ -236,25 +263,22 @@ pub fn page(title: &str, opening: &str, theme: &Theme) -> AnyElement {
                 .text_color(c.muted_foreground)
                 .child(opening.to_string()),
         );
-    let fade = div()
-        .absolute()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .h(px(40.))
-        .rounded_b(px(4.))
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(paper.opacity(0.), 0.),
-            linear_color_stop(paper, 0.85),
-        ));
-    div()
-        .relative()
-        .w(px(w))
-        .h(px(h))
-        .flex_none()
-        .child(drawing)
-        .child(text)
-        .child(fade)
-        .into_any_element()
+    sheet(PAGE_SIZE, ear, text, 40., theme)
+}
+
+pub fn scene(synopsis: &str, opening: &str, theme: &Theme) -> AnyElement {
+    let c = theme.colors();
+    let text = div().pt(px(34.)).px(px(15.));
+    let text = if synopsis.is_empty() {
+        text.text_size(px(10.))
+            .line_height(px(15.))
+            .text_color(c.muted_foreground)
+            .child(opening.to_string())
+    } else {
+        text.text_size(px(13.5))
+            .line_height(px(19.))
+            .text_color(c.reading_foreground)
+            .child(synopsis.to_string())
+    };
+    sheet(SCENE_SIZE, 30., text, 32., theme)
 }

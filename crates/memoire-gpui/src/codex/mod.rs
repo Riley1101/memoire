@@ -225,7 +225,7 @@ impl CodexScreen {
             library.writings.iter().map(|w| w.name.as_str()),
             library.folders.iter().map(String::as_str),
             binder,
-            |name| library.find(name).and_then(|w| w.order.clone()),
+            |path| library.order_of(path),
         )
         .into_iter()
         .filter(|e| !e.folder)

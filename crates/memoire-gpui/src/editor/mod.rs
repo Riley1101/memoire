@@ -20,6 +20,8 @@ pub use marks::MarkHit;
 pub use mentions::Mention;
 #[cfg(feature = "desktop")]
 pub use passage::Passage;
+pub use render::BookPage;
+pub use scroll::{BOOK_HEADER, Runs, Scroll, Spot, new_list};
 
 #[cfg(feature = "desktop")]
 mod passage;
@@ -28,6 +30,7 @@ mod prose;
 mod render;
 mod save;
 mod script;
+mod scroll;
 mod slash;
 pub mod text;
 mod typing;
@@ -39,10 +42,10 @@ use editor_core::{
 };
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, Entity,
-    EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Hsla, ListAlignment, ListOffset,
-    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
-    ScrollHandle, StrikethroughStyle, StyledText, Subscription, TextRun, TextStyle, UnderlineStyle,
-    Window, actions, canvas, div, fill, list, point, prelude::*, px, size,
+    EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Hsla, ListState, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollHandle,
+    StrikethroughStyle, StyledText, Subscription, TextRun, TextStyle, UnderlineStyle, Window,
+    actions, canvas, div, fill, list, point, prelude::*, px, size,
 };
 use prose::Prose;
 use regex::Regex;
@@ -185,7 +188,7 @@ pub struct EditorView {
     selecting: bool,
     drag_point: Option<Point<Pixels>>,
     autoscroll: Option<gpui::Task<()>>,
-    list: ListState,
+    list: Scroll,
     items: Vec<BlockId>,
     reveal_caret: bool,
     caret_shown: bool,
@@ -224,8 +227,14 @@ pub struct EditorView {
     focus_mode: bool,
     find: Option<Find>,
     marks: marks::Marks,
+    popped: Option<Popover>,
 }
 
+const FOLD_BLOCKS: usize = 3;
+const FOLD_WORDS: usize = 60;
+const FOLD_MOST_BLOCKS: usize = 8;
+const FOLD_MOST_WORDS: usize = 200;
+const FOLD_WORTH: usize = 30;
 const AUTOSAVE_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 const AUTOSCROLL_EDGE: Pixels = px(32.);
 const AUTOSCROLL_TICK: std::time::Duration = std::time::Duration::from_millis(16);
@@ -273,6 +282,13 @@ impl EventEmitter<OpenCodexEntry> for EditorView {}
 pub struct PickFormat(pub bool);
 
 impl EventEmitter<PickFormat> for EditorView {}
+
+pub struct Edge {
+    pub forward: bool,
+    pub x: Option<Pixels>,
+}
+
+impl EventEmitter<Edge> for EditorView {}
 
 pub struct Saved;
 
@@ -339,7 +355,7 @@ impl EditorView {
             selecting: false,
             drag_point: None,
             autoscroll: None,
-            list: ListState::new(HEADER + items.len() + FOOTER, ListAlignment::Top, px(800.)),
+            list: Scroll::alone(HEADER + items.len() + FOOTER),
             items,
             reveal_caret: false,
             caret_shown: true,
@@ -378,10 +394,11 @@ impl EditorView {
             focus_mode: false,
             find: None,
             marks: marks::Marks::default(),
+            popped: None,
         }
     }
 
-    fn is_dirty(&self) -> bool {
+    pub fn is_dirty(&self) -> bool {
         self.editor.revision() != self.saved_revision
     }
 
@@ -485,6 +502,148 @@ impl EditorView {
         self.items = new;
     }
 
+    pub fn scroll(&self) -> &Scroll {
+        &self.list
+    }
+
+    pub fn item_count(&self) -> usize {
+        HEADER + self.items.len() + FOOTER
+    }
+
+    pub fn share_list(&mut self, scroll: Scroll, cx: &mut Context<Self>) {
+        self.list = scroll;
+        self.drop_hidden_selection(cx);
+        self.reveal_caret = false;
+    }
+
+    pub fn fold_at(&self) -> Option<usize> {
+        let blocks = self.editor.document().blocks();
+        let all = self.word_count();
+        let mut words = 0;
+        for (i, block) in blocks.iter().enumerate() {
+            words += Self::words_in(block);
+            let shown = i + 1;
+            let leads_on = matches!(block.kind, BlockKind::Heading { .. })
+                || matches!(
+                    block.kind.script_element(),
+                    Some(
+                        ScriptElement::SceneHeading
+                            | ScriptElement::Character
+                            | ScriptElement::Parenthetical
+                    )
+                );
+            if leads_on {
+                continue;
+            }
+            if (shown >= FOLD_BLOCKS && words >= FOLD_WORDS)
+                || shown >= FOLD_MOST_BLOCKS
+                || words >= FOLD_MOST_WORDS
+            {
+                return (shown < blocks.len() && all - words >= FOLD_WORTH).then_some(shown);
+            }
+        }
+        None
+    }
+
+    pub fn hidden_words(&self) -> usize {
+        let Some(last) = self.list.fold() else {
+            return 0;
+        };
+        let blocks = self.editor.document().blocks();
+        blocks.iter().skip(last).map(Self::words_in).sum()
+    }
+
+    fn words_in(block: &Block) -> usize {
+        let mut blocks = Vec::new();
+        text_blocks_in(block, &mut blocks);
+        blocks
+            .into_iter()
+            .filter_map(text::engine_text)
+            .map(|text| text::word_count(&text))
+            .sum()
+    }
+
+    pub fn set_folded(&mut self, folded: bool, cx: &mut Context<Self>) {
+        let last = folded.then(|| self.fold_at()).flatten();
+        self.list.set_fold(last);
+        self.drop_hidden_selection(cx);
+        self.reveal_caret = false;
+        cx.notify();
+    }
+
+    fn hides(&self, at: Position) -> bool {
+        self.item_of(at.block)
+            .is_some_and(|item| self.list.hides(item))
+    }
+
+    pub fn caret_hidden(&self) -> bool {
+        self.hides(self.editor.selection().head)
+    }
+
+    pub fn caret_item(&self) -> Option<usize> {
+        self.item_of(self.editor.selection().head.block)
+    }
+
+    fn drop_hidden_selection(&mut self, cx: &mut Context<Self>) {
+        let selection = self.editor.selection();
+        if !selection.is_collapsed() && (self.hides(selection.head) || self.hides(selection.anchor))
+        {
+            self.collapse_to(selection.head, cx);
+        }
+    }
+
+    pub fn own_list(&mut self) {
+        self.list = Scroll::alone(self.item_count());
+        self.reveal_caret = false;
+    }
+
+    pub fn hold_still(&mut self) {
+        self.reveal_caret = false;
+    }
+
+    pub fn spot(&self) -> Spot {
+        self.list.spot(self.item_count())
+    }
+
+    pub fn land(&mut self, spot: Spot, cx: &mut Context<Self>) {
+        let last = HEADER + self.items.len().saturating_sub(1);
+        self.list.land(Spot {
+            item: spot.item.min(last),
+            offset: if spot.item > last {
+                px(0.)
+            } else {
+                spot.offset
+            },
+        });
+        self.reveal_caret = false;
+        cx.notify();
+    }
+
+    pub fn scroll_to_header(&mut self, cx: &mut Context<Self>) {
+        self.list.scroll_to(0, px(0.));
+        self.reveal_caret = false;
+        cx.notify();
+    }
+
+    pub fn caret_to_spot(&mut self, spot: Spot, cx: &mut Context<Self>) {
+        let Some(top) = self.items.get(spot.item.saturating_sub(HEADER)).copied() else {
+            return;
+        };
+        let at = self.block(top).and_then(|block| {
+            let mut blocks = Vec::new();
+            text_blocks_in(block, &mut blocks);
+            blocks.first().map(|block| block.id)
+        });
+        if let Some(id) = at {
+            self.collapse_to(Position::new(id, 0), cx);
+            self.reveal_caret = false;
+        }
+    }
+
+    pub fn caret_state(&self) -> (SelectionRange, u64) {
+        (self.editor.selection(), self.editor.revision())
+    }
+
     fn top_level_of(&self, id: BlockId) -> Option<BlockId> {
         self.editor
             .document()
@@ -548,11 +707,10 @@ impl EditorView {
     pub fn heading_in_view(&self, headings: &[Heading]) -> Option<usize> {
         let view = self.list.viewport_bounds();
         let threshold = view.top() + view.size.height * 0.25;
-        let first_shown = self.list.logical_scroll_top().item_ix;
         let mut active = None;
         for (i, heading) in headings.iter().enumerate() {
             let item = heading.item;
-            let above = item < first_shown
+            let above = self.list.is_above(item)
                 || self
                     .list
                     .bounds_for_item(item)
@@ -597,10 +755,7 @@ impl EditorView {
     pub fn reveal(&mut self, at: Position, window: &mut Window, cx: &mut Context<Self>) {
         self.collapse_to(at, cx);
         if let Some(item) = self.item_of(at.block) {
-            self.list.scroll_to(ListOffset {
-                item_ix: item,
-                offset_in_item: px(0.),
-            });
+            self.list.scroll_to(item, px(0.));
         }
         window.focus(&self.focus, cx);
         cx.notify();
@@ -850,7 +1005,7 @@ fn select(block: BlockId, start: usize, end: usize) -> EditorCommand {
     ))
 }
 
-struct Frame {
+pub struct Frame {
     entity: Entity<EditorView>,
     focused: bool,
     caret_shown: bool,
@@ -864,6 +1019,7 @@ struct Frame {
     popover: bool,
     spell: Option<crate::spell::Checker>,
     mentions: bool,
+    dimmed: bool,
     lit: Option<BlockId>,
     measure: f32,
     viewport: f32,
@@ -900,23 +1056,24 @@ fn text_blocks(document: &Document) -> Vec<BlockId> {
         .collect()
 }
 
-fn text_block_refs(document: &Document) -> Vec<&Block> {
-    fn walk<'a>(block: &'a Block, out: &mut Vec<&'a Block>) {
-        if block.kind.holds_text() {
-            out.push(block);
-        }
-        for child in block.children() {
-            walk(child, out);
-        }
+fn text_blocks_in<'a>(block: &'a Block, out: &mut Vec<&'a Block>) {
+    if block.kind.holds_text() {
+        out.push(block);
     }
+    for child in block.children() {
+        text_blocks_in(child, out);
+    }
+}
+
+fn text_block_refs(document: &Document) -> Vec<&Block> {
     let mut out = Vec::new();
     for block in document.blocks() {
-        walk(block, &mut out);
+        text_blocks_in(block, &mut out);
     }
     out
 }
 
-fn reveal_in(list: &ListState, caret: Bounds<Pixels>, window: &mut Window) {
+fn reveal_in(list: &Scroll, caret: Bounds<Pixels>, window: &mut Window) {
     let viewport = list.viewport_bounds();
     let margin = px(48.);
     let distance = if caret.bottom() + margin > viewport.bottom() {
@@ -930,7 +1087,7 @@ fn reveal_in(list: &ListState, caret: Bounds<Pixels>, window: &mut Window) {
     window.refresh();
 }
 
-fn centre_in(list: &ListState, caret: Bounds<Pixels>, window: &mut Window) {
+fn centre_in(list: &Scroll, caret: Bounds<Pixels>, window: &mut Window) {
     let viewport = list.viewport_bounds();
     let distance = caret.center().y - viewport.center().y;
     if distance.abs() > px(1.) {
@@ -1185,10 +1342,7 @@ mod tests {
         view.update(cx, |view, _| {
             let headings = view.headings();
             assert_eq!(headings.len(), 3);
-            view.list.scroll_to(gpui::ListOffset {
-                item_ix: headings[1].item + 1,
-                offset_in_item: gpui::px(0.),
-            });
+            view.list.scroll_to(headings[1].item + 1, gpui::px(0.));
             view.drawn.set(None);
             assert_eq!(view.heading_in_view(&headings), Some(1));
         });

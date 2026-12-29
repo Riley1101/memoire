@@ -4,7 +4,7 @@
 use super::*;
 
 impl EditorView {
-    pub(super) fn mouse_down(
+    pub(crate) fn mouse_down(
         &mut self,
         event: &MouseDownEvent,
         window: &mut Window,
@@ -149,7 +149,7 @@ impl EditorView {
         }
     }
 
-    pub(super) fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.finish_resize(cx);
         if self.selecting {
             self.selecting = false;
@@ -160,7 +160,7 @@ impl EditorView {
         }
     }
 
-    pub(super) fn right_click(
+    pub(crate) fn right_click(
         &mut self,
         event: &MouseDownEvent,
         window: &mut Window,

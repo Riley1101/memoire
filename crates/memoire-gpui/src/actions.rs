@@ -32,5 +32,6 @@ actions!(
         NextVersion,
         PreviousWriting,
         NextWriting,
+        ToggleBook,
     ]
 );

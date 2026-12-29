@@ -558,10 +558,9 @@ impl ExportDialog {
             library.writings.iter().map(|w| w.name.as_str()),
             folders.iter().map(String::as_str),
             &path,
-            |name| {
-                texts
-                    .get(name)
-                    .and_then(|t| memoire_core::export::front_matter_value(t, "order"))
+            |name| match texts.get(name) {
+                Some(text) => memoire_core::export::front_matter_value(text, "order"),
+                None => library.order_of(name),
             },
         );
         self.screenplays = texts

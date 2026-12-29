@@ -52,6 +52,20 @@ impl EditorView {
         cx.notify();
     }
 
+    pub fn share_codex(&mut self, with: &Self, cx: &mut gpui::Context<Self>) {
+        let same = match (&self.codex, &with.codex) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.codex.clone_from(&with.codex);
+            self.mentioned.borrow_mut().clear();
+            self.named.borrow_mut().take();
+            cx.notify();
+        }
+    }
+
     pub(super) fn mentions_in(&self, block: &Block) -> Vec<(Range<usize>, usize)> {
         let Some(codex) = &self.codex else {
             return Vec::new();
@@ -256,7 +270,7 @@ impl EditorView {
             })
     }
 
-    pub(super) fn hover_mentions(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    pub(crate) fn hover_mentions(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let on = cx
             .global::<crate::store::Store>()
             .writing_flag("codexHighlight", false);
@@ -300,7 +314,13 @@ impl EditorView {
         }
     }
 
-    pub(super) fn clear_hover(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn pointer_left(&mut self, cx: &mut Context<Self>) {
+        if self.hover.as_ref().is_some_and(|h| !h.on_card()) {
+            self.clear_hover(cx);
+        }
+    }
+
+    pub(crate) fn clear_hover(&mut self, cx: &mut Context<Self>) {
         if self.hover.take().is_some() {
             cx.notify();
         }

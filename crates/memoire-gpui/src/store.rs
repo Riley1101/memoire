@@ -47,6 +47,8 @@ pub mod key {
     pub const CODEX_IGNORED: &str = "codexIgnored";
     pub const BOOK_DISMISSED: &str = "bookDismissed";
     pub const WRITING: &str = "writing";
+    pub const ALL_SCENES: &str = "allScenes";
+    pub const BOOK_PLACES: &str = "bookPlaces";
 }
 
 impl Store {

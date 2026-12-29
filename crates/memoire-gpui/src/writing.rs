@@ -9,6 +9,7 @@ use gpui::{
 
 use std::path::Path;
 
+use crate::book::BookView;
 use crate::editor::{EditorView, SaveStatus};
 use crate::find_bar::{FindBar, FindBarEvent, FindNext, FindPrevious, OpenFind, OpenReplace};
 use crate::icons::{IconName, icon};
@@ -58,6 +59,7 @@ pub fn docked_beside_writing(store: &Store, window: &gpui::Window) -> bool {
 
 pub struct WritingScreen {
     editor: Entity<EditorView>,
+    book: Option<Entity<BookView>>,
     toc: Entity<crate::toc_rail::TocRail>,
     history_open: bool,
     side_open: bool,
@@ -106,6 +108,7 @@ impl WritingScreen {
         let toc = cx.new(|cx| crate::toc_rail::TocRail::new(editor.clone(), cx));
         Self {
             editor,
+            book: None,
             toc,
             history_open: false,
             side_open: false,
@@ -130,6 +133,28 @@ impl WritingScreen {
         }
     }
 
+    pub fn set_book(&mut self, book: Entity<BookView>, cx: &mut Context<Self>) {
+        self.toc
+            .update(cx, |toc, cx| toc.set_book(book.clone(), cx));
+        cx.observe(&book, |_, _, cx| cx.notify()).detach();
+        self.book = Some(book);
+        cx.notify();
+    }
+
+    pub fn put_away(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.find_open) {
+            self.editor
+                .update(cx, |editor, cx| editor.search(None, false, cx));
+            self.hold_book(false, cx);
+        }
+    }
+
+    fn hold_book(&self, held: bool, cx: &mut Context<Self>) {
+        if let Some(book) = &self.book {
+            book.update(cx, |book, cx| book.hold(held, cx));
+        }
+    }
+
     pub fn set_binder_words(&mut self, others: usize) {
         self.others = others;
     }
@@ -140,11 +165,24 @@ impl WritingScreen {
         cx.notify();
     }
 
+    fn others(&self, cx: &gpui::App) -> usize {
+        self.book.as_ref().map_or(self.others, |book| {
+            book.read(cx).word_count(cx) - self.editor.read(cx).word_count()
+        })
+    }
+
     fn has_binder_list(&self, cx: &gpui::App) -> bool {
         self.editor.read(cx).library_name().is_some_and(|name| {
             neighbour(&self.binder, name, true).is_some()
                 || neighbour(&self.binder, name, false).is_some()
         })
+    }
+
+    fn can_zoom_out(&self, cx: &gpui::App) -> bool {
+        self.editor
+            .read(cx)
+            .library_name()
+            .is_some_and(|name| memoire_core::name::binder(name).is_some())
     }
 
     fn toggle_binder(&mut self, cx: &mut Context<Self>) {
@@ -181,8 +219,27 @@ impl WritingScreen {
             } else {
                 name
             });
+        let title = match &self.book {
+            None => title.into_any_element(),
+            Some(book) => div()
+                .flex()
+                .min_w_0()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(13.))
+                .child(
+                    div()
+                        .max_w(px(180.))
+                        .truncate()
+                        .text_color(c.muted_foreground)
+                        .child(book.read(cx).binder().to_string()),
+                )
+                .child(div().flex_none().text_color(c.placeholder).child("/"))
+                .child(title)
+                .into_any_element(),
+        };
         if !self.has_binder_list(cx) {
-            return title.into_any_element();
+            return title;
         }
         let trigger = crate::ui::quiet(
             div()
@@ -273,7 +330,7 @@ impl WritingScreen {
                     .on_click(cx.listener(move |screen, _, _, cx| {
                         screen.binder_open = false;
                         cx.notify();
-                        if !current {
+                        if !current || screen.book.is_some() {
                             let open = crate::editor::OpenWriting(path.clone());
                             screen.editor.update(cx, |_, cx| cx.emit(open));
                         }
@@ -297,6 +354,38 @@ impl WritingScreen {
                     cx.notify();
                 }))
         };
+        let manuscript = div()
+            .id("manuscript-row")
+            .debug_selector(|| "manuscript-row".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .h(px(30.))
+            .px(px(8.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(move |s| s.bg(fill))
+            .child(icon(IconName::BookOpen, 14., 1.7).text_color(c.primary))
+            .child(div().flex_1().child("Manuscript"))
+            .map(|row| {
+                if self.book.is_some() {
+                    row.bg(fill)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(icon(IconName::Check, 13., 2.).text_color(c.foreground))
+                } else {
+                    row.child(div().text_size(px(11.5)).text_color(c.placeholder).child(
+                        crate::keymap::hint(&crate::actions::ToggleBook, cx).unwrap_or_default(),
+                    ))
+                }
+            })
+            .on_click(cx.listener(|screen, _, window, cx| {
+                screen.binder_open = false;
+                if screen.book.is_none() {
+                    window.dispatch_action(Box::new(crate::actions::ToggleBook), cx);
+                }
+                cx.notify();
+            }));
         div()
             .absolute()
             .top(px(30.))
@@ -325,6 +414,7 @@ impl WritingScreen {
                                     .text_color(c.muted_foreground)
                                     .child(binder),
                             )
+                            .child(manuscript)
                             .child(
                                 div()
                                     .id("binder-writings")
@@ -351,11 +441,11 @@ impl WritingScreen {
 
     fn toggle_stats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.stats.take().is_some() {
-            self.editor.focus_handle(cx).focus(window, cx);
+            self.focus_handle(cx).focus(window, cx);
             cx.notify();
             return;
         }
-        let (editor, others) = (self.editor.clone(), self.others);
+        let (editor, others) = (self.editor.clone(), self.others(cx));
         let popover = cx.new(|cx| StatsPopover::new(editor, others, cx));
         let subscription =
             cx.subscribe_in(
@@ -365,7 +455,7 @@ impl WritingScreen {
                     StatsEvent::Close(at) => {
                         screen.stats = None;
                         screen.stats_closed_at = *at;
-                        screen.editor.focus_handle(cx).focus(window, cx);
+                        screen.focus_handle(cx).focus(window, cx);
                         cx.notify();
                     }
                 },
@@ -390,12 +480,14 @@ impl WritingScreen {
             }
         };
         self.find_open = true;
+        self.hold_book(true, cx);
         bar.update(cx, |bar, cx| bar.open(replace, window, cx));
         cx.notify();
     }
 
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find_open = false;
+        self.hold_book(false, cx);
         self.editor
             .update(cx, |editor, cx| editor.search(None, false, cx));
         self.editor.focus_handle(cx).focus(window, cx);
@@ -411,8 +503,12 @@ impl WritingScreen {
 
     pub fn set_focus_mode(&mut self, on: bool, cx: &mut Context<Self>) {
         self.focus_mode = on;
-        self.editor
-            .update(cx, |editor, cx| editor.set_focus_mode(on, cx));
+        match &self.book {
+            Some(book) => book.update(cx, |book, cx| book.set_focus_mode(on, cx)),
+            None => self
+                .editor
+                .update(cx, |editor, cx| editor.set_focus_mode(on, cx)),
+        }
         cx.notify();
     }
 
@@ -511,7 +607,10 @@ impl WritingScreen {
 
 impl Focusable for WritingScreen {
     fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
-        self.editor.focus_handle(cx)
+        match &self.book {
+            Some(book) => book.focus_handle(cx),
+            None => self.editor.focus_handle(cx),
+        }
     }
 }
 
@@ -529,14 +628,24 @@ impl Render for WritingScreen {
                 editor.name(),
                 editor.word_count(),
                 editor.selection_word_count(),
-                editor.save_status(),
+                self.book
+                    .as_ref()
+                    .and_then(|book| book.read(cx).failed(cx))
+                    .map_or_else(
+                        || editor.save_status(),
+                        |(_, error)| SaveStatus::Failed(error),
+                    ),
                 editor.library_name().map(str::to_string),
                 editor.screenplay_status(),
             )
         };
         let goal = crate::stats::active_goal(store, library_name.as_deref(), words);
         let failed = matches!(status, SaveStatus::Failed(_));
-        let editor = self.editor.clone();
+        let editor = self
+            .book
+            .as_ref()
+            .and_then(|book| book.read(cx).failed(cx))
+            .map_or_else(|| self.editor.clone(), |(editor, _)| editor);
         let save_status: Option<gpui::AnyElement> = match &status {
             SaveStatus::Untouched => None,
             SaveStatus::Failed(error) => {
@@ -578,12 +687,30 @@ impl Render for WritingScreen {
         };
 
         let fade = self.focus_mode && !failed;
-        let back = self
-            .editor
-            .read(cx)
-            .folder()
-            .map_or("Home", |dir| memoire_core::name::base(dir))
-            .to_string();
+        let page = match &self.book {
+            Some(book) => book.clone().into_any_element(),
+            None => self.editor.clone().into_any_element(),
+        };
+        let rail = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(px(12.))
+            .flex()
+            .items_center()
+            .when(fade, |rail| rail.opacity(0.).hover(|rail| rail.opacity(1.)))
+            .child(self.toc.clone());
+        let page = div().relative().size_full().child(page).child(rail);
+        let back = match &self.book {
+            Some(book) => book.read(cx).binder(),
+            None => self
+                .editor
+                .read(cx)
+                .folder()
+                .map_or("Home", |dir| memoire_core::name::base(dir)),
+        }
+        .to_string();
+        let all_words = self.book.as_ref().map(|book| book.read(cx).word_count(cx));
         let title = self.render_title(name, &theme, cx);
         let toolbar = div()
             .id("toolbar")
@@ -633,7 +760,26 @@ impl Render for WritingScreen {
                             window.dispatch_action(Box::new(crate::actions::ToggleLibrary), cx);
                         })
                         .render(&theme),
-                    ),
+                    )
+                    .when(self.can_zoom_out(cx), |buttons| {
+                        let on = self.book.is_some();
+                        let tip = if on { "Close manuscript" } else { "Manuscript" };
+                        let action = &crate::actions::ToggleBook;
+                        let button = tb_btn(
+                            "book",
+                            IconName::BookOpen,
+                            crate::keymap::with_hint(tip, action, cx),
+                        )
+                        .pressed(on)
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::actions::ToggleBook), cx);
+                        });
+                        buttons.child(
+                            div()
+                                .debug_selector(|| "book-button".into())
+                                .child(button.render(&theme)),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -800,6 +946,8 @@ impl Render for WritingScreen {
                                 crate::stats::grouped(selected),
                                 crate::stats::grouped(words)
                             )
+                        } else if all_words.is_some() {
+                            format!("{} in this scene", crate::stats::grouped(words))
                         } else {
                             format!(
                                 "{} {}",
@@ -807,6 +955,11 @@ impl Render for WritingScreen {
                                 if words == 1 { "word" } else { "words" }
                             )
                         })
+                        .children(all_words.filter(|_| selected == 0).map(|all| {
+                            div()
+                                .text_color(c.placeholder)
+                                .child(format!("{} in the binder", crate::stats::grouped(all)))
+                        }))
                         .when_some(goal, |b, (label, value, goal)| {
                             let tip = format!(
                                 "{label}: {} of {} words",
@@ -889,18 +1042,7 @@ impl Render for WritingScreen {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(self.editor.clone())
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .right(px(12.))
-                            .flex()
-                            .items_center()
-                            .when(fade, |rail| rail.opacity(0.).hover(|rail| rail.opacity(1.)))
-                            .child(self.toc.clone()),
-                    )
+                    .child(page)
                     .child(command_bar)
                     .children(
                         self.find

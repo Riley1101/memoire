@@ -197,6 +197,45 @@ pub fn rename_folder(directory: &Path, old_path: &str, new_path: &str) -> Result
     Ok(())
 }
 
+const PART_ORDER_FILE: &str = ".order.json";
+
+fn part_order_path(directory: &Path, binder: &str) -> Result<PathBuf, FileError> {
+    Ok(resolve_in(directory, binder)?.join(PART_ORDER_FILE))
+}
+
+pub fn part_order(directory: &Path, binder: &str) -> Vec<String> {
+    part_order_path(directory, binder)
+        .ok()
+        .and_then(|path| disk::read_to_string(path).ok())
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default()
+}
+
+pub fn set_part_order(directory: &Path, binder: &str, parts: &[String]) -> Result<(), FileError> {
+    let json = serde_json::json!(parts).to_string();
+    disk::write_atomic(&part_order_path(directory, binder)?, &json)?;
+    Ok(())
+}
+
+pub fn part_moved(directory: &Path, from: &str, to: &str) -> Result<(), FileError> {
+    let (Some((binder, old)), Some((to_binder, new))) = (from.split_once('/'), to.split_once('/'))
+    else {
+        return Ok(());
+    };
+    let parts = part_order(directory, binder);
+    let moved: Vec<String> = parts
+        .iter()
+        .filter_map(|part| match crate::name::after_move(part, old, new) {
+            Some(moved) => (binder == to_binder).then_some(moved),
+            None => Some(part.clone()),
+        })
+        .collect();
+    if moved != parts {
+        set_part_order(directory, binder, &moved)?;
+    }
+    Ok(())
+}
+
 pub fn move_file(directory: &Path, old_name: &str, new_name: &str) -> Result<(), FileError> {
     let old_path = resolve_in(directory, old_name)?;
     let new_path = resolve_in(directory, new_name)?;
@@ -214,6 +253,23 @@ pub fn move_file(directory: &Path, old_name: &str, new_name: &str) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_order_of_parts_follows_a_renamed_folder() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("Novel")).unwrap();
+        assert!(part_order(dir.path(), "Novel").is_empty());
+        let parts = ["Two", "Two/A", "Twofold", "One"].map(String::from);
+        set_part_order(dir.path(), "Novel", &parts).unwrap();
+        part_moved(dir.path(), "Novel/Two", "Novel/Second").unwrap();
+        assert_eq!(
+            part_order(dir.path(), "Novel"),
+            ["Second", "Second/A", "Twofold", "One"]
+        );
+        part_moved(dir.path(), "Novel/One", "Other/One").unwrap();
+        assert_eq!(part_order(dir.path(), "Novel").len(), 3);
+        assert!(list_folders(dir.path()).unwrap() == ["Novel"]);
+    }
     use std::fs;
     use tempfile::tempdir;
 

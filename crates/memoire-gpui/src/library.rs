@@ -8,8 +8,10 @@ use gpui::{
     StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, deferred, div, px,
 };
 use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use web_time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::icons::{IconName, icon};
@@ -27,6 +29,7 @@ pub struct Writing {
     pub status: Option<String>,
     pub order: Option<String>,
     pub opening: String,
+    pub synopsis: String,
     pub left_out: bool,
     pub words: usize,
 }
@@ -37,12 +40,24 @@ impl Writing {
     }
 }
 
+fn synopsis_of(text: &str) -> String {
+    let (front, _) = editor_core::markdown::split_frontmatter(text);
+    crate::scene::FrontMatter::parse(front.as_ref().map(|f| f.raw.as_str()))
+        .meta
+        .get("synopsis")
+        .trim()
+        .to_string()
+}
+
 #[derive(Default)]
 pub struct Library {
     pub writings: Vec<Writing>,
     pub binders: Vec<(String, usize)>,
     pub folders: Vec<String>,
     pub left_out: std::collections::HashSet<String>,
+    part_ranks: HashMap<String, usize>,
+    places: HashMap<String, usize>,
+    outlines: RefCell<HashMap<String, Rc<Vec<crate::manuscript::Entry>>>>,
 }
 
 impl Library {
@@ -71,6 +86,7 @@ impl Library {
                     status: matter("status"),
                     order: matter("order"),
                     opening: crate::editor::first_words(body, OPENING),
+                    synopsis: synopsis_of(&text),
                     words: crate::editor::text::markdown_word_count(body),
                     name: file.name,
                     path: file.path,
@@ -95,12 +111,28 @@ impl Library {
             })
             .collect();
         let folders = memoire_core::library::list_folders(dir).unwrap_or_default();
+        let places = writings
+            .iter()
+            .enumerate()
+            .map(|(i, writing)| (writing.name.clone(), i))
+            .collect();
         let mut library = Self {
             writings,
             binders,
             folders,
             left_out: Default::default(),
+            part_ranks: HashMap::new(),
+            places,
+            outlines: RefCell::default(),
         };
+        for (binder, _) in &library.binders {
+            for (rank, part) in memoire_core::library::part_order(dir, binder)
+                .into_iter()
+                .enumerate()
+            {
+                library.part_ranks.insert(format!("{binder}/{part}"), rank);
+            }
+        }
         library.mark_left_out(dir, exclude_statuses);
         library
     }
@@ -153,16 +185,30 @@ impl Library {
     }
 
     pub fn find(&self, name: &str) -> Option<&Writing> {
-        self.writings.iter().find(|w| w.name == name)
+        self.places.get(name).map(|i| &self.writings[*i])
     }
 
-    pub fn outline(&self, dir: &str) -> Vec<crate::manuscript::Entry> {
-        crate::manuscript::outline(
+    pub fn outline(&self, dir: &str) -> Rc<Vec<crate::manuscript::Entry>> {
+        if let Some(outline) = self.outlines.borrow().get(dir) {
+            return outline.clone();
+        }
+        let outline = Rc::new(crate::manuscript::outline(
             self.writings.iter().map(|w| w.name.as_str()),
             self.folders.iter().map(String::as_str),
             dir,
-            |name| self.find(name).and_then(|w| w.order.clone()),
-        )
+            |path| self.order_of(path),
+        ));
+        self.outlines
+            .borrow_mut()
+            .insert(dir.to_string(), outline.clone());
+        outline
+    }
+
+    pub fn order_of(&self, path: &str) -> Option<String> {
+        match self.find(path) {
+            Some(writing) => writing.order.clone(),
+            None => self.part_ranks.get(path).map(|rank| format!("{rank:04}")),
+        }
     }
 
     pub fn children(&self, dir: &str) -> (Vec<&str>, Vec<&Writing>) {
@@ -321,6 +367,7 @@ impl Entry {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MenuAct {
     Open,
+    Manuscript,
     Favourite,
     NewWriting,
     NewScreenplay,
@@ -853,6 +900,9 @@ fn sidebar_menu(ui: &SidebarUi, theme: &Theme, shell: &WeakEntity<Shell>) -> Opt
     };
     let mut items: Vec<(&str, MenuAct)> =
         vec![("Open", MenuAct::Open), (favourite, MenuAct::Favourite)];
+    if folder && !entry.path().contains('/') {
+        items.insert(1, ("Open manuscript", MenuAct::Manuscript));
+    }
     if folder {
         items.push(("New writing here", MenuAct::NewWriting));
         if ui.screenplays {
@@ -1103,10 +1153,10 @@ impl Rows<'_> {
             .pl(self.indent(depth))
             .on_mouse_down(MouseButton::Right, self.menu_on(entry.clone()))
             .drag_over::<crate::home::Dragged>(move |s, _, _, _| s.bg(drop_fill))
-            .on_drop(move |dragged: &crate::home::Dragged, _, cx| {
+            .on_drop(move |dragged: &crate::home::Dragged, window, cx| {
                 drop_shell
                     .update(cx, |shell, cx| {
-                        shell.move_writing(&dragged.name, &target, cx);
+                        shell.move_dragged(&dragged.name, &target, window, cx);
                     })
                     .ok();
             });
