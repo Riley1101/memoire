@@ -569,11 +569,8 @@ impl SettingsScreen {
                                     "Pushed {} to Dropbox",
                                     files(result.uploaded)
                                 ));
-                                if result.conflicts > 0 {
-                                    toast = toast.description(format!(
-                                        "Skipped {} changed on both sides: pull to keep both versions.",
-                                        files(result.conflicts)
-                                    ));
+                                if let Some(text) = crate::sync::left_out(&result) {
+                                    toast = toast.description(text);
                                 }
                                 crate::toast::show(toast, cx);
                             }

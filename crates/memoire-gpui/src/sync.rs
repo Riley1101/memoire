@@ -424,16 +424,26 @@ impl Sync {
         self.github.pulling = true;
         cx.notify();
         cx.spawn(async move |sync, cx| {
-            let pulled = blocking(move || {
-                let token = git::load_token()?.ok_or(GitError::NotSignedIn)?;
-                git::pull(&dir, &token)
-            })
+            let pulled = on_runtime(as_github_user(move |token, author| {
+                git::pull(&dir, token, author)
+            }))
             .await;
             sync.update(cx, |sync, cx| {
                 sync.github.pulling = false;
                 match pulled {
-                    Ok(()) => {
-                        toast::show(Toast::success("Imported from GitHub"), cx);
+                    Ok(result) => {
+                        let mut toast = Toast::success("Imported from GitHub");
+                        if result.conflicts > 0 {
+                            toast = toast.description(format!(
+                                "{} changed on both sides: GitHub's version was saved beside yours as “(GitHub conflict)”.",
+                                files(result.conflicts as u32)
+                            ));
+                        } else if result.merged {
+                            toast = toast.description(
+                                "Brought together with the changes here. Publish to send them.",
+                            );
+                        }
+                        toast::show(toast, cx);
                         on_done(cx);
                     }
                     Err(error) => toast::error("Import failed", error, cx),
@@ -488,7 +498,10 @@ impl Sync {
         self.github.pushing = true;
         cx.notify();
         cx.spawn(async move |sync, cx| {
-            let pushed = on_runtime(github_commit_and_push(dir, message)).await;
+            let pushed = on_runtime(as_github_user(move |token, author| {
+                git::commit_and_push(&dir, &message, token, author)
+            }))
+            .await;
             sync.update(cx, |sync, cx| {
                 sync.github.pushing = false;
                 let ok = pushed.is_ok();
@@ -670,11 +683,21 @@ impl Sync {
                             "Pulled {} from Dropbox",
                             files(result.downloaded)
                         ));
+                        let mut said = Vec::new();
                         if result.conflicts > 0 {
-                            toast = toast.description(format!(
+                            said.push(format!(
                                 "{} changed on both sides: Dropbox's version was saved beside yours as “(Dropbox conflict)”.",
                                 files(result.conflicts)
                             ));
+                        }
+                        if result.deleted > 0 {
+                            said.push(format!(
+                                "{} deleted from Dropbox moved to Recently deleted.",
+                                files(result.deleted)
+                            ));
+                        }
+                        if !said.is_empty() {
+                            toast = toast.description(said.join(" "));
                         }
                         toast::show(toast, cx);
                         on_done(cx);
@@ -716,27 +739,34 @@ impl Sync {
     pub fn publish(&mut self, cx: &mut Context<Self>) {
         let target = self.target();
         match target.provider {
-            SyncProvider::None => toast::error("Cloud sync is off", "Pick GitHub or Dropbox under Settings → Cloud sync.", cx),
+            SyncProvider::None => toast::error(
+                "Cloud sync is off",
+                "Pick GitHub or Dropbox under Settings → Cloud sync.",
+                cx,
+            ),
             _ if !target.ready => {
                 let what = match target.provider {
                     SyncProvider::Github => "a repository",
                     _ => "a folder",
                 };
-                toast::error(format!("{} isn't set up", target.label), format!(
+                toast::error(
+                    format!("{} isn't set up", target.label),
+                    format!(
                         "Connect {} and choose {what} under Settings → Cloud sync.",
                         target.label
-                    ), cx);
+                    ),
+                    cx,
+                );
             }
             SyncProvider::Dropbox => self.dropbox_push(
                 |pushed, cx| match pushed {
-                    Ok(result) if result.conflicts > 0 => toast::show(
-                        Toast::success("Published to Dropbox").description(format!(
-                            "{} changed on both sides were skipped: pull in Settings to keep both versions.",
-                            files(result.conflicts)
-                        )),
-                        cx,
-                    ),
-                    Ok(_) => toast::show(Toast::success("Published to Dropbox"), cx),
+                    Ok(result) => {
+                        let mut toast = Toast::success("Published to Dropbox");
+                        if let Some(text) = left_out(&result) {
+                            toast = toast.description(text);
+                        }
+                        toast::show(toast, cx);
+                    }
                     Err(error) => toast::error("Publish failed", error, cx),
                 },
                 cx,
@@ -764,7 +794,11 @@ impl Sync {
                 let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
                 let message = format!("Auto-sync on exit — {stamp}");
                 cx.background_spawn(async move {
-                    if let Err(error) = on_runtime(github_commit_and_push(dir, message)).await {
+                    let pushed = on_runtime(as_github_user(move |token, author| {
+                        git::commit_and_push(&dir, &message, token, author)
+                    }))
+                    .await;
+                    if let Err(error) = pushed {
                         eprintln!("memoire-gpui: GitHub auto-push on exit failed: {error}");
                     }
                 })
@@ -774,8 +808,15 @@ impl Sync {
                 cx.background_spawn(async move {
                     let pushed =
                         on_runtime(async move { dropbox::push(&dir, &folder).await }).await;
-                    if let Err(error) = pushed {
-                        eprintln!("memoire-gpui: Dropbox auto-push on exit failed: {error}");
+                    match pushed {
+                        Ok(result) => {
+                            if let Some(text) = left_out(&result) {
+                                eprintln!("memoire-gpui: Dropbox auto-push on exit: {text}");
+                            }
+                        }
+                        Err(error) => {
+                            eprintln!("memoire-gpui: Dropbox auto-push on exit failed: {error}");
+                        }
                     }
                 })
             }
@@ -787,14 +828,39 @@ impl Sync {
     }
 }
 
-async fn github_commit_and_push(dir: PathBuf, message: String) -> Result<(), GitError> {
+async fn as_github_user<T: Send + 'static>(
+    work: impl FnOnce(&str, git::Author) -> Result<T, GitError> + Send + 'static,
+) -> Result<T, GitError> {
     let token = git::load_token()?.ok_or(GitError::NotSignedIn)?;
     let user = git::fetch_github_user(&token).await?;
     let name = user.name.unwrap_or_else(|| user.login.clone());
     let email = format!("{}@users.noreply.github.com", user.login);
-    tokio::task::spawn_blocking(move || git::commit_and_push(&dir, &message, &token, &name, &email))
-        .await
-        .map_err(std::io::Error::other)?
+    tokio::task::spawn_blocking(move || {
+        let author = git::Author {
+            name: &name,
+            email: &email,
+        };
+        work(&token, author)
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
+
+pub fn left_out(result: &SyncResult) -> Option<String> {
+    let mut said = Vec::new();
+    if result.held > 0 {
+        said.push(format!(
+            "{} missing from your library stayed in Dropbox: pull in Settings to bring them back.",
+            files(result.held)
+        ));
+    }
+    if result.conflicts > 0 {
+        said.push(format!(
+            "{} changed on both sides were skipped: pull in Settings to keep both versions.",
+            files(result.conflicts)
+        ));
+    }
+    (!said.is_empty()).then(|| said.join(" "))
 }
 
 fn files(n: u32) -> String {

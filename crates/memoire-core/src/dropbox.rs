@@ -9,14 +9,22 @@
 //! moves the files that actually differ. Only `.md` files under the content
 //! directory participate, matching what the rest of the app treats as writing,
 //! and the pictures in binders' `Images` folders that writings show.
+//!
+//! Nothing is lost to a sync. What a pull takes away goes to the trash, and a
+//! file changed on both sides is saved beside the writer's own under a name
+//! nothing has. A push that finds most of the library missing takes it for an
+//! accident ([`Missing`]): it leaves those files in Dropbox and forgets it had
+//! synced them, so the next pull brings them back. A file that only moved is
+//! known by its contents and isn't counted as missing.
 
 use crate::error::DropboxError;
-use crate::library::discover_files;
+use crate::library::{conflict_name, discover_files};
 use crate::secret::Secret;
+use crate::trash::{TrashKind, send_alone_to_trash};
 use crate::url::{percent_decode, percent_encode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write as IoWrite};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -34,6 +42,8 @@ const REDIRECT_PORT: u16 = 53682;
 const REDIRECT_URI: &str = "http://localhost:53682/";
 
 const AUTH_TIMEOUT: Duration = Duration::from_secs(300);
+
+const MANY_MISSING: usize = 10;
 
 const HASH_BLOCK: usize = 4 * 1024 * 1024;
 
@@ -70,6 +80,7 @@ pub struct SyncResult {
     pub downloaded: u32,
     pub conflicts: u32,
     pub deleted: u32,
+    pub held: u32,
 }
 
 struct PendingAuth {
@@ -813,25 +824,57 @@ async fn download_file(remote: &str, destination: &Path) -> Result<String, Dropb
     if let Some(parent) = destination.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(destination, &bytes)?;
+    crate::disk::write_atomic(destination, &bytes)?;
     Ok(content_hash(&bytes))
 }
 
-fn conflict_copy_path(content_dir: &Path, relative: &str) -> PathBuf {
-    let original = content_dir.join(relative);
-    let stem = original
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("Untitled");
-    let extension = original
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .unwrap_or("md");
-    original.with_file_name(format!("{stem} (Dropbox conflict).{extension}"))
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Missing {
+    deleted: Vec<String>,
+    held: Vec<String>,
+}
+
+impl Missing {
+    fn find(
+        local: &HashMap<String, (PathBuf, String)>,
+        remote: &HashMap<String, (String, String)>,
+        base: &HashMap<String, String>,
+    ) -> Self {
+        let here: HashSet<&str> = local.values().map(|(_, hash)| hash.as_str()).collect();
+        let (moved, lost): (Vec<_>, Vec<_>) = remote
+            .iter()
+            .filter(|(relative, (_, hash))| {
+                !local.contains_key(*relative)
+                    && classify(None, Some(hash), base.get(*relative).map(String::as_str))
+                        == Change::LocalDeleted
+            })
+            .partition(|(_, (_, hash))| here.contains(hash.as_str()));
+        let accident = local.is_empty()
+            || (lost.len() > 1 && lost.len() == base.len())
+            || (lost.len() >= MANY_MISSING && lost.len() * 2 > base.len());
+        let names = |files: Vec<(&String, _)>| -> Vec<String> {
+            let mut names: Vec<String> = files.into_iter().map(|(name, _)| name.clone()).collect();
+            names.sort();
+            names
+        };
+        let (mut deleted, lost) = (names(moved), names(lost));
+        if accident {
+            return Self {
+                deleted,
+                held: lost,
+            };
+        }
+        deleted.extend(lost);
+        Self {
+            deleted,
+            held: Vec::new(),
+        }
+    }
 }
 
 pub async fn push(content_dir: &Path, folder: &str) -> Result<SyncResult, DropboxError> {
     let (local, remote, mut base) = sync_inputs(content_dir, folder).await?;
+    let missing = Missing::find(&local, &remote, &base);
     let mut result = SyncResult::default();
     let mut failure = None;
 
@@ -865,19 +908,12 @@ pub async fn push(content_dir: &Path, folder: &str) -> Result<SyncResult, Dropbo
     }
 
     if failure.is_none() {
-        for (relative, (path, remote_hash)) in &remote {
-            if local.contains_key(relative) {
-                continue;
-            }
-            if classify(
-                None,
-                Some(remote_hash),
-                base.get(relative).map(String::as_str),
-            ) != Change::LocalDeleted
-            {
-                continue;
-            }
-            match delete_remote(path).await {
+        for relative in &missing.held {
+            base.remove(relative);
+            result.held += 1;
+        }
+        for relative in &missing.deleted {
+            match delete_remote(&remote[relative].0).await {
                 Ok(()) => {
                     base.remove(relative);
                     result.deleted += 1;
@@ -912,7 +948,9 @@ pub async fn pull(content_dir: &Path, folder: &str) -> Result<SyncResult, Dropbo
                 continue;
             }
             Change::RemoteNew | Change::RemoteModified => content_dir.join(relative),
-            Change::Conflict => conflict_copy_path(content_dir, relative),
+            Change::Conflict => content_dir.join(conflict_name(relative, "Dropbox", |name| {
+                remote.contains_key(name) || content_dir.join(name).exists()
+            })),
             Change::LocalNew | Change::LocalModified | Change::LocalDeleted => continue,
             Change::RemoteDeleted => continue,
         };
@@ -934,7 +972,7 @@ pub async fn pull(content_dir: &Path, folder: &str) -> Result<SyncResult, Dropbo
     }
 
     if failure.is_none() {
-        for (relative, (path, local_hash)) in &local {
+        for (relative, (_, local_hash)) in &local {
             if remote.contains_key(relative) {
                 continue;
             }
@@ -946,8 +984,8 @@ pub async fn pull(content_dir: &Path, folder: &str) -> Result<SyncResult, Dropbo
             {
                 continue;
             }
-            match std::fs::remove_file(path) {
-                Ok(()) => {
+            match send_alone_to_trash(content_dir, relative, TrashKind::File) {
+                Ok(_) => {
                     base.remove(relative);
                     result.deleted += 1;
                 }
@@ -1060,16 +1098,68 @@ mod dropbox_tests {
         assert_eq!(classify(Some("b"), Some("c"), None), Change::Conflict);
     }
 
+    fn on_disk(files: &[(&str, &str)]) -> HashMap<String, (PathBuf, String)> {
+        files
+            .iter()
+            .map(|(name, hash)| (name.to_string(), (PathBuf::from(name), hash.to_string())))
+            .collect()
+    }
+
+    fn synced(count: usize) -> (HashMap<String, (String, String)>, HashMap<String, String>) {
+        (0..count)
+            .map(|n| (format!("{n}.md"), format!("hash {n}")))
+            .map(|(name, hash)| {
+                (
+                    (name.clone(), (format!("/{name}"), hash.clone())),
+                    (name, hash),
+                )
+            })
+            .unzip()
+    }
+
     #[test]
-    fn conflict_copy_sits_beside_the_original() {
-        assert_eq!(
-            conflict_copy_path(Path::new("/c"), "Novel/Chapter 1.md"),
-            PathBuf::from("/c/Novel/Chapter 1 (Dropbox conflict).md")
-        );
-        assert_eq!(
-            conflict_copy_path(Path::new("/c"), "Novel/Images/a-1f2e3d.png"),
-            PathBuf::from("/c/Novel/Images/a-1f2e3d (Dropbox conflict).png")
-        );
+    fn an_empty_library_deletes_nothing_from_dropbox() {
+        let (remote, base) = synced(1);
+        let missing = Missing::find(&on_disk(&[]), &remote, &base);
+        assert_eq!(missing.held, ["0.md"]);
+        assert!(missing.deleted.is_empty());
+    }
+
+    #[test]
+    fn a_library_begun_again_deletes_nothing_from_dropbox() {
+        let (remote, base) = synced(3);
+        let missing = Missing::find(&on_disk(&[("Welcome.md", "new")]), &remote, &base);
+        assert_eq!(missing.held.len(), 3);
+        assert!(missing.deleted.is_empty());
+    }
+
+    #[test]
+    fn most_of_a_library_going_at_once_is_held() {
+        let (remote, base) = synced(20);
+        let left: Vec<_> = (0..9)
+            .map(|n| (format!("{n}.md"), format!("hash {n}")))
+            .collect();
+        let left: Vec<_> = left.iter().map(|(n, h)| (n.as_str(), h.as_str())).collect();
+        let missing = Missing::find(&on_disk(&left), &remote, &base);
+        assert_eq!(missing.held.len(), 11);
+        assert!(missing.deleted.is_empty());
+    }
+
+    #[test]
+    fn a_few_deleted_writings_are_deleted_from_dropbox() {
+        let (remote, base) = synced(3);
+        let missing = Missing::find(&on_disk(&[("0.md", "hash 0")]), &remote, &base);
+        assert_eq!(missing.deleted, ["1.md", "2.md"]);
+        assert!(missing.held.is_empty());
+    }
+
+    #[test]
+    fn a_renamed_binder_isnt_missing() {
+        let (remote, base) = synced(2);
+        let local = on_disk(&[("Book/0.md", "hash 0"), ("Book/1.md", "hash 1")]);
+        let missing = Missing::find(&local, &remote, &base);
+        assert_eq!(missing.deleted, ["0.md", "1.md"]);
+        assert!(missing.held.is_empty());
     }
 
     #[test]

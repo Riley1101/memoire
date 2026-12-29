@@ -57,8 +57,13 @@ pub enum GitError {
     #[error("Could not determine the remote repository's default branch")]
     NoRemoteBranch,
 
-    #[error("Local and remote history have diverged: push your local changes first")]
-    DivergedHistory,
+    #[error(
+        "GitHub has changes this computer doesn't. Import them under Settings → Cloud sync, then publish again."
+    )]
+    RemoteAhead,
+
+    #[error("GitHub refused the push: {0}")]
+    Refused(String),
 
     #[error("GitHub API error: {0}")]
     GitHubApi(String),

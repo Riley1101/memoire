@@ -131,6 +131,22 @@ pub fn first_free(stem: &str, mut taken: impl FnMut(&str) -> bool) -> String {
         .expect("an unbounded range always has a free name")
 }
 
+pub fn conflict_name(relative: &str, service: &str, mut taken: impl FnMut(&str) -> bool) -> String {
+    let (dir, file) = match relative.rsplit_once('/') {
+        Some((dir, file)) => (format!("{dir}/"), file),
+        None => (String::new(), relative),
+    };
+    let (stem, extension) = match file.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
+        _ => (file, String::new()),
+    };
+    let named = |stem: &str| format!("{dir}{stem}{extension}");
+    named(&first_free(
+        &format!("{stem} ({service} conflict)"),
+        |stem| taken(&named(stem)),
+    ))
+}
+
 pub fn pretty_title(name: &str) -> String {
     name.strip_suffix(".md").unwrap_or(name).replace('/', " › ")
 }
@@ -356,6 +372,18 @@ mod tests {
         assert_eq!(scene.name, "Novel/Chapter 1/Scene.md");
         assert_eq!(scene.folder.as_deref(), Some("Novel"));
         assert_eq!(names(files), ["Novel/Chapter 1/Scene.md", "top.md"]);
+    }
+
+    #[test]
+    fn a_conflict_copy_sits_beside_the_original_under_a_free_name() {
+        assert_eq!(
+            conflict_name("Novel/Chapter 1.md", "Dropbox", |_| false),
+            "Novel/Chapter 1 (Dropbox conflict).md"
+        );
+        assert_eq!(
+            conflict_name("a.png", "GitHub", |name| name == "a (GitHub conflict).png"),
+            "a (GitHub conflict) 2.png"
+        );
     }
 
     #[test]
