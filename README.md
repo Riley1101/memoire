@@ -188,6 +188,11 @@ looks up in your library go to OpenRouter, to Anthropic if it runs on Claude
 Code, or to OpenAI if it runs on OpenAI Codex. Your conversations and its notes are
 kept on your computer, unencrypted, in `~/.memorie/notes.db`; they aren't synced.
 
+Memoire backs up your writings, their history, your notes and your settings once a day
+to `~/.memorie/backups`. Under **Settings → Storage** you can choose another folder, back
+up now, or go back to an earlier backup. The backups aren't encrypted, so if you choose a
+folder that syncs, your notes and conversations go with it. Sign-ins are never included.
+
 ## Feedback
 
 Found a bug or have an idea? Open an issue at

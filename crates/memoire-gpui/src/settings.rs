@@ -33,6 +33,8 @@ use crate::ui::{
 mod ai;
 mod appearance;
 #[cfg(feature = "desktop")]
+mod backups;
+#[cfg(feature = "desktop")]
 mod sync;
 #[cfg(feature = "desktop")]
 mod updates;
@@ -96,6 +98,8 @@ pub struct SettingsScreen {
     used: usage::Used,
     #[cfg(feature = "desktop")]
     models: ai::ModelMenu,
+    #[cfg(feature = "desktop")]
+    restoring: Option<PathBuf>,
     daily: Entity<TextField>,
     _subscriptions: Vec<Subscription>,
 }
@@ -106,6 +110,10 @@ impl SettingsScreen {
         #[cfg(feature = "desktop")]
         if pane == Pane::Sync {
             self.with_sync(cx, super::sync::Sync::refresh);
+        }
+        #[cfg(feature = "desktop")]
+        if pane == Pane::Storage {
+            self.refresh_backups(cx);
         }
         #[cfg(feature = "desktop")]
         if pane == Pane::Ai {
@@ -176,6 +184,9 @@ impl SettingsScreen {
             for ai in crate::local_ai::all(cx) {
                 subscriptions.push(cx.observe(&ai, |_, _, cx| cx.notify()));
             }
+            if let Some(backups) = crate::backup::backups(cx) {
+                subscriptions.push(cx.observe(&backups, |_, _, cx| cx.notify()));
+            }
             if let Some(updater) = crate::updater::updater(cx) {
                 subscriptions.push(cx.observe(&updater, |_, _, cx| cx.notify()));
             }
@@ -203,6 +214,8 @@ impl SettingsScreen {
             used: usage::Used::default(),
             #[cfg(feature = "desktop")]
             models: ai::ModelMenu::default(),
+            #[cfg(feature = "desktop")]
+            restoring: None,
             daily,
             _subscriptions: subscriptions,
         }
@@ -416,6 +429,13 @@ impl Render for SettingsScreen {
         let body = match self.pane {
             Pane::Writing => self.writing_pane(&theme, &store, cx),
             Pane::Appearance => Self::appearance_pane(&theme, &store, cx),
+            #[cfg(feature = "desktop")]
+            Pane::Storage => {
+                let mut pane = self.storage_pane(&theme);
+                pane.extend(self.backups_section(&theme, cx));
+                pane
+            }
+            #[cfg(not(feature = "desktop"))]
             Pane::Storage => self.storage_pane(&theme),
             #[cfg(feature = "desktop")]
             Pane::Ai => self.ai_pane(&theme, cx),

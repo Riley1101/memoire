@@ -13,6 +13,8 @@ pub mod actions;
 mod ai;
 #[cfg(feature = "desktop")]
 mod assistant_panel;
+#[cfg(feature = "desktop")]
+mod backup;
 mod book;
 mod codex;
 #[cfg(feature = "desktop")]
@@ -151,13 +153,21 @@ pub fn run() {
     else {
         return;
     };
-    let (config, config_error) = match memoire_core::config::AppConfig::load_or_create() {
+    let load_config = || match memoire_core::config::AppConfig::load_or_create() {
         Ok(config) => (Some(config), None),
         Err(error) => {
             eprintln!("memoire-gpui: {error}");
             (None, Some(error.to_string()))
         }
     };
+    let (mut config, mut config_error) = load_config();
+    let restored = config.as_ref().and_then(backup::finish_restore);
+    if let Some(Err(error)) = &restored {
+        eprintln!("memoire-gpui: the restore failed: {error}");
+    }
+    if restored.is_some() {
+        (config, config_error) = load_config();
+    }
     let content_dir = config.as_ref().map(|c| c.content_directory.clone());
     let history_dir = config.map(|c| c.undotree_dir);
 
@@ -249,7 +259,21 @@ pub fn run() {
                 cx,
             );
         }
+        match restored {
+            Some(Ok(())) => toast::show(
+                toast::Toast::success("Restored your backup").description(
+                    "What you had before is under Settings → Storage, as “Before a restore”.",
+                ),
+                cx,
+            ),
+            Some(Err(error)) => toast::show(
+                toast::Toast::error("Couldn't restore the backup").description(error.to_string()),
+                cx,
+            ),
+            None => {}
+        }
         cx.activate(true);
         updater::init(cx);
+        backup::init(cx);
     });
 }

@@ -229,6 +229,10 @@ impl Sync {
         self.edit_config(|c| c.dropbox_auto_push_on_exit = on, cx);
     }
 
+    pub fn set_backup_dir(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.edit_config(|c| c.backup_dir = folder, cx);
+    }
+
     pub fn set_ai_enabled(&mut self, on: bool, cx: &mut Context<Self>) {
         self.edit_config(|c| c.ai_enabled = on, cx);
     }
@@ -425,6 +429,7 @@ impl Sync {
         cx.notify();
         cx.spawn(async move |sync, cx| {
             let pulled = on_runtime(as_github_user(move |token, author| {
+                crate::backup::before_import().map_err(std::io::Error::other)?;
                 git::pull(&dir, token, author)
             }))
             .await;
@@ -670,11 +675,10 @@ impl Sync {
         self.dropbox.pulling = true;
         cx.notify();
         cx.spawn(async move |sync, cx| {
-            let pulled = on_runtime(async move {
-                dropbox::pull(&dir, &folder)
-                    .await
-            })
-            .await;
+            let pulled = match blocking(crate::backup::before_import).await {
+                Ok(()) => on_runtime(async move { dropbox::pull(&dir, &folder).await }).await,
+                Err(error) => Err(error),
+            };
             sync.update(cx, |sync, cx| {
                 sync.dropbox.pulling = false;
                 match pulled {

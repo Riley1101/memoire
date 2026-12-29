@@ -110,6 +110,34 @@ pub enum DropboxError {
     Api(String),
 }
 
+#[cfg(feature = "desktop")]
+#[derive(Error, Debug)]
+#[non_exhaustive]
+pub enum BackupError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+
+    #[error("Couldn't write the backup: {0}")]
+    Zip(#[from] zip::result::ZipError),
+
+    #[error("{} has a name that can't be put in a backup. Rename it and try again.", .0.display())]
+    Name(std::path::PathBuf),
+
+    #[error("That isn't a Memoire backup.")]
+    NotBackup,
+
+    #[error("This backup is damaged and can't be restored.")]
+    Damaged,
+
+    #[error(
+        "The restore stopped partway ({0}). What you had is in the newest “before restore” backup."
+    )]
+    Unfinished(std::io::Error),
+
+    #[error("This backup was made by a newer Memoire. Update, then restore it.")]
+    Newer,
+}
+
 #[derive(Error, Debug)]
 #[non_exhaustive]
 pub enum CodexError {

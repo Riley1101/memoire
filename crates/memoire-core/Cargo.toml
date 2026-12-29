@@ -17,6 +17,7 @@ desktop = [
     "dep:chacha20poly1305",
     "dep:libc",
     "dep:reqwest",
+    "dep:rusqlite",
 ]
 pdf = [
     "dep:typst",
@@ -49,6 +50,8 @@ hex = { version = "0.4.3", features = ["serde"] }
 git2 = { version = "0.21", features = ["https", "vendored-libgit2", "vendored-openssl"], optional = true }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"], optional = true }
 reqwest = { version = "0.12", features = ["json", "stream"], optional = true }
+# Backups copy the app's databases while they are open.
+rusqlite = { version = "0.44", features = ["bundled"], optional = true }
 pulldown-cmark = { workspace = true, features = ["html"] }
 editor-core.workspace = true
 # Pictures in exports: their format and size, and PNG for Word. The codecs

@@ -326,6 +326,10 @@ fn install(updater: &Entity<Updater>, cx: &mut App) {
         });
         return;
     }
+    relaunch(cx);
+}
+
+pub fn relaunch(cx: &mut App) {
     if let Some(appimage) = std::env::var_os("APPIMAGE") {
         cx.set_restart_path(appimage.into());
     }

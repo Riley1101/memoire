@@ -47,6 +47,8 @@ pub struct AppConfig {
     pub dropbox_auto_push_on_exit: bool,
     #[serde(default)]
     pub sync_provider: SyncProvider,
+    #[serde(default)]
+    pub backup_dir: Option<PathBuf>,
 }
 
 impl AppConfig {
@@ -65,6 +67,7 @@ impl AppConfig {
             dropbox_folder: None,
             dropbox_auto_push_on_exit: false,
             sync_provider: SyncProvider::None,
+            backup_dir: None,
         }
     }
 

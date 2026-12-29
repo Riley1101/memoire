@@ -3,6 +3,8 @@
 //! Writings on disk, their version history, the codex, search, import,
 //! export and sync all live here, so a UI only draws them.
 
+#[cfg(feature = "desktop")]
+pub mod backup;
 pub mod codex;
 pub mod config;
 pub mod disk;
