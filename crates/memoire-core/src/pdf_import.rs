@@ -95,50 +95,61 @@ fn extract(bytes: Vec<u8>, name: &str) -> Result<PdfText, ImportError> {
     if layout.blocks.is_empty() {
         return Err(ImportError::PdfNoText(name.to_owned()));
     }
-    let mut warnings = vec![format!(
-        "{name}: a PDF doesn't say where paragraphs and headings are, so they were worked out from the page. Check them against the original."
-    )];
-    if layout.columns {
-        warnings.push(format!(
-            "{name}: some pages look like they have columns or tables. Their text may be out of order."
-        ));
-    }
-    if unreadable > 0 {
-        warnings.push(format!(
-            "{name}: {} couldn't be read, and {} marked with \u{FFFD}.",
-            count(unreadable, "character"),
-            if unreadable == 1 { "is" } else { "are" },
-        ));
-    }
-    if empty_pages > 0 {
-        warnings.push(format!(
-            "{name}: {} only a picture, such as a scan, and {} left out.",
-            if empty_pages == 1 {
-                "1 page is".to_owned()
-            } else {
-                format!("{empty_pages} pages are")
-            },
-            if empty_pages == 1 { "was" } else { "were" },
-        ));
-    }
-    if pictures > 0 {
-        warnings.push(format!(
-            "{name}: {} left out.",
-            if pictures == 1 {
-                "1 picture was".to_owned()
-            } else {
-                format!("{pictures} pictures were")
-            }
-        ));
-    }
+    let caveats = Caveats {
+        columns: layout.columns,
+        unreadable,
+        empty_pages,
+        pictures,
+    };
     Ok(PdfText {
         blocks: layout.blocks,
-        warnings,
+        warnings: caveats.warnings(name),
     })
 }
 
-fn count(n: usize, noun: &str) -> String {
-    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+struct Caveats {
+    columns: bool,
+    unreadable: usize,
+    empty_pages: usize,
+    pictures: usize,
+}
+
+impl Caveats {
+    fn warnings(&self, name: &str) -> Vec<String> {
+        let one = |n: usize, one: &'static str, many: &'static str| if n == 1 { one } else { many };
+        let mut warnings = vec![format!(
+            "{name}: a PDF doesn't say where paragraphs and headings are, so they were worked out from the page. Check them against the original."
+        )];
+        if self.columns {
+            warnings.push(format!(
+                "{name}: some pages look like they have columns or tables. Their text may be out of order."
+            ));
+        }
+        match self.unreadable {
+            0 => {}
+            n => warnings.push(format!(
+                "{name}: {n} {} couldn't be read, and {} marked with \u{FFFD}.",
+                one(n, "character", "characters"),
+                one(n, "is", "are"),
+            )),
+        }
+        match self.empty_pages {
+            0 => {}
+            n => warnings.push(format!(
+                "{name}: {n} {} only a picture, such as a scan, and {} left out.",
+                one(n, "page is", "pages are"),
+                one(n, "was", "were"),
+            )),
+        }
+        match self.pictures {
+            0 => {}
+            n => warnings.push(format!(
+                "{name}: {n} {} left out.",
+                one(n, "picture was", "pictures were"),
+            )),
+        }
+        warnings
+    }
 }
 
 #[derive(Clone, Copy, Default)]

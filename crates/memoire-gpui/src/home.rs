@@ -7,8 +7,8 @@
 //! importing and exporting here.
 //!
 //! A binder can show all its scenes as cards instead, part by part, each page
-//! with its synopsis on it; each binder remembers which it shows. There pages drag from part to part and parts drag
-//! into a new order.
+//! with its synopsis on it; each binder remembers which it shows. There pages
+//! drag from part to part and parts drag into a new order.
 //!
 //! Keys (bound in `keymap`): arrows move between tiles, ↵ opens, ⌫ or esc
 //! goes up a level, F2 renames, Delete moves to the trash.
@@ -978,7 +978,7 @@ impl HomeScreen {
         let words = words_label(writing.words);
         let left_out = (hovered && writing.left_out).then(|| "not exported".to_string());
         let mut details = Vec::new();
-        if self.dir.is_some() && self.cards {
+        if self.cards {
             details.extend(writing.status.clone().filter(|status| !status.is_empty()));
             if writing.words > 0 || details.is_empty() {
                 details.push(words);
@@ -1006,7 +1006,7 @@ impl HomeScreen {
         let c = theme.colors();
         let hovered = self.hovered == Some(index);
         let title = writing.title();
-        let scene = self.dir.is_some() && self.cards;
+        let scene = self.cards;
         let meta = self.details(writing, hovered);
         let dot = writing
             .status

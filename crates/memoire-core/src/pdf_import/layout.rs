@@ -421,11 +421,7 @@ fn drop_running_lines(pages: &mut [Vec<Line>], pitch: f64) {
                 numbered || (repeated && set_apart && !prose)
             })
             .collect();
-        let mut i = 0;
-        page.retain(|_| {
-            i += 1;
-            !drop.contains(&(i - 1))
-        });
+        drop_lines(page, |i| drop.contains(&i));
         if let [.., above, last] = page.as_slice()
             && last.y - above.y > pitch * 1.4
             && page_number(&last.text()).is_some_and(|n| n.abs_diff(p as i64 + 1) <= 2)
@@ -433,6 +429,14 @@ fn drop_running_lines(pages: &mut [Vec<Line>], pitch: f64) {
             page.pop();
         }
     }
+}
+
+fn drop_lines(page: &mut Vec<Line>, dropped: impl Fn(usize) -> bool) {
+    let mut i = 0;
+    page.retain(|_| {
+        i += 1;
+        !dropped(i - 1)
+    });
 }
 
 fn drop_contents(pages: &mut [Vec<Line>]) {
@@ -484,11 +488,7 @@ fn drop_contents(pages: &mut [Vec<Line>]) {
         at = end.max(at + 1);
     }
     for (p, page) in pages.iter_mut().enumerate() {
-        let mut i = 0;
-        page.retain(|_| {
-            i += 1;
-            !drop.contains(&(p, i - 1))
-        });
+        drop_lines(page, |i| drop.contains(&(p, i)));
     }
 }
 

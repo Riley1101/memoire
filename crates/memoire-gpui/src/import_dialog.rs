@@ -20,6 +20,11 @@ use crate::toast::{self, Toast};
 use crate::ui::{ButtonKind, Chrome, button, checkbox, inset_group, inset_row, row_label};
 
 const READS_PDF: bool = cfg!(feature = "desktop");
+const SPLIT_LABEL: &str = if READS_PDF {
+    "Split Word documents and PDFs at headings"
+} else {
+    "Split Word documents at headings"
+};
 
 pub enum ImportEvent {
     Close,
@@ -436,13 +441,10 @@ impl Render for ImportDialog {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Import"),
             )
-            .child(div().meta(&theme).child(
-                if READS_PDF {
-                    "Word documents, PDFs, Scrivener projects, RTF, Markdown or plain text, or a whole folder of notes (Obsidian vaults included). Nothing is changed in the originals."
-                } else {
-                    "Word documents, Scrivener projects, RTF, Markdown or plain text, or a whole folder of notes (Obsidian vaults included). Nothing is changed in the originals."
-                },
-            ));
+            .child(div().meta(&theme).child(format!(
+                "Word documents, {}Scrivener projects, RTF, Markdown or plain text, or a whole folder of notes (Obsidian vaults included). Nothing is changed in the originals.",
+                if READS_PDF { "PDFs, " } else { "" },
+            )));
 
         let (body, footer): (AnyElement, AnyElement) = match &self.status {
             Status::Report(report) => {
@@ -483,7 +485,7 @@ impl Render for ImportDialog {
                             .child(checkbox(self.split_at_headings, &theme).mt(px(2.)))
                             .child(row_label(
                                 &theme,
-                                if READS_PDF { "Split Word documents and PDFs at headings" } else { "Split Word documents at headings" },
+                                SPLIT_LABEL,
                                 Some("One writing per chapter, in a folder named after the document."),
                             ))
                             .on_click(cx.listener(|d, _, _, cx| {

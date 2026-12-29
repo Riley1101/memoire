@@ -48,6 +48,14 @@ pub fn after_move(name: &str, from: &str, to: &str) -> Option<String> {
     is_within(name, from).then(|| format!("{to}{}", &name[from.len()..]))
 }
 
+pub fn moved(name: &str, from: &str, to: &str, folder: bool) -> Option<String> {
+    if folder {
+        after_move(name, from, to)
+    } else {
+        (name == from).then(|| to.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,6 +69,8 @@ mod tests {
         assert_eq!(after_move("Novel", "Novel", "Book").unwrap(), "Book");
         assert_eq!(after_move("Novella/A.md", "Novel", "Book"), None);
         assert!(!is_within("Novel", "Novel/Part 1"));
+        assert_eq!(moved("Novel/A.md", "Novel", "Book", false), None);
+        assert_eq!(moved("A.md", "A.md", "B.md", false).unwrap(), "B.md");
     }
 
     #[test]

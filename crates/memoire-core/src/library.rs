@@ -253,6 +253,8 @@ pub fn move_file(directory: &Path, old_name: &str, new_name: &str) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use tempfile::tempdir;
 
     #[test]
     fn the_order_of_parts_follows_a_renamed_folder() {
@@ -268,10 +270,8 @@ mod tests {
         );
         part_moved(dir.path(), "Novel/One", "Other/One").unwrap();
         assert_eq!(part_order(dir.path(), "Novel").len(), 3);
-        assert!(list_folders(dir.path()).unwrap() == ["Novel"]);
+        assert_eq!(list_folders(dir.path()).unwrap(), ["Novel"]);
     }
-    use std::fs;
-    use tempfile::tempdir;
 
     fn write(root: &Path, name: &str, text: &str) {
         let path = root.join(name);

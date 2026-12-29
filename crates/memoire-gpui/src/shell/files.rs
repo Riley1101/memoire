@@ -392,6 +392,7 @@ impl Shell {
             });
         }
         trail::last_place_moved(from, to, folder, cx);
+        book::places_moved(from, to, folder, cx);
         self.reload_library(cx);
         true
     }

@@ -14,7 +14,6 @@
 //! out after each change and kept (`name_the_way`).
 
 use super::*;
-use crate::book::leaves;
 use crate::editor::Spot;
 use memoire_core::name;
 use serde_json::{Value, json};
@@ -72,10 +71,8 @@ impl Stop {
             } => [binder.as_mut(), writing.as_mut(), entry.as_mut()],
         };
         for path in paths.into_iter().flatten() {
-            match path.strip_prefix(from) {
-                Some("") => *path = to.to_string(),
-                Some(rest) if folder && rest.starts_with('/') => *path = format!("{to}{rest}"),
-                _ => {}
+            if let Some(moved) = name::moved(path, from, to, folder) {
+                *path = moved;
             }
         }
     }
@@ -369,7 +366,7 @@ impl Shell {
             Stop::Home { dir: None } => true,
             Stop::Home { dir: Some(dir) } => self.library.folders.iter().any(|f| f == dir),
             Stop::Writing { name, .. } => self.library.find(name).is_some(),
-            Stop::Book { binder, .. } => !leaves(&self.library, binder).is_empty(),
+            Stop::Book { binder, .. } => self.library.inside(binder).next().is_some(),
             Stop::Codex { .. } => self.content_dir.is_some(),
         }
     }

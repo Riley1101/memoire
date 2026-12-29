@@ -468,17 +468,7 @@ impl SidebarUi {
     }
 
     pub fn follow(&mut self, from: &str, to: &str, folder: bool) {
-        let moved = |path: &str| -> Option<String> {
-            if path == from {
-                Some(to.to_string())
-            } else if folder {
-                path.strip_prefix(from)
-                    .filter(|rest| rest.starts_with('/'))
-                    .map(|rest| format!("{to}{rest}"))
-            } else {
-                None
-            }
-        };
+        let moved = |path: &str| memoire_core::name::moved(path, from, to, folder);
         for entry in &mut self.favourites {
             let (Entry::Folder(path) | Entry::Writing(path)) = entry;
             if let Some(to) = moved(path) {

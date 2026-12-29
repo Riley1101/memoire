@@ -391,6 +391,22 @@ impl Shell {
     }
 }
 
+pub(super) fn places_moved(from: &str, to: &str, folder: bool, cx: &mut App) {
+    let places = cx.global::<Store>().object(key::BOOK_PLACES);
+    let follow = |path: &str| name::moved(path, from, to, folder);
+    let mut moved = serde_json::Map::new();
+    for (binder, mut place) in places.clone() {
+        if let Some(name) = place.get("name").and_then(|name| follow(name.as_str()?)) {
+            place["name"] = name.into();
+        }
+        moved.insert(follow(&binder).unwrap_or(binder), place);
+    }
+    if moved != places {
+        let moved = serde_json::Value::Object(moved).to_string();
+        cx.update_global::<Store, _>(|store, _| store.set(key::BOOK_PLACES, moved));
+    }
+}
+
 fn remembered(store: &Store, binder: &str) -> Option<(String, Option<Spot>)> {
     let places = store.object(key::BOOK_PLACES);
     let place = places.get(binder)?;

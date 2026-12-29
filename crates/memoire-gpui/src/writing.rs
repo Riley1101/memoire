@@ -667,6 +667,7 @@ impl Render for WritingScreen {
         let c = theme.colors();
         let l = theme.layout();
         let store = cx.global::<Store>();
+        let failed_scene = self.book.as_ref().and_then(|book| book.read(cx).failed(cx));
         let docked = docked_beside_writing(store, window);
         let library_open = library_open(store, window) && !self.history_open;
         let (name, words, selected, status, library_name, screenplay) = {
@@ -675,24 +676,17 @@ impl Render for WritingScreen {
                 editor.name(),
                 editor.word_count(),
                 editor.selection_word_count(),
-                self.book
-                    .as_ref()
-                    .and_then(|book| book.read(cx).failed(cx))
-                    .map_or_else(
-                        || editor.save_status(),
-                        |(_, error)| SaveStatus::Failed(error),
-                    ),
+                match &failed_scene {
+                    Some((_, error)) => SaveStatus::Failed(error.clone()),
+                    None => editor.save_status(),
+                },
                 editor.library_name().map(str::to_string),
                 editor.screenplay_status(),
             )
         };
         let goal = crate::stats::active_goal(store, library_name.as_deref(), words);
         let failed = matches!(status, SaveStatus::Failed(_));
-        let editor = self
-            .book
-            .as_ref()
-            .and_then(|book| book.read(cx).failed(cx))
-            .map_or_else(|| self.editor.clone(), |(editor, _)| editor);
+        let editor = failed_scene.map_or_else(|| self.editor.clone(), |(editor, _)| editor);
         let save_status: Option<gpui::AnyElement> = match &status {
             SaveStatus::Untouched => None,
             SaveStatus::Failed(error) => {

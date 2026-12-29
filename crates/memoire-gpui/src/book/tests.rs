@@ -284,6 +284,24 @@ fn it_opens_again_where_it_was_left(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_place_it_was_left_at_follows_a_rename(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    novel(dir.path());
+    let (shell, cx) = shell_on(dir.path(), cx);
+    manuscript(&shell, cx);
+    open(&shell, dir.path(), "Novel/Part 2/Cellar.md", cx);
+    shell.update_in(cx, Shell::close_writing);
+    cx.run_until_parked();
+    shell.update_in(cx, |shell, window, cx| {
+        shell.rename_folder("Novel/Part 2", "End", cx);
+        shell.rename_folder("Novel", "Saga", cx);
+        shell.open_manuscript("Saga", None, window, cx);
+    });
+    cx.run_until_parked();
+    is_at(&shell, "Saga/End/Cellar.md", true, cx);
+}
+
+#[gpui::test]
 fn a_status_an_order_and_a_deletion_show_without_losing_the_place(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     novel(dir.path());
