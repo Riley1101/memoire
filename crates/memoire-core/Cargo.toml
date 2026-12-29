@@ -18,7 +18,14 @@ desktop = [
     "dep:libc",
     "dep:reqwest",
 ]
-pdf = ["dep:typst", "dep:typst-pdf", "dep:typst-kit", "dep:typst-layout"]
+pdf = [
+    "dep:typst",
+    "dep:typst-pdf",
+    "dep:typst-kit",
+    "dep:typst-layout",
+    "dep:hayro-interpret",
+    "dep:kurbo",
+]
 
 [lints]
 workspace = true
@@ -58,6 +65,9 @@ typst = { version = "0.15", optional = true }
 typst-pdf = { version = "0.15", optional = true }
 typst-kit = { version = "0.15", default-features = false, features = ["embedded-fonts", "scan-fonts"], optional = true }
 typst-layout = { version = "0.15", optional = true }
+# Reads PDFs for import; Typst already brings it in. kurbo is its geometry.
+hayro-interpret = { version = "0.7", optional = true }
+kurbo = { version = "0.13", optional = true }
 
 # On macOS secrets are encrypted files, not keychain items (src/secret.rs).
 [target.'cfg(target_os = "macos")'.dependencies]

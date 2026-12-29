@@ -211,6 +211,18 @@ pub enum ImportError {
     #[error("{0} is not a Word document")]
     NotWord(String),
 
+    #[error("{0} couldn't be read. It may be damaged, or not a PDF.")]
+    Pdf(String),
+
+    #[error("{0} is protected with a password. Save a copy without one and import that.")]
+    PdfLocked(String),
+
+    #[error("{0} has no text in it. It may be a scan, which is a picture of the page.")]
+    PdfNoText(String),
+
+    #[error("{0} doesn't say which letters its text is made of, so it can't be imported.")]
+    PdfGarbled(String),
+
     #[error("Unreadable Scrivener project: {0}")]
     Scrivener(String),
 

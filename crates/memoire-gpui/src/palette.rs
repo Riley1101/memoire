@@ -542,7 +542,7 @@ impl Palette {
             });
         }
         if !query.is_empty()
-            && matches("import word docx scrivener scriv rtf markdown text obsidian vault")
+            && matches("import word docx pdf scrivener scriv rtf markdown text obsidian vault")
         {
             rows.push(Row {
                 group: "Library",
