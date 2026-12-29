@@ -10,6 +10,7 @@
 
 use crate::error::GitError;
 use crate::library::conflict_name;
+use crate::library_data;
 use crate::secret::Secret;
 use git2::{
     Commit, Cred, ErrorCode, Index, IndexEntry, PushOptions, RemoteCallbacks, Repository, Signature,
@@ -191,20 +192,33 @@ pub fn ensure_repo(path: &Path) -> Result<Repository, GitError> {
 
 fn ensure_gitignore(path: &Path) {
     let gitignore = path.join(GITIGNORE);
-    let entry = format!("{}/", crate::trash::TRASH_DIR);
+    let trash = (
+        "# Deleted writings, kept locally so they can be restored.",
+        format!("{}/", crate::trash::TRASH_DIR),
+    );
+    let notes = (
+        "# The companion's notes and conversations, which are private.",
+        format!("{}/{}/", library_data::DIR, library_data::NOTES),
+    );
+    let mut left_out = vec![trash];
+    if !library_data::syncs_notes(path) {
+        left_out.push(notes);
+    }
 
     let existing = std::fs::read_to_string(&gitignore).unwrap_or_default();
-    if existing.lines().any(|line| line.trim() == entry) {
+    let mut next = existing.clone();
+    for (why, entry) in left_out {
+        if existing.lines().any(|line| line.trim() == entry) {
+            continue;
+        }
+        if !next.is_empty() && !next.ends_with('\n') {
+            next.push('\n');
+        }
+        next.push_str(&format!("{why}\n{entry}\n"));
+    }
+    if next == existing {
         return;
     }
-
-    let mut next = existing;
-    if !next.is_empty() && !next.ends_with('\n') {
-        next.push('\n');
-    }
-    next.push_str("# Deleted writings, kept locally so they can be restored.\n");
-    next.push_str(&entry);
-    next.push('\n');
 
     if let Err(e) = std::fs::write(&gitignore, next) {
         eprintln!("Could not write {}: {e}", gitignore.display());
@@ -607,6 +621,28 @@ mod tests {
         import(&here);
         assert!(!here.join("One.md").exists());
         assert!(here.join("Two.md").exists());
+    }
+
+    #[test]
+    fn notes_arent_published_and_the_rest_of_the_librarys_data_is() {
+        let Setup { here, there, _root } = setup();
+        write(&here, "One.md", "one");
+        let data = library_data::LibraryData::create(&here).unwrap();
+        for name in [
+            "goals.json".into(),
+            library_data::LibraryData::notes_name("One.md"),
+        ] {
+            data.change(&name, |o| {
+                o.insert("it".into(), 1.into());
+            })
+            .unwrap();
+        }
+        push(&here).unwrap();
+        import(&there);
+        assert!(there.join(".memoire/goals.json").exists());
+        assert!(!there.join(".memoire/notes").exists());
+        let arrived = library_data::LibraryData::open(&there).unwrap();
+        assert_eq!(arrived.id(), data.id());
     }
 
     #[test]

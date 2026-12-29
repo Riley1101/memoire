@@ -80,6 +80,16 @@ pub fn add_word(word: &str, cx: &mut App) {
     cx.refresh_windows();
 }
 
+#[cfg(feature = "desktop")]
+pub fn reread(cx: &mut App) {
+    let personal = personal_words(cx.global::<Store>());
+    cx.update_global::<Spell, _>(|spell, _| {
+        spell.personal = Arc::new(personal);
+        spell.version += 1;
+    });
+    cx.refresh_windows();
+}
+
 fn personal_words(store: &Store) -> HashSet<String> {
     store
         .object(key::WRITING)

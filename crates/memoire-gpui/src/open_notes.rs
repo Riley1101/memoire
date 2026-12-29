@@ -20,6 +20,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::editor::{EditorView, MarkHit, Saved};
+use crate::store::Store;
 use crate::toast::{self, Toast};
 
 pub struct Picked;
@@ -96,6 +97,10 @@ struct Saves(NoteStore);
 impl Global for Saves {}
 
 pub fn init(cx: &mut App) {
+    if let Some(data) = cx.global::<Store>().library_data() {
+        cx.set_global(Saves(NoteStore::in_library(data.clone())));
+        return;
+    }
     let Some(path) = NoteStore::default_path() else {
         return;
     };
@@ -114,16 +119,14 @@ pub fn renamed(from: &str, to: &str, folder: bool, cx: &App) {
 }
 
 pub fn tidy(content_dir: &std::path::Path, cx: &App) {
-    use memoire_core::trash::{self, TRASH_DIR};
-    let (Some(Saves(store)), Ok(entries)) = (cx.try_global::<Saves>(), trash::list(content_dir))
-    else {
+    let (Some(Saves(store)), Ok(entries)) = (
+        cx.try_global::<Saves>(),
+        memoire_core::trash::list(content_dir),
+    ) else {
         return;
     };
-    let kept = |name: &str| match name.split('/').collect::<Vec<_>>()[..] {
-        [TRASH_DIR, id, ..] => entries.iter().any(|entry| entry.id == id),
-        _ => true,
-    };
-    if let Err(error) = store.retain(kept) {
+    let kept = |id: &str| entries.iter().any(|entry| entry.id == id);
+    if let Err(error) = store.keep_trashed(kept) {
         eprintln!("The companion's notes on deleted writings weren't cleared: {error}");
     }
 }

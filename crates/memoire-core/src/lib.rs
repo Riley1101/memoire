@@ -17,6 +17,7 @@ pub mod git;
 pub mod images;
 pub mod import;
 pub mod library;
+pub mod library_data;
 pub mod name;
 pub mod paths;
 #[cfg(feature = "pdf")]

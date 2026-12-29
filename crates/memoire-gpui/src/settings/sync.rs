@@ -31,6 +31,8 @@ impl SettingsScreen {
     pub(super) fn reload_after(&self) -> impl FnOnce(&mut App) + 'static {
         let shell = self.shell.clone();
         move |cx| {
+            cx.global_mut::<Store>().reread_library();
+            crate::spell::reread(cx);
             shell.update(cx, crate::shell::Shell::reload_library).ok();
         }
     }

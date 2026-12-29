@@ -33,6 +33,8 @@ pub mod keymap;
 pub mod kinds;
 mod library;
 #[cfg(feature = "desktop")]
+mod library_data;
+#[cfg(feature = "desktop")]
 mod local_ai;
 #[cfg(feature = "desktop")]
 mod log;
@@ -180,12 +182,16 @@ pub fn run() {
     });
     app.run(move |cx: &mut App| {
         cx.set_app_identity("com.memoire.app", "Memoire");
-        init(
-            store::Store::load(),
-            content_dir.as_deref(),
-            history_dir.as_deref(),
-            cx,
-        );
+        let mut store = store::Store::load();
+        let taken_up = content_dir.as_deref().map(|dir| {
+            library_data::take_up(
+                &mut store,
+                dir,
+                memoire_ai::notes::NoteStore::default_path().as_deref(),
+                backup::before_import,
+            )
+        });
+        init(store, content_dir.as_deref(), history_dir.as_deref(), cx);
         menu::init(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -271,6 +277,23 @@ pub fn run() {
                 cx,
             ),
             None => {}
+        }
+        match taken_up {
+            Some(Ok(library_data::Found::Newer)) => toast::show(
+                toast::Toast::error("Update Memoire to change your notes and goals").description(
+                    "A newer version saved them. You can read them, but changes won't be kept.",
+                ),
+                cx,
+            ),
+            Some(Err(error)) => {
+                eprintln!("memoire-gpui: the library's own data isn't in use: {error}");
+                toast::show(
+                    toast::Toast::error("Couldn't bring your notes and goals together")
+                        .description(format!("Memoire will try again next time. {error}")),
+                    cx,
+                );
+            }
+            _ => {}
         }
         cx.activate(true);
         updater::init(cx);

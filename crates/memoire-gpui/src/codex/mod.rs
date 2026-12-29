@@ -996,8 +996,8 @@ impl CodexScreen {
 
 pub(crate) fn ignored(cx: &App) -> Vec<String> {
     cx.global::<Store>()
-        .get(key::CODEX_IGNORED)
-        .and_then(|raw| serde_json::from_str(raw).ok())
+        .value(key::CODEX_IGNORED)
+        .and_then(|value| serde_json::from_value(value).ok())
         .unwrap_or_default()
 }
 
