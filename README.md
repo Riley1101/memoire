@@ -41,7 +41,7 @@ keep a backup of your writing.
 
 Not in 0.4.0: the AI assistant, Revise, margin notes and comparing versions word
 by word. A new [companion](#a-companion-that-reads-with-you), which leaves notes
-and never writes for you, comes with the next release.
+and never writes for you, came in 0.4.2.
 
 <p align="center">
 <picture>
@@ -101,8 +101,8 @@ and never writes for you, comes with the next release.
 
 ### A companion that reads with you
 
-Coming in the next release, on the desktop. It's off until you turn it on in
-**Settings → AI**, and it never writes your prose.
+On the desktop. It's off until you turn it on in **Settings → AI**, and it never
+writes your prose.
 
 - **Ask about your writing**, or pick a reader: Proofread, Clarity, Story, Poem or Essay.
 - **Notes stay with your words.** Each one is underlined on the page and waits
@@ -187,6 +187,12 @@ With the companion on, what you ask it to read, the text around it and what it
 looks up in your library go to OpenRouter, to Anthropic if it runs on Claude
 Code, or to OpenAI if it runs on OpenAI Codex. Your conversations and its notes are
 kept on your computer, unencrypted, in `~/.memorie/notes.db`; they aren't synced.
+
+If your library has a `.memoire` folder, they're kept there instead, with your goals
+and personal dictionary. Sync carries the goals and dictionary, and leaves out the notes
+and conversations unless you turn them on in **Settings → Cloud sync**. If you turn them
+off again they're removed from Dropbox and from your GitHub repository's current files,
+but the repository's history still has them.
 
 Memoire backs up your writings, their history, your notes and your settings once a day
 to `~/.memorie/backups`. Under **Settings → Storage** you can choose another folder, back
