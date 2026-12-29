@@ -108,6 +108,9 @@ pub enum DropboxError {
 
     #[error("Dropbox API error: {0}")]
     Api(String),
+
+    #[error("A newer Memoire saved your library to Dropbox. Update Memoire, then sync again.")]
+    Newer,
 }
 
 #[cfg(feature = "desktop")]

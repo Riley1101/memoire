@@ -21,6 +21,7 @@
 //! copied again ([`AppNotes::copy_into`]): its notes join those there, and what
 //! was said is taken only where nothing is.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -197,24 +198,34 @@ pub struct AppNotes {
 
 impl AppNotes {
     pub fn uncopied(&self, data: &LibraryData) -> Result<Vec<Uncopied>, AiError> {
-        let mut found = Vec::new();
-        for (table, column) in [("notes", "notes"), ("talks", "talk")] {
-            let mut rows = self.conn.prepare(&format!(
-                "SELECT writing, {column},
-                        (SELECT digest FROM copied
-                         WHERE library = ?1 AND place = '{table}' AND copied.writing = {table}.writing)
-                 FROM {table}"
-            ))?;
-            let rows = rows.query_map([data.id()], |row| {
+        let mut copied = HashSet::new();
+        for id in data.ids() {
+            let mut rows = self
+                .conn
+                .prepare("SELECT place, writing, digest FROM copied WHERE library = ?1")?;
+            let rows = rows.query_map([id], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(2)?,
                 ))
             })?;
             for row in rows {
-                let (writing, json, copied) = row?;
-                if copied.as_deref() != Some(&digest(&json)) {
+                copied.insert(row?);
+            }
+        }
+        let mut found = Vec::new();
+        for (table, column) in [("notes", "notes"), ("talks", "talk")] {
+            let mut rows = self
+                .conn
+                .prepare(&format!("SELECT writing, {column} FROM {table}"))?;
+            let rows = rows.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (writing, json) = row?;
+                let known = (table.to_string(), writing.clone(), digest(&json));
+                if !copied.contains(&known) {
                     found.push(Uncopied {
                         table,
                         writing,

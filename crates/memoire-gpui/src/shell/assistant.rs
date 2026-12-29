@@ -67,6 +67,14 @@ impl Shell {
         }
     }
 
+    pub fn companion_synced(&self, cx: &mut Context<Self>) {
+        if cx.global::<Store>().library_data().is_some()
+            && let Some((panel, _)) = &self.assistant
+        {
+            panel.update(cx, |panel, _| panel.synced());
+        }
+    }
+
     pub(super) fn companion_trashed(&self, entry: &TrashEntry, cx: &mut Context<Self>) {
         let (path, folder) = (&entry.original_path, entry.kind == TrashKind::Folder);
         if let Some((panel, _)) = &self.assistant {

@@ -31,9 +31,13 @@ impl SettingsScreen {
     pub(super) fn reload_after(&self) -> impl FnOnce(&mut App) + 'static {
         let shell = self.shell.clone();
         move |cx| {
-            cx.global_mut::<Store>().reread_library();
-            crate::spell::reread(cx);
-            shell.update(cx, crate::shell::Shell::reload_library).ok();
+            crate::library_data::synced(cx);
+            shell
+                .update(cx, |shell, cx| {
+                    shell.companion_synced(cx);
+                    shell.reload_library(cx);
+                })
+                .ok();
         }
     }
 
@@ -70,8 +74,32 @@ impl SettingsScreen {
             .child(picker)
             .into_any_element();
         match provider {
-            SyncProvider::Github => self.github_groups(&sync, head, theme, cx),
-            SyncProvider::Dropbox => self.dropbox_groups(&sync, head, theme, cx),
+            SyncProvider::Github => {
+                let mut groups = self.github_groups(&sync, head, theme, cx);
+                groups.extend(
+                    Self::notes_group(
+                        "Your repository, and its history, will hold them. \
+                     Turning this off later removes them, but not from its history.",
+                        theme,
+                        cx,
+                    )
+                    .unwrap_or_default(),
+                );
+                groups
+            }
+            SyncProvider::Dropbox => {
+                let mut groups = self.dropbox_groups(&sync, head, theme, cx);
+                groups.extend(
+                    Self::notes_group(
+                        "They go to your Dropbox folder. Turning this off later removes them \
+                     from there and leaves them on your computers.",
+                        theme,
+                        cx,
+                    )
+                    .unwrap_or_default(),
+                );
+                groups
+            }
             SyncProvider::None => vec![
                 inset_group(
                     theme,
@@ -91,6 +119,39 @@ impl SettingsScreen {
                 .into_any_element(),
             ],
         }
+    }
+
+    fn notes_group(
+        hint: &'static str,
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> Option<Vec<AnyElement>> {
+        let store = cx.global::<Store>();
+        let on = store
+            .library_data()
+            .filter(|d| d.is_writable())?
+            .syncs_notes();
+        let row = inset_row(theme)
+            .child(row_label(
+                theme,
+                "Sync the companion's notes and conversations",
+                Some(hint),
+            ))
+            .child(switch("sync-notes", on, theme).on_click(cx.listener(
+                move |screen, _, _, cx| {
+                    let data = cx.global::<Store>().library_data().cloned();
+                    if let Some(Err(error)) = data.map(|data| data.set_syncs_notes(!on)) {
+                        crate::toast::error("Couldn't save the setting", error.to_string(), cx);
+                    }
+                    screen.with_sync(cx, super::sync::Sync::refresh);
+                    cx.notify();
+                },
+            )))
+            .into_any_element();
+        Some(vec![
+            group_head(theme, "Notes").into_any_element(),
+            inset_group(theme, [row]).into_any_element(),
+        ])
     }
 
     pub(super) fn github_groups(
@@ -751,4 +812,37 @@ fn notice(error: Option<String>, theme: &Theme) -> Option<AnyElement> {
             .child(format!("Couldn't read the session: {error}"))
             .into_any_element()
     })
+}
+
+#[cfg(test)]
+mod note_sync_tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use memoire_core::library_data::LibraryData;
+
+    #[gpui::test]
+    fn notes_can_be_synced_once_the_library_keeps_them(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Store::default());
+            crate::theme::refresh(cx);
+        });
+        let (screen, cx) = cx.add_window_view(|_, cx| {
+            SettingsScreen::new(None, None, gpui::WeakEntity::new_invalid(), cx)
+        });
+        let rows = |cx: &mut gpui::VisualTestContext| {
+            screen.update(cx, |_, cx| {
+                SettingsScreen::notes_group("", &crate::theme::theme(cx), cx).map(|r| r.len())
+            })
+        };
+        assert_eq!(rows(cx), None);
+
+        let data = LibraryData::create(dir.path()).unwrap();
+        cx.update(|_, cx| cx.global_mut::<Store>().attach(data.clone()));
+        assert_eq!(rows(cx), Some(2));
+
+        data.set_syncs_notes(true).unwrap();
+        let on = cx.update(|_, cx| cx.global::<Store>().library_data().unwrap().syncs_notes());
+        assert!(on);
+    }
 }

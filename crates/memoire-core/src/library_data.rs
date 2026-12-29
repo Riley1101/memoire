@@ -27,6 +27,16 @@
 //! [`merge`] brings two copies of a part together: lists hold everything in
 //! either, and where both have a number the one already here stays, except for
 //! the words written in a day, where the larger is kept.
+//!
+//! A sync has more to go on ([`merge_files`]): the file as both sides last had it.
+//! What one side took out goes, what either added stays, and the words both wrote
+//! in a day are added up. A note is the same note wherever in the page it has
+//! moved to. A conversation can't be mixed, so if both went on with it the one
+//! here stays. Two libraries begun apart become one: the smaller `id` wins, and
+//! `formerly` holds the other, so nothing is copied in twice.
+//!
+//! Notes are private, so they sync only if the writer says so (`syncNotes`), and
+//! where that isn't clear they don't.
 
 use crate::disk;
 use crate::library::resolve_in;
@@ -36,12 +46,17 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub const DIR: &str = ".memoire";
+pub const ABOUT_PATH: &str = ".memoire/version.json";
+pub const NOTES_PATH: &str = ".memoire/notes";
 pub const NOTES: &str = "notes";
 pub const DICTIONARY: &str = "dictionary.json";
 pub const GOALS: &str = "goals.json";
 pub const LOG: &str = "log";
 
 const ABOUT: &str = "version.json";
+const FORMERLY: &str = "formerly";
+const SYNC_NOTES: &str = "syncNotes";
+const TALK: &str = "talk";
 const VERSION_KEY: &str = "version";
 const VERSION: u64 = 1;
 const LONGEST_NAME: usize = 255;
@@ -52,6 +67,7 @@ pub type Object = Map<String, Value>;
 pub struct LibraryData {
     dir: PathBuf,
     id: String,
+    formerly: Vec<String>,
     writable: bool,
 }
 
@@ -95,9 +111,47 @@ fn about(content_dir: &Path) -> Option<Object> {
 }
 
 pub fn syncs_notes(content_dir: &Path) -> bool {
-    about(content_dir)
-        .and_then(|about| about.get("syncNotes")?.as_bool())
-        .unwrap_or(false)
+    about(content_dir).is_some_and(|about| says_sync(&about))
+}
+
+fn says_sync(about: &Object) -> bool {
+    about.get(SYNC_NOTES).and_then(Value::as_bool) == Some(true)
+}
+
+pub fn says_sync_notes(about: &str) -> bool {
+    serde_json::from_str(about).is_ok_and(|about| says_sync(&about))
+}
+
+pub fn is_data(relative: &str) -> bool {
+    relative
+        .strip_prefix(DIR)
+        .is_some_and(|rest| rest.starts_with('/') && rest.ends_with(".json"))
+}
+
+pub fn is_note(relative: &str) -> bool {
+    relative
+        .strip_prefix(NOTES_PATH)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+pub fn files(content_dir: &Path, notes: bool) -> io::Result<Vec<(String, PathBuf)>> {
+    let mut found = Vec::new();
+    let mut folders = vec![(DIR.to_string(), content_dir.join(DIR))];
+    while let Some((name, folder)) = folders.pop() {
+        if !disk::is_dir(&folder) || (name == NOTES_PATH && !notes) {
+            continue;
+        }
+        for entry in disk::read_dir(folder)? {
+            let entry = entry?;
+            let name = format!("{name}/{}", entry.file_name().to_string_lossy());
+            if entry.file_type()?.is_dir() {
+                folders.push((name, entry.path()));
+            } else if is_data(&name) {
+                found.push((name, entry.path()));
+            }
+        }
+    }
+    Ok(found)
 }
 
 impl LibraryData {
@@ -106,6 +160,10 @@ impl LibraryData {
         Some(Self {
             dir: content_dir.join(DIR),
             id: about.get("id")?.as_str()?.to_string(),
+            formerly: about
+                .get(FORMERLY)
+                .and_then(|ids| serde_json::from_value(ids.clone()).ok())
+                .unwrap_or_default(),
             writable: version(&about) <= VERSION,
         })
     }
@@ -123,7 +181,24 @@ impl LibraryData {
         Ok(Self {
             dir,
             id,
+            formerly: Vec::new(),
             writable: true,
+        })
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(&self.id)
+            .chain(&self.formerly)
+            .map(String::as_str)
+    }
+
+    pub fn syncs_notes(&self) -> bool {
+        self.read(ABOUT).is_ok_and(|about| says_sync(&about))
+    }
+
+    pub fn set_syncs_notes(&self, on: bool) -> io::Result<()> {
+        self.change(ABOUT, |about| {
+            about.insert(SYNC_NOTES.into(), on.into());
         })
     }
 
@@ -272,25 +347,130 @@ pub fn digest(text: &str) -> String {
 }
 
 pub fn merge(part: &str, here: Option<Value>, other: Value) -> Value {
-    match (here, other) {
-        (None | Some(Value::Null), other) => other,
-        (Some(Value::Array(mut here)), Value::Array(other)) => {
-            for item in other {
-                if !here.contains(&item) {
-                    here.push(item);
+    let here = here.filter(|here| !here.is_null());
+    bring_together(part, None, here, Some(other)).unwrap_or(Value::Null)
+}
+
+fn is_same(a: &Value, b: &Value) -> bool {
+    let remark = |note: &Value| note.get("remark").cloned();
+    a == b || (remark(a).is_some() && remark(a) == remark(b))
+}
+
+fn bring_together(
+    part: &str,
+    base: Option<&Option<Value>>,
+    ours: Option<Value>,
+    theirs: Option<Value>,
+) -> Option<Value> {
+    if ours == theirs || base == Some(&theirs) {
+        return ours;
+    }
+    if base == Some(&ours) {
+        return theirs;
+    }
+    let was = base.and_then(Option::as_ref);
+    match (ours, theirs) {
+        (Some(only), None) | (None, Some(only)) => Some(only),
+        (Some(Value::Object(ours)), Some(Value::Object(mut theirs))) if part != TALK => {
+            let was = was.and_then(Value::as_object);
+            let mut all = Object::new();
+            let mut put = |key: String, ours, theirs| {
+                let was = base.map(|_| was.and_then(|was| was.get(&key)).cloned());
+                let within = if part == LOG { LOG } else { key.as_str() };
+                if let Some(value) = bring_together(within, was.as_ref(), ours, theirs) {
+                    all.insert(key, value);
                 }
+            };
+            for (key, value) in ours {
+                let other = theirs.remove(&key);
+                put(key, Some(value), other);
             }
-            Value::Array(here)
-        }
-        (Some(Value::Object(mut here)), Value::Object(other)) => {
-            for (key, value) in other {
-                let was = here.remove(&key);
-                here.insert(key, merge(part, was, value));
+            for (key, value) in theirs {
+                put(key, None, Some(value));
             }
-            Value::Object(here)
+            Some(Value::Object(all))
         }
-        (Some(here), other) if part == LOG && other.as_f64() > here.as_f64() => other,
-        (Some(here), _) => here,
+        (Some(Value::Array(ours)), Some(Value::Array(theirs))) => {
+            let was = was.and_then(Value::as_array);
+            let has = |list: &[Value], item: &Value| list.iter().any(|other| is_same(other, item));
+            let known = |item: &Value| was.is_some_and(|was| has(was, item));
+            let new: Vec<Value> = theirs
+                .iter()
+                .filter(|item| !has(&ours, item) && !known(item))
+                .cloned()
+                .collect();
+            let kept = ours
+                .into_iter()
+                .filter(|item| has(&theirs, item) || !known(item));
+            Some(Value::Array(kept.chain(new).collect()))
+        }
+        (Some(ours), Some(theirs)) if part == LOG => match (ours.as_i64(), theirs.as_i64()) {
+            (Some(here), Some(there)) if base.is_some() => {
+                let was = was.and_then(Value::as_i64).unwrap_or(0);
+                Some((here + there - was).max(0).into())
+            }
+            (Some(here), Some(there)) => Some(here.max(there).into()),
+            _ => Some(ours),
+        },
+        (ours, _) => ours,
+    }
+}
+
+pub fn merge_files(relative: &str, base: Option<&str>, ours: &str, theirs: &str) -> Option<String> {
+    let parse = |text: &str| {
+        serde_json::from_str::<Object>(text)
+            .ok()
+            .filter(|object| version(object) <= VERSION)
+    };
+    let (ours, theirs) = (parse(ours)?, parse(theirs)?);
+    let base = base.and_then(parse);
+    let known = base.clone().map(|base| Some(Value::Object(base)));
+    let merged = bring_together(
+        "",
+        known.as_ref(),
+        Some(Value::Object(ours.clone())),
+        Some(Value::Object(theirs.clone())),
+    )?;
+    let Value::Object(mut merged) = merged else {
+        return None;
+    };
+    if relative == ABOUT_PATH {
+        settle_ids(&mut merged, &ours, &theirs);
+        if base.is_none() {
+            let both = says_sync(&ours) && says_sync(&theirs);
+            merged.insert(SYNC_NOTES.into(), both.into());
+        }
+    }
+    let mut text = serde_json::to_string_pretty(&merged).ok()?;
+    text.push('\n');
+    Some(text)
+}
+
+fn settle_ids(merged: &mut Object, ours: &Object, theirs: &Object) {
+    let mut ids: Vec<String> = [ours, theirs]
+        .into_iter()
+        .flat_map(|about| {
+            let formerly = about.get(FORMERLY).and_then(Value::as_array);
+            about
+                .get("id")
+                .into_iter()
+                .chain(formerly.into_iter().flatten())
+        })
+        .filter_map(|id| id.as_str().map(String::from))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    let chosen = [ours, theirs]
+        .into_iter()
+        .filter_map(|about| about.get("id")?.as_str())
+        .min()
+        .map(String::from);
+    if let Some(chosen) = chosen {
+        ids.retain(|id| *id != chosen);
+        merged.insert("id".into(), chosen.into());
+        if !ids.is_empty() {
+            merged.insert(FORMERLY.into(), ids.into());
+        }
     }
 }
 
@@ -421,5 +601,86 @@ mod tests {
         let log = merge(LOG, Some(json!({"d": 5, "e": 9})), json!({"d": 9, "e": 5}));
         assert_eq!(log, json!({"d": 9, "e": 9}));
         assert_eq!(merge("daily", None, json!(500)), json!(500));
+    }
+
+    fn merged(relative: &str, base: Option<Value>, ours: Value, theirs: Value) -> Value {
+        let base = base.map(|base| base.to_string());
+        let text = merge_files(
+            relative,
+            base.as_deref(),
+            &ours.to_string(),
+            &theirs.to_string(),
+        );
+        serde_json::from_str(&text.unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_sync_keeps_what_was_added_and_drops_what_was_taken_out() {
+        let both = merged(
+            "",
+            Some(json!({"words": ["a", "b", "c"], "daily": 5, "log": {"d": 100}})),
+            json!({"words": ["a", "b", "x"], "daily": 5, "log": {"d": 150, "e": 10}}),
+            json!({"words": ["b", "c", "y"], "daily": 7, "log": {"d": 130, "e": 20}}),
+        );
+        assert_eq!(both["words"], json!(["b", "x", "y"]));
+        assert_eq!(both["daily"], json!(7));
+        assert_eq!(both["log"], json!({"d": 180, "e": 30}));
+        let begun_apart = merged("", None, json!({"log": {"d": 5}}), json!({"log": {"d": 9}}));
+        assert_eq!(begun_apart["log"], json!({"d": 9}));
+    }
+
+    #[test]
+    fn a_note_that_moved_is_still_one_note() {
+        let note = |text: &str, block: u32| json!({"remark": {"question": text}, "block": block});
+        let both = merged(
+            "",
+            Some(json!({"notes": {"open": [note("a", 1), note("b", 2)]}, "talk": {"items": [1]}})),
+            json!({"notes": {"open": [note("a", 3), note("b", 4)]}, "talk": {"items": [1, 2]}}),
+            json!({"notes": {"open": [note("a", 5), note("c", 6)]}, "talk": {"items": [1, 3]}}),
+        );
+        assert_eq!(both["notes"]["open"], json!([note("a", 3), note("c", 6)]));
+        assert_eq!(both["talk"]["items"], json!([1, 2]));
+    }
+
+    #[test]
+    fn two_libraries_begun_apart_become_one() {
+        let a = json!({"version": 1, "id": "a", "syncNotes": true});
+        let b = json!({"version": 1, "id": "b"});
+        let here = merged(ABOUT_PATH, None, a.clone(), b.clone());
+        assert_eq!(here, merged(ABOUT_PATH, None, b, a.clone()));
+        assert_eq!(here["id"], json!("a"));
+        assert_eq!(here["formerly"], json!(["b"]));
+        assert_eq!(here["syncNotes"], json!(false));
+        let off = json!({"version": 1, "id": "a", "syncNotes": false});
+        let edited = json!({"version": 1, "id": "a", "syncNotes": true, "later": 1});
+        let turned_off = merged(ABOUT_PATH, Some(a), off, edited);
+        assert_eq!(turned_off["syncNotes"], json!(false));
+    }
+
+    #[test]
+    fn a_file_that_cant_be_merged_is_left_to_the_sync() {
+        for theirs in ["<<<<", "[]", r#"{"version": 2}"#] {
+            assert_eq!(merge_files("", None, "{}", theirs), None);
+        }
+    }
+
+    #[test]
+    fn only_the_librarys_json_is_synced() {
+        let dir = tempdir().unwrap();
+        let data = LibraryData::create(dir.path()).unwrap();
+        put(&data, GOALS, json!(1));
+        put(&data, &LibraryData::notes_name("Novel/One.md"), json!(1));
+        fs::write(dir.path().join(DIR).join("goals.json.damaged"), "x").unwrap();
+        let names = |notes| {
+            let found = files(dir.path(), notes).unwrap();
+            let mut names: Vec<String> = found.into_iter().map(|(name, _)| name).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(false), [".memoire/goals.json", ABOUT_PATH]);
+        assert_eq!(names(true).len(), 3);
+        data.set_syncs_notes(true).unwrap();
+        assert!(syncs_notes(dir.path()) && data.syncs_notes());
+        assert!(is_note(".memoire/notes/One.md.json") && !is_note(ABOUT_PATH));
     }
 }

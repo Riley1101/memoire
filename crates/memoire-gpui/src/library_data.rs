@@ -61,6 +61,11 @@ pub fn take_up(
     Ok(Found::InUse)
 }
 
+pub fn synced(cx: &mut gpui::App) {
+    cx.global_mut::<Store>().reread_library();
+    crate::spell::reread(cx);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -732,6 +732,7 @@ impl Sync {
             let pushed = on_runtime(async move { dropbox::push(&dir, &folder).await }).await;
             sync.update(cx, |sync, cx| {
                 sync.dropbox.pushing = false;
+                crate::library_data::synced(cx);
                 sync.dropbox_status(cx);
                 then(pushed, cx);
             })

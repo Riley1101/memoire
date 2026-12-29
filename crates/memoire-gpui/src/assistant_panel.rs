@@ -584,6 +584,11 @@ impl AssistantPanel {
         self.stop_where(|name| followed(name, path, "", folder).is_some(), cx);
     }
 
+    pub fn synced(&mut self) {
+        self.cleared = None;
+        self.conversations.retain(|_, talk| talk.running.is_some());
+    }
+
     pub fn renamed(&mut self, from: &str, to: &str, folder: bool) {
         let follow = |name: &str| followed(name, from, to, folder);
         self.drafts = std::mem::take(&mut self.drafts)

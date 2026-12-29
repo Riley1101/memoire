@@ -192,7 +192,6 @@ impl Store {
 
     pub fn uncopied(&self, data: &LibraryData) -> Vec<Uncopied> {
         let copied = self.kept_object(COPIED);
-        let copied = copied.get(data.id());
         OWNED
             .iter()
             .filter_map(|owned| {
@@ -201,8 +200,10 @@ impl Store {
                     None => self.kept(owned.key)?,
                 };
                 let digest = library_data::digest(&value.to_string());
-                let known = copied.and_then(|copied| copied.get(owned.part)?.as_str());
-                (known != Some(&digest)).then_some(Uncopied {
+                let known = data.ids().any(|id| {
+                    copied.get(id).and_then(|c| c.get(owned.part)?.as_str()) == Some(&digest)
+                });
+                (!known).then_some(Uncopied {
                     owned,
                     value,
                     digest,

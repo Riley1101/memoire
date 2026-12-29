@@ -7,15 +7,23 @@
 //! brings the two together. A writing changed on both sides in the same place
 //! stays as it is here, with GitHub's saved beside it; one deleted on one side
 //! and edited on the other is kept.
+//!
+//! What the library keeps for itself (`library_data`) is merged by what it means,
+//! not line by line. Its notes are published only if the writer asks. Turning that
+//! off takes them off GitHub, though its history has them, and leaves them on every
+//! computer, so a pull reads the setting before it touches a note. If the whole
+//! folder is gone from here it is put back rather than deleted everywhere.
 
 use crate::error::GitError;
 use crate::library::conflict_name;
-use crate::library_data;
+use crate::library_data::{self, ABOUT_PATH};
 use crate::secret::Secret;
 use git2::{
-    Commit, Cred, ErrorCode, Index, IndexEntry, PushOptions, RemoteCallbacks, Repository, Signature,
+    Commit, Cred, ErrorCode, Index, IndexEntry, IndexTime, ObjectType, Oid, PushOptions,
+    RemoteCallbacks, Repository, Signature, Tree, TreeWalkMode, TreeWalkResult,
 };
 use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 const GITIGNORE: &str = ".gitignore";
@@ -186,11 +194,11 @@ pub fn ensure_repo(path: &Path) -> Result<Repository, GitError> {
         Ok(repo) => repo,
         Err(_) => Repository::init(path)?,
     };
-    ensure_gitignore(path);
+    ensure_gitignore(path, library_data::syncs_notes(path));
     Ok(repo)
 }
 
-fn ensure_gitignore(path: &Path) {
+fn ensure_gitignore(path: &Path, sync_notes: bool) {
     let gitignore = path.join(GITIGNORE);
     let trash = (
         "# Deleted writings, kept locally so they can be restored.",
@@ -198,16 +206,22 @@ fn ensure_gitignore(path: &Path) {
     );
     let notes = (
         "# The companion's notes and conversations, which are private.",
-        format!("{}/{}/", library_data::DIR, library_data::NOTES),
+        format!("{}/", library_data::NOTES_PATH),
     );
-    let mut left_out = vec![trash];
-    if !library_data::syncs_notes(path) {
-        left_out.push(notes);
-    }
 
     let existing = std::fs::read_to_string(&gitignore).unwrap_or_default();
     let mut next = existing.clone();
-    for (why, entry) in left_out {
+    if sync_notes {
+        next = existing
+            .lines()
+            .filter(|line| line.trim() != notes.1 && line.trim() != notes.0)
+            .map(|line| format!("{line}\n"))
+            .collect();
+    }
+    for (why, entry) in [Some(trash), (!sync_notes).then_some(notes)]
+        .into_iter()
+        .flatten()
+    {
         if existing.lines().any(|line| line.trim() == entry) {
             continue;
         }
@@ -299,13 +313,38 @@ fn remote_branch(repo: &Repository) -> Result<String, GitError> {
         .ok_or(GitError::NoRemoteBranch)
 }
 
+fn text_at(repo: &Repository, tree: &Tree, path: &str) -> Option<String> {
+    let entry = tree.get_path(Path::new(path)).ok()?;
+    let blob = repo.find_blob(entry.id()).ok()?;
+    String::from_utf8(blob.content().to_vec()).ok()
+}
+
+fn bring_back_data(repo: &Repository, dir: &Path) -> Result<(), GitError> {
+    let Ok(head) = repo.head().and_then(|head| head.peel_to_tree()) else {
+        return Ok(());
+    };
+    if dir.join(ABOUT_PATH).exists() || head.get_path(Path::new(ABOUT_PATH)).is_err() {
+        return Ok(());
+    }
+    let mut checkout = git2::build::CheckoutBuilder::new();
+    checkout
+        .safe()
+        .recreate_missing(true)
+        .path(library_data::DIR);
+    Ok(repo.checkout_head(Some(&mut checkout))?)
+}
+
 fn commit_all<'r>(
     repo: &'r Repository,
+    sync_notes: bool,
     message: &str,
     author: Author,
 ) -> Result<Commit<'r>, GitError> {
     let mut index = repo.index()?;
     index.add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)?;
+    if !sync_notes {
+        index.remove_dir(Path::new(library_data::NOTES_PATH), 0)?;
+    }
     index.write()?;
     let tree = repo.find_tree(index.write_tree()?)?;
 
@@ -367,6 +406,116 @@ fn keep_both(dir: &Path, index: &mut Index) -> Result<usize, GitError> {
     Ok(copies)
 }
 
+fn merged_about(
+    repo: &Repository,
+    dir: &Path,
+    base: Option<&Tree>,
+    theirs: &Tree,
+) -> Option<String> {
+    let ours = std::fs::read_to_string(dir.join(ABOUT_PATH)).ok();
+    let theirs = text_at(repo, theirs, ABOUT_PATH);
+    match (ours, theirs) {
+        (Some(ours), Some(theirs)) => {
+            let base = base.and_then(|base| text_at(repo, base, ABOUT_PATH));
+            library_data::merge_files(ABOUT_PATH, base.as_deref(), &ours, &theirs)
+        }
+        (ours, theirs) => ours.or(theirs),
+    }
+}
+
+fn data_in(tree: Option<&Tree>) -> Result<BTreeMap<String, Oid>, GitError> {
+    let mut found = BTreeMap::new();
+    if let Some(tree) = tree {
+        tree.walk(TreeWalkMode::PreOrder, |folder, entry| {
+            let Ok(name) = entry.name() else {
+                return TreeWalkResult::Skip;
+            };
+            let path = format!("{folder}{name}");
+            match entry.kind() {
+                Some(ObjectType::Tree) if folder.is_empty() && name != library_data::DIR => {
+                    return TreeWalkResult::Skip;
+                }
+                Some(ObjectType::Blob) if path.starts_with(&format!("{}/", library_data::DIR)) => {
+                    found.insert(path, entry.id());
+                }
+                _ => {}
+            }
+            TreeWalkResult::Ok
+        })?;
+    }
+    Ok(found)
+}
+
+fn entry_for(path: &str, id: Oid) -> IndexEntry {
+    IndexEntry {
+        ctime: IndexTime::new(0, 0),
+        mtime: IndexTime::new(0, 0),
+        dev: 0,
+        ino: 0,
+        mode: 0o100_644,
+        uid: 0,
+        gid: 0,
+        file_size: 0,
+        id,
+        flags: 0,
+        flags_extended: 0,
+        path: path.as_bytes().to_vec(),
+    }
+}
+
+fn merge_data(
+    repo: &Repository,
+    index: &mut Index,
+    sync_notes: bool,
+    [base, ours, theirs]: [Option<&Tree>; 3],
+) -> Result<usize, GitError> {
+    let (base, ours, theirs) = (data_in(base)?, data_in(ours)?, data_in(theirs)?);
+    let paths: BTreeSet<&String> = base
+        .keys()
+        .chain(ours.keys())
+        .chain(theirs.keys())
+        .collect();
+    for path in &paths {
+        let _ = index.conflict_remove(Path::new(path));
+    }
+    index.remove_dir(Path::new(library_data::DIR), 0)?;
+
+    let text = |id: Oid| -> Result<String, GitError> {
+        Ok(String::from_utf8_lossy(repo.find_blob(id)?.content()).into_owned())
+    };
+    let mut copies = 0;
+    for path in paths {
+        if !sync_notes && library_data::is_note(path) {
+            continue;
+        }
+        let (was, here, there) = (base.get(path), ours.get(path), theirs.get(path));
+        let id = match (here, there) {
+            (here, there) if here == there || was == there => here,
+            (here, there) if was == here => there,
+            (Some(here), Some(there)) => {
+                let was = was.map(|id| text(*id)).transpose()?;
+                let merged =
+                    library_data::merge_files(path, was.as_deref(), &text(*here)?, &text(*there)?);
+                if let Some(merged) = merged {
+                    index.add(&entry_for(path, repo.blob(merged.as_bytes())?))?;
+                    continue;
+                }
+                let copy = conflict_name(path, "GitHub", |name| {
+                    ours.contains_key(name) || theirs.contains_key(name)
+                });
+                index.add(&entry_for(&copy, *there))?;
+                copies += 1;
+                Some(here)
+            }
+            (here, there) => here.or(there),
+        };
+        if let Some(id) = id {
+            index.add(&entry_for(path, *id))?;
+        }
+    }
+    Ok(copies)
+}
+
 fn check_out(repo: &Repository, branch: &str, commit: &Commit) -> Result<(), GitError> {
     let mut checkout = git2::build::CheckoutBuilder::new();
     checkout.safe();
@@ -394,21 +543,41 @@ pub fn pull(path: &Path, token: &str, author: Author) -> Result<PullResult, GitE
     if repo.head().is_err() {
         repo.set_head(&format!("refs/heads/{branch}"))?;
     }
-    let ours = commit_all(&repo, "Writing on this computer, before an import", author)?;
+    bring_back_data(&repo, path)?;
+    let before = repo.head().and_then(|head| head.peel_to_commit()).ok();
+    let base = before
+        .and_then(|before| repo.merge_base(before.id(), theirs.id()).ok())
+        .and_then(|base| repo.find_commit(base).ok()?.tree().ok());
+    let sync_notes = merged_about(&repo, path, base.as_ref(), &theirs.tree()?)
+        .is_some_and(|about| library_data::says_sync_notes(&about));
+    ensure_gitignore(path, sync_notes);
+    let ours = commit_all(
+        &repo,
+        sync_notes,
+        "Writing on this computer, before an import",
+        author,
+    )?;
 
     let annotated = repo.find_annotated_commit(theirs.id())?;
     let (analysis, _) = repo.merge_analysis(&[&annotated])?;
     if analysis.is_up_to_date() {
         return Ok(PullResult::default());
     }
-    if analysis.is_fast_forward() {
+    let stray_notes = !sync_notes
+        && theirs
+            .tree()?
+            .get_path(Path::new(library_data::NOTES_PATH))
+            .is_ok();
+    if analysis.is_fast_forward() && !stray_notes {
         check_out(&repo, &branch, &theirs)?;
-        ensure_gitignore(path);
+        ensure_gitignore(path, sync_notes);
         return Ok(PullResult::default());
     }
 
     let mut index = repo.merge_commits(&ours, &theirs, None)?;
-    let conflicts = keep_both(path, &mut index)?;
+    let trees = [base.as_ref(), Some(&ours.tree()?), Some(&theirs.tree()?)];
+    let mut conflicts = merge_data(&repo, &mut index, sync_notes, trees)?;
+    conflicts += keep_both(path, &mut index)?;
     let tree = repo.find_tree(index.write_tree_to(&repo)?)?;
     let signature = Signature::now(author.name, author.email)?;
     let merged = repo.commit(
@@ -420,7 +589,7 @@ pub fn pull(path: &Path, token: &str, author: Author) -> Result<PullResult, GitE
         &[&ours, &theirs],
     )?;
     check_out(&repo, &branch, &repo.find_commit(merged)?)?;
-    ensure_gitignore(path);
+    ensure_gitignore(path, sync_notes);
     Ok(PullResult {
         merged: true,
         conflicts,
@@ -434,7 +603,8 @@ pub fn commit_and_push(
     author: Author,
 ) -> Result<(), GitError> {
     let repo = ensure_repo(path)?;
-    commit_all(&repo, message, author)?;
+    bring_back_data(&repo, path)?;
+    commit_all(&repo, library_data::syncs_notes(path), message, author)?;
 
     let mut remote = repo.find_remote("origin")?;
     let branch = repo.head()?.shorthand().unwrap_or("main").to_string();
@@ -466,196 +636,4 @@ pub fn commit_and_push(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-    use std::path::PathBuf;
-    use tempfile::{TempDir, tempdir};
-
-    const AUTHOR: Author = Author {
-        name: "Writer",
-        email: "writer@example.com",
-    };
-
-    struct Setup {
-        _root: TempDir,
-        here: PathBuf,
-        there: PathBuf,
-    }
-
-    fn setup() -> Setup {
-        let root = tempdir().unwrap();
-        let remote = root.path().join("remote.git");
-        let mut options = git2::RepositoryInitOptions::new();
-        options.bare(true).initial_head("main");
-        Repository::init_opts(&remote, &options).unwrap();
-        let library = |name: &str| {
-            let dir = root.path().join(name);
-            fs::create_dir(&dir).unwrap();
-            let repo = ensure_repo(&dir).unwrap();
-            repo.set_head("refs/heads/main").unwrap();
-            repo.remote("origin", remote.to_str().unwrap()).unwrap();
-            dir
-        };
-        Setup {
-            here: library("here"),
-            there: library("there"),
-            _root: root,
-        }
-    }
-
-    fn write(dir: &Path, name: &str, text: &str) {
-        fs::write(dir.join(name), text).unwrap();
-    }
-
-    fn read(dir: &Path, name: &str) -> String {
-        fs::read_to_string(dir.join(name)).unwrap()
-    }
-
-    fn push(dir: &Path) -> Result<(), GitError> {
-        commit_and_push(dir, "Update", "", AUTHOR)
-    }
-
-    fn import(dir: &Path) -> PullResult {
-        pull(dir, "", AUTHOR).unwrap()
-    }
-
-    #[test]
-    fn a_first_import_keeps_the_writing_already_here() {
-        let Setup { here, there, _root } = setup();
-        write(&there, "One.md", "theirs");
-        write(&there, "Two.md", "two");
-        push(&there).unwrap();
-        write(&here, "One.md", "mine");
-        let result = import(&here);
-        assert_eq!(result.conflicts, 1);
-        assert_eq!(read(&here, "One.md"), "mine");
-        assert_eq!(read(&here, "One (GitHub conflict).md"), "theirs");
-        assert_eq!(read(&here, "Two.md"), "two");
-        assert!(!here.join(".gitignore (GitHub conflict)").exists());
-        assert!(read(&here, ".gitignore").contains(".trash/"));
-        push(&here).unwrap();
-    }
-
-    #[test]
-    fn an_import_keeps_edits_that_were_never_published() {
-        let Setup { here, there, _root } = setup();
-        write(&there, "One.md", "first");
-        push(&there).unwrap();
-        import(&here);
-        write(&there, "One.md", "theirs");
-        push(&there).unwrap();
-        write(&here, "One.md", "mine");
-        assert_eq!(import(&here).conflicts, 1);
-        assert_eq!(read(&here, "One.md"), "mine");
-        assert_eq!(read(&here, "One (GitHub conflict).md"), "theirs");
-    }
-
-    #[test]
-    fn a_push_behind_github_is_put_right_by_an_import() {
-        let Setup { here, there, _root } = setup();
-        write(&there, "One.md", "one");
-        push(&there).unwrap();
-        import(&here);
-        write(&there, "Two.md", "two");
-        push(&there).unwrap();
-        write(&here, "Three.md", "three");
-        assert!(matches!(push(&here), Err(GitError::RemoteAhead)));
-        assert_eq!(
-            import(&here),
-            PullResult {
-                merged: true,
-                conflicts: 0
-            }
-        );
-        push(&here).unwrap();
-        import(&there);
-        assert_eq!(read(&there, "Three.md"), "three");
-        assert_eq!(read(&here, "Two.md"), "two");
-    }
-
-    #[test]
-    fn a_second_conflict_leaves_the_first_copy_alone() {
-        let Setup { here, there, _root } = setup();
-        write(&there, "One.md", "first");
-        push(&there).unwrap();
-        import(&here);
-        for (theirs, mine) in [("theirs 1", "mine 1"), ("theirs 2", "mine 2")] {
-            write(&there, "One.md", theirs);
-            push(&there).unwrap();
-            write(&here, "One.md", mine);
-            assert_eq!(import(&here).conflicts, 1);
-            push(&here).unwrap();
-            import(&there);
-        }
-        assert_eq!(read(&here, "One (GitHub conflict).md"), "theirs 1");
-        assert_eq!(read(&here, "One (GitHub conflict) 2.md"), "theirs 2");
-    }
-
-    #[test]
-    fn a_writing_deleted_on_one_side_and_edited_on_the_other_stays() {
-        let Setup { here, there, _root } = setup();
-        write(&there, "One.md", "one");
-        write(&there, "Two.md", "two");
-        push(&there).unwrap();
-        import(&here);
-        fs::remove_file(there.join("One.md")).unwrap();
-        write(&there, "Two.md", "two, edited");
-        push(&there).unwrap();
-        write(&here, "One.md", "one, edited");
-        fs::remove_file(here.join("Two.md")).unwrap();
-        import(&here);
-        assert_eq!(read(&here, "One.md"), "one, edited");
-        assert_eq!(read(&here, "Two.md"), "two, edited");
-    }
-
-    #[test]
-    fn a_deleted_writing_is_deleted_on_github() {
-        let Setup { here, there, _root } = setup();
-        write(&there, "One.md", "one");
-        write(&there, "Two.md", "two");
-        push(&there).unwrap();
-        import(&here);
-        fs::remove_file(there.join("One.md")).unwrap();
-        push(&there).unwrap();
-        import(&here);
-        assert!(!here.join("One.md").exists());
-        assert!(here.join("Two.md").exists());
-    }
-
-    #[test]
-    fn notes_arent_published_and_the_rest_of_the_librarys_data_is() {
-        let Setup { here, there, _root } = setup();
-        write(&here, "One.md", "one");
-        let data = library_data::LibraryData::create(&here).unwrap();
-        for name in [
-            "goals.json".into(),
-            library_data::LibraryData::notes_name("One.md"),
-        ] {
-            data.change(&name, |o| {
-                o.insert("it".into(), 1.into());
-            })
-            .unwrap();
-        }
-        push(&here).unwrap();
-        import(&there);
-        assert!(there.join(".memoire/goals.json").exists());
-        assert!(!there.join(".memoire/notes").exists());
-        let arrived = library_data::LibraryData::open(&there).unwrap();
-        assert_eq!(arrived.id(), data.id());
-    }
-
-    #[test]
-    fn publishing_with_nothing_new_makes_no_commit() {
-        let Setup { here, _root, .. } = setup();
-        write(&here, "One.md", "one");
-        push(&here).unwrap();
-        let head = || {
-            let repo = Repository::open(&here).unwrap();
-            repo.head().unwrap().target()
-        };
-        let before = head();
-        push(&here).unwrap();
-        assert_eq!(head(), before);
-    }
-}
+mod tests;
