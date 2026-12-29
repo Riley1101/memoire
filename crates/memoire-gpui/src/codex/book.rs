@@ -398,7 +398,7 @@ mod tests {
                 root.clone(),
                 library,
                 Some("Novel".into()),
-                None,
+                gpui::WeakEntity::new_invalid(),
                 window,
                 cx,
             )
@@ -497,7 +497,14 @@ mod tests {
         let library = Rc::new(Library::load(Some(&root), None, &[]));
         let (screen, cx) = cx.add_window_view(|window, cx| {
             let binder = Some("CUNY".into());
-            let mut screen = CodexScreen::new(root.clone(), library, binder, None, window, cx);
+            let mut screen = CodexScreen::new(
+                root.clone(),
+                library,
+                binder,
+                gpui::WeakEntity::new_invalid(),
+                window,
+                cx,
+            );
             screen.opened_from("CUNY/Report/01.md".into());
             screen
         });

@@ -34,6 +34,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::library::Library;
+use crate::shell::Shell;
 use crate::store::{Store, key};
 use crate::theme;
 use crate::toast::{self, Toast};
@@ -123,7 +124,7 @@ pub struct CodexScreen {
     content_dir: PathBuf,
     library: Rc<Library>,
     binder: Option<String>,
-    came_from: Option<String>,
+    shell: gpui::WeakEntity<Shell>,
     writing: Option<String>,
     entries: Vec<Entry>,
     tab: Tab,
@@ -151,7 +152,7 @@ impl CodexScreen {
         content_dir: PathBuf,
         library: Rc<Library>,
         binder: Option<String>,
-        came_from: Option<String>,
+        shell: gpui::WeakEntity<Shell>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -175,7 +176,7 @@ impl CodexScreen {
             content_dir,
             library,
             binder: binder.filter(|b| !b.is_empty()),
-            came_from,
+            shell,
             writing: None,
             entries: Vec::new(),
             tab: Tab::Sheet,

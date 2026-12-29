@@ -247,3 +247,93 @@ fn a_launch_opens_the_manuscript_or_the_writing_an_older_version_kept(cx: &mut T
     let (shell, cx) = launch(dir.path(), &saved, cx);
     assert_eq!(at(&shell, cx), "home:");
 }
+
+fn leads_to(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> String {
+    shell.read_with(cx, |shell, _| shell.back_leads_to())
+}
+
+fn click(target: &'static str, cx: &mut VisualTestContext) {
+    let at = cx.debug_bounds(target).expect(target).center();
+    cx.simulate_click(at, gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_arrow_names_the_place_it_goes_to(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    library(dir.path());
+    let (shell, cx) = launch(dir.path(), &Saved::default(), cx);
+    assert!(cx.debug_bounds("home-back").is_none(), "nowhere to go yet");
+    act(&shell, cx, |shell, window, cx| {
+        shell.open_manuscript("Novel", Some("Novel/A.md"), window, cx);
+    });
+    assert_eq!(leads_to(&shell, cx), "Home");
+    open(&shell, "Novel/B.md", cx);
+    assert_eq!(leads_to(&shell, cx), "A", "a scene of the same manuscript");
+    act(&shell, cx, Shell::toggle_book);
+    assert_eq!(at(&shell, cx), "Novel/B.md");
+    assert_eq!(leads_to(&shell, cx), "Manuscript");
+    act(&shell, cx, Shell::open_codex);
+    assert_eq!(leads_to(&shell, cx), "B");
+    act(&shell, cx, Shell::open_settings);
+    assert_eq!(leads_to(&shell, cx), "Codex");
+    assert_eq!(back(&shell, cx), "codex");
+    assert_eq!(back(&shell, cx), "Novel/B.md");
+    assert_eq!(back(&shell, cx), "book:Novel/B.md");
+}
+
+#[gpui::test]
+fn a_writing_opened_at_launch_goes_up_to_its_folder(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    library(dir.path());
+    let saved = Saved::default();
+    saved
+        .borrow_mut()
+        .insert(key::LAST_WRITING.into(), "Novel/B.md".into());
+    let (shell, cx) = launch(dir.path(), &saved, cx);
+    assert_eq!(leads_to(&shell, cx), "Novel");
+    assert_eq!(back(&shell, cx), "home:Novel");
+}
+
+#[gpui::test]
+fn the_title_goes_up_and_home_goes_back(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    library(dir.path());
+    let deep = dir.path().join("Novel/Part/Deep.md");
+    std::fs::create_dir_all(deep.parent().unwrap()).unwrap();
+    std::fs::write(deep, "Deep.").unwrap();
+    let (shell, cx) = launch(dir.path(), &Saved::default(), cx);
+    open(&shell, "Novel/Part/Deep.md", cx);
+    click("title-folder", cx);
+    assert_eq!(at(&shell, cx), "home:Novel/Part");
+    click("home-back", cx);
+    assert_eq!(at(&shell, cx), "Novel/Part/Deep.md");
+    click("title-binder", cx);
+    assert_eq!(at(&shell, cx), "home:Novel");
+}
+
+#[gpui::test]
+fn each_binder_keeps_its_own_view(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    library(dir.path());
+    std::fs::create_dir_all(dir.path().join("Poems")).unwrap();
+    std::fs::write(dir.path().join("Poems/One.md"), "One.").unwrap();
+    let (shell, cx) = launch(dir.path(), &Saved::default(), cx);
+    let cards = |binder: &str, cx: &mut VisualTestContext| {
+        act(&shell, cx, |shell, window, cx| {
+            shell.go_home(Some(binder.into()), window, cx);
+        });
+        shell.read_with(cx, |shell, cx| shell.home.read(cx).cards())
+    };
+    assert!(!cards("Novel", cx));
+    click("home-more", cx);
+    click("space-Cards", cx);
+    assert!(!cards("Poems", cx));
+    assert!(cards("Novel", cx));
+    act(&shell, cx, |shell, window, cx| {
+        let entry = library::Entry::Folder("Novel".into());
+        shell.start_sidebar_rename(entry, window, cx);
+        shell.finish_sidebar_rename("Saga".into(), window, cx);
+    });
+    assert!(cards("Saga", cx), "it follows a rename");
+}

@@ -361,7 +361,7 @@ impl Palette {
                 (
                     IconName::BookOpen,
                     "Manuscript or only this writing",
-                    "manuscript book binder whole all scenes scrivenings zoom continuous",
+                    "manuscript book binder whole scrivenings zoom continuous",
                     crate::keymap::hint(&crate::shell::ToggleBook, cx),
                     Choice::ToggleBook,
                 ),
@@ -512,7 +512,7 @@ impl Palette {
         if self.open.is_none()
             && !self.target.is_empty()
             && !query.is_empty()
-            && matches("open manuscript book whole binder all scenes scrivenings continuous")
+            && matches("open manuscript book whole binder scrivenings continuous")
         {
             rows.push(Row {
                 group: "Library",

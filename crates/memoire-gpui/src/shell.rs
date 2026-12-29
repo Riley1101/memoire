@@ -323,7 +323,8 @@ impl Shell {
     ) {
         #[cfg(feature = "desktop")]
         let notes = Self::notes_for(&name, &editor, window, cx);
-        let screen = cx.new(|cx| WritingScreen::new(editor, cx));
+        let shell = cx.weak_entity();
+        let screen = cx.new(|cx| WritingScreen::new(editor, cx).inside(shell));
         #[cfg(feature = "desktop")]
         screen.update(cx, |screen, _| screen.set_notes(notes));
         if let Some(book) = self.book_view().cloned() {

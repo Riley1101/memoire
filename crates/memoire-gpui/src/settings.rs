@@ -235,6 +235,9 @@ impl SettingsScreen {
     fn sidebar(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let c = theme.colors();
         let shell = self.shell.clone();
+        let back = shell
+            .upgrade()
+            .map_or_else(|| "Home".into(), |shell| shell.read(cx).back_leads_to());
         let mut nav = div().flex().flex_col().gap(px(1.));
         for &(pane, label, glyph) in PANES {
             let mut row = library::row(
@@ -268,13 +271,11 @@ impl SettingsScreen {
                         .flex_none()
                         .text_color(c.muted_foreground)
                         .into_any_element(),
-                    "Home".to_string(),
+                    back,
                 )
                 .text_color(c.muted_foreground)
                 .on_click(move |_, window, cx| {
-                    shell
-                        .update(cx, |shell, cx| shell.go_home(None, window, cx))
-                        .ok();
+                    shell.update(cx, |shell, cx| shell.go_back(window, cx)).ok();
                 }),
             )
             .child(library::head(theme, "Settings"))

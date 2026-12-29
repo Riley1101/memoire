@@ -386,6 +386,11 @@ impl Shell {
         self.sidebar.follow(from, to, folder);
         self.save_sidebar(cx);
         self.trail.follow(from, to, folder);
+        if folder {
+            cx.update_global::<Store, _>(|store, _| {
+                store.rename_in(crate::store::key::CARDS, from, to);
+            });
+        }
         trail::last_place_moved(from, to, folder, cx);
         self.reload_library(cx);
         true

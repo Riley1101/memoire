@@ -8,6 +8,10 @@
 //!
 //! Settings and the trash are not stops: going back from them returns to what
 //! they were opened over. The codex is one, but not a place to open at launch.
+//!
+//! The arrow on every screen goes back and says where to. A screen can't ask
+//! while it is being drawn (the shell would read it), so the names are worked
+//! out after each change and kept (`name_the_way`).
 
 use super::*;
 use crate::book::leaves;
@@ -73,6 +77,21 @@ impl Stop {
                 Some(rest) if folder && rest.starts_with('/') => *path = format!("{to}{rest}"),
                 _ => {}
             }
+        }
+    }
+
+    fn label(&self, from: Option<&Self>) -> String {
+        match self {
+            Self::Home { dir: None } => "Home".into(),
+            Self::Home { dir: Some(dir) } => name::base(dir).into(),
+            Self::Writing { name, .. } => name::title(name).into(),
+            Self::Book { at, .. } => match at {
+                Some((scene, _)) if from.is_some_and(|from| self.same_screen(from)) => {
+                    name::title(scene).into()
+                }
+                _ => "Manuscript".into(),
+            },
+            Self::Codex { .. } => "Codex".into(),
         }
     }
 
@@ -151,6 +170,8 @@ pub(super) struct Trail {
     forward: Vec<Stop>,
     current: Stop,
     leaving: Option<Stop>,
+    back_to: Option<String>,
+    up_to: Option<String>,
 }
 
 impl Default for Trail {
@@ -160,6 +181,8 @@ impl Default for Trail {
             forward: Vec::new(),
             current: Stop::Home { dir: None },
             leaving: None,
+            back_to: None,
+            up_to: None,
         }
     }
 }
@@ -280,6 +303,39 @@ impl Shell {
     }
 
     pub(super) fn follow_moves(&mut self, cx: &mut Context<Self>) {
+        self.record_move(cx);
+        self.name_the_way(cx);
+    }
+
+    fn name_the_way(&mut self, cx: &App) {
+        let here = self.here(cx);
+        let label = |stop: &Stop| stop.label(here.as_ref());
+        let over = here.is_none().then(|| self.trail.left());
+        let back_to = over
+            .into_iter()
+            .chain(self.trail.back.iter().rev())
+            .find(|stop| {
+                !here.as_ref().is_some_and(|here| here.same_view(stop)) && self.reachable(stop)
+            })
+            .map(label);
+        let up_to = self.above(cx).as_ref().map(label);
+        self.trail.back_to = back_to;
+        self.trail.up_to = up_to;
+    }
+
+    pub(crate) fn been_before(&self) -> Option<String> {
+        self.trail.back_to.clone()
+    }
+
+    pub(crate) fn back_leads_to(&self) -> String {
+        let Trail { back_to, up_to, .. } = &self.trail;
+        back_to
+            .as_ref()
+            .or(up_to.as_ref())
+            .map_or_else(|| "Home".into(), String::clone)
+    }
+
+    fn record_move(&mut self, cx: &mut Context<Self>) {
         if matches!(self.page, Some(Page::Settings(_) | Page::Trash { .. })) {
             return;
         }

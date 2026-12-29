@@ -6,8 +6,8 @@
 //! around the tiles open the same menu: how a binder is shown, then making,
 //! importing and exporting here.
 //!
-//! A binder can show all its scenes at once instead, part by part, each page
-//! with its synopsis on it. There pages drag from part to part and parts drag
+//! A binder can show all its scenes as cards instead, part by part, each page
+//! with its synopsis on it; each binder remembers which it shows. There pages drag from part to part and parts drag
 //! into a new order.
 //!
 //! Keys (bound in `keymap`): arrows move between tiles, ↵ opens, ⌫ or esc
@@ -134,7 +134,7 @@ pub struct HomeScreen {
     fold_closed_at: Option<Point<Pixels>>,
     drop_at: Option<(usize, bool)>,
     part_drop_at: Option<(usize, bool)>,
-    all_scenes: bool,
+    cards: bool,
     renaming: Option<Rename>,
 }
 
@@ -154,9 +154,7 @@ impl HomeScreen {
             fold_closed_at: None,
             drop_at: None,
             part_drop_at: None,
-            all_scenes: cx
-                .try_global::<Store>()
-                .is_some_and(|store| store.flag(key::ALL_SCENES)),
+            cards: false,
             renaming: None,
         }
     }
@@ -169,6 +167,7 @@ impl HomeScreen {
             self.dir = parent(dir);
         }
         self.library = library;
+        self.cards = self.shows_cards(cx);
         self.selected = None;
         self.hovered = None;
         self.menu = None;
@@ -179,6 +178,7 @@ impl HomeScreen {
 
     pub fn show(&mut self, dir: Option<String>, cx: &mut Context<Self>) {
         self.dir = dir;
+        self.cards = self.shows_cards(cx);
         self.selected = None;
         self.hovered = None;
         self.menu = None;
@@ -192,12 +192,17 @@ impl HomeScreen {
         self.dir.as_deref()
     }
 
+    #[cfg(test)]
+    pub fn cards(&self) -> bool {
+        self.cards
+    }
+
     pub fn binder(&self) -> Option<&str> {
         self.dir.as_deref().map(memoire_core::name::top)
     }
 
     fn groups(&self) -> Option<Vec<Group>> {
-        let dir = self.dir.as_ref().filter(|_| self.all_scenes)?;
+        let dir = self.dir.as_ref().filter(|_| self.cards)?;
         let mut groups = vec![Group {
             path: dir.clone(),
             label: None,
@@ -220,9 +225,19 @@ impl HomeScreen {
         Some(groups)
     }
 
-    fn show_all_scenes(&mut self, all: bool, cx: &mut Context<Self>) {
-        self.all_scenes = all;
-        cx.update_global::<Store, _>(|store, _| store.set_flag(key::ALL_SCENES, all));
+    fn shows_cards(&self, cx: &App) -> bool {
+        let Some((binder, store)) = self.binder().zip(cx.try_global::<Store>()) else {
+            return false;
+        };
+        store.object(key::CARDS).get(binder) == Some(&true.into())
+    }
+
+    fn show_cards(&mut self, cards: bool, cx: &mut Context<Self>) {
+        let Some(binder) = self.binder().map(str::to_string) else {
+            return;
+        };
+        self.cards = cards;
+        cx.update_global::<Store, _>(|store, _| store.set_in(key::CARDS, &binder, cards.into()));
         self.selected = None;
         self.hovered = None;
         self.menu = None;
@@ -648,6 +663,24 @@ impl HomeScreen {
             }
         }
 
+        let back = self
+            .shell
+            .upgrade()
+            .and_then(|shell| shell.read(cx).been_before())
+            .map(|place| {
+                let tip = crate::keymap::with_hint(
+                    &format!("Back to {place}"),
+                    &crate::shell::GoBack,
+                    cx,
+                );
+                div().debug_selector(|| "home-back".into()).child(
+                    tb_btn("back", IconName::ArrowLeft, tip)
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::shell::GoBack), cx);
+                        })
+                        .render(theme),
+                )
+            });
         let in_dir = self.dir.clone();
         let more = div()
             .relative()
@@ -710,6 +743,7 @@ impl HomeScreen {
             .pl(px(l.toolbar_pad_left))
             .pr(px(l.toolbar_pad_right))
             .text_size(px(13.))
+            .children(back)
             .children(narrow.then(|| {
                 tb_btn(
                     "library",
@@ -944,7 +978,7 @@ impl HomeScreen {
         let words = words_label(writing.words);
         let left_out = (hovered && writing.left_out).then(|| "not exported".to_string());
         let mut details = Vec::new();
-        if self.dir.is_some() && self.all_scenes {
+        if self.dir.is_some() && self.cards {
             details.extend(writing.status.clone().filter(|status| !status.is_empty()));
             if writing.words > 0 || details.is_empty() {
                 details.push(words);
@@ -972,7 +1006,7 @@ impl HomeScreen {
         let c = theme.colors();
         let hovered = self.hovered == Some(index);
         let title = writing.title();
-        let scene = self.dir.is_some() && self.all_scenes;
+        let scene = self.dir.is_some() && self.cards;
         let meta = self.details(writing, hovered);
         let dot = writing
             .status
@@ -1166,7 +1200,7 @@ impl HomeScreen {
         head.into_any_element()
     }
 
-    fn all_scenes(&self, groups: &[Group], theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn card_groups(&self, groups: &[Group], theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let library = self.library.clone();
         let mut body = div().flex().flex_col();
         let mut index = 0;
@@ -1325,7 +1359,7 @@ impl HomeScreen {
         if inside {
             groups.push(vec![
                 ("Folders", SpaceItem::View(false)),
-                ("All scenes", SpaceItem::View(true)),
+                ("Cards", SpaceItem::View(true)),
                 ("Open manuscript", act(Box::new(crate::shell::ToggleBook))),
             ]);
         }
@@ -1364,7 +1398,7 @@ impl HomeScreen {
             }
             for (label, item) in group {
                 let (key, checked) = match &item {
-                    SpaceItem::View(all) => (None, self.all_scenes == *all),
+                    SpaceItem::View(cards) => (None, self.cards == *cards),
                     SpaceItem::Act(action) => (crate::keymap::hint(action.as_ref(), cx), false),
                 };
                 let row = div()
@@ -1382,7 +1416,7 @@ impl HomeScreen {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.space_menu = None;
                             match &item {
-                                SpaceItem::View(all) => this.show_all_scenes(*all, cx),
+                                SpaceItem::View(cards) => this.show_cards(*cards, cx),
                                 SpaceItem::Act(action) => {
                                     window.dispatch_action(action.boxed_clone(), cx);
                                 }
@@ -1494,7 +1528,7 @@ impl Render for HomeScreen {
         body = body.when(!headed, |b| b.pt(px(20.)));
         let groups = self.groups();
         if let Some(groups) = &groups {
-            body = body.child(self.all_scenes(groups, &theme, cx));
+            body = body.child(self.card_groups(groups, &theme, cx));
         }
         if !folders.is_empty() {
             let mut grid = div().flex().flex_wrap().gap(px(GAP)).mb(px(26.));

@@ -48,7 +48,7 @@ pub mod key {
     pub const CODEX_IGNORED: &str = "codexIgnored";
     pub const BOOK_DISMISSED: &str = "bookDismissed";
     pub const WRITING: &str = "writing";
-    pub const ALL_SCENES: &str = "allScenes";
+    pub const CARDS: &str = "cards";
     pub const BOOK_PLACES: &str = "bookPlaces";
 }
 
@@ -91,6 +91,14 @@ impl Store {
         let mut object = self.object(key);
         object.insert(entry.to_string(), value);
         self.set(key, serde_json::Value::Object(object).to_string());
+    }
+
+    pub fn rename_in(&mut self, key: &str, from: &str, to: &str) {
+        let mut object = self.object(key);
+        if let Some(value) = object.remove(from) {
+            object.insert(to.to_string(), value);
+            self.set(key, serde_json::Value::Object(object).to_string());
+        }
     }
 
     pub fn writing_flag(&self, entry: &str, default: bool) -> bool {

@@ -481,7 +481,7 @@ fn order(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
 }
 
 #[gpui::test]
-fn all_scenes_drag_across_parts_and_parts_into_an_order(cx: &mut TestAppContext) {
+fn cards_drag_across_parts_and_parts_into_an_order(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     novel(dir.path());
     let (shell, cx) = shell_on(dir.path(), cx);
@@ -489,7 +489,7 @@ fn all_scenes_drag_across_parts_and_parts_into_an_order(cx: &mut TestAppContext)
         shell.go_home(Some("Novel".into()), window, cx);
     });
     cx.run_until_parked();
-    for target in ["home-more", "space-All scenes"] {
+    for target in ["home-more", "space-Cards"] {
         let at = cx.debug_bounds(target).unwrap().center();
         cx.simulate_click(at, Modifiers::none());
         cx.run_until_parked();

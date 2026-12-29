@@ -401,10 +401,8 @@ impl Shell {
             Err(SaveFailed) => return,
         }
         let library = self.library.clone();
-        let title = writing
-            .as_deref()
-            .map(|name| memoire_core::name::title(name).to_string());
-        let screen = cx.new(|cx| CodexScreen::new(root, library, binder, title, window, cx));
+        let shell = cx.weak_entity();
+        let screen = cx.new(|cx| CodexScreen::new(root, library, binder, shell, window, cx));
         if let Some(name) = writing {
             screen.update(cx, |screen, _| screen.opened_from(name));
         }

@@ -14,6 +14,7 @@ use crate::editor::{EditorView, SaveStatus};
 use crate::find_bar::{FindBar, FindBarEvent, FindNext, FindPrevious, OpenFind, OpenReplace};
 use crate::icons::{IconName, icon};
 use crate::manuscript::{Entry, neighbour};
+use crate::shell::Shell;
 use crate::stats::{StatsEvent, StatsPopover};
 use crate::store::{Store, key};
 use crate::theme;
@@ -59,6 +60,7 @@ pub fn docked_beside_writing(store: &Store, window: &gpui::Window) -> bool {
 
 pub struct WritingScreen {
     editor: Entity<EditorView>,
+    shell: Option<gpui::WeakEntity<Shell>>,
     book: Option<Entity<BookView>>,
     toc: Entity<crate::toc_rail::TocRail>,
     history_open: bool,
@@ -108,6 +110,7 @@ impl WritingScreen {
         let toc = cx.new(|cx| crate::toc_rail::TocRail::new(editor.clone(), cx));
         Self {
             editor,
+            shell: None,
             book: None,
             toc,
             history_open: false,
@@ -131,6 +134,11 @@ impl WritingScreen {
             binder_closed_at: None,
             binder_scroll: gpui::ScrollHandle::new(),
         }
+    }
+
+    pub(crate) fn inside(mut self, shell: gpui::WeakEntity<Shell>) -> Self {
+        self.shell = Some(shell);
+        self
     }
 
     pub fn set_book(&mut self, book: Entity<BookView>, cx: &mut Context<Self>) {
@@ -200,6 +208,57 @@ impl WritingScreen {
         cx.notify();
     }
 
+    fn crumbs(&self, theme: &crate::theme::Theme, cx: &gpui::App) -> Vec<gpui::AnyElement> {
+        let c = theme.colors();
+        let folder = match &self.book {
+            Some(book) => Some(book.read(cx).binder().to_string()),
+            None => self.editor.read(cx).folder().map(str::to_string),
+        };
+        let Some(folder) = folder else {
+            return Vec::new();
+        };
+        let faint = |text: &'static str| {
+            div()
+                .flex_none()
+                .text_color(c.placeholder)
+                .child(text)
+                .into_any_element()
+        };
+        let link = |id: &'static str, dir: &str| {
+            let foreground = c.foreground;
+            let shell = self.shell.clone();
+            let label = memoire_core::name::base(dir).to_string();
+            let dir = dir.to_string();
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .min_w_0()
+                .max_w(px(160.))
+                .truncate()
+                .text_color(c.muted_foreground)
+                .cursor_pointer()
+                .hover(move |s| s.text_color(foreground))
+                .child(label)
+                .on_click(move |_, window, cx| {
+                    if let Some(shell) = shell.as_ref().and_then(gpui::WeakEntity::upgrade) {
+                        shell.update(cx, |shell, cx| {
+                            shell.go_home(Some(dir.clone()), window, cx);
+                        });
+                    }
+                })
+                .into_any_element()
+        };
+        let binder = memoire_core::name::top(&folder);
+        let mut crumbs = vec![link("title-binder", binder), faint("/")];
+        if folder != binder {
+            if folder.matches('/').count() > 1 {
+                crumbs.extend([faint("…"), faint("/")]);
+            }
+            crumbs.extend([link("title-folder", &folder), faint("/")]);
+        }
+        crumbs
+    }
+
     fn render_title(
         &self,
         name: String,
@@ -219,27 +278,15 @@ impl WritingScreen {
             } else {
                 name
             });
-        let title = match &self.book {
-            None => title.into_any_element(),
-            Some(book) => div()
-                .flex()
-                .min_w_0()
-                .items_center()
-                .gap(px(6.))
-                .text_size(px(13.))
-                .child(
-                    div()
-                        .max_w(px(180.))
-                        .truncate()
-                        .text_color(c.muted_foreground)
-                        .child(book.read(cx).binder().to_string()),
-                )
-                .child(div().flex_none().text_color(c.placeholder).child("/"))
-                .child(title)
-                .into_any_element(),
-        };
+        let row = div()
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap(px(6.))
+            .text_size(px(13.))
+            .children(self.crumbs(theme, cx));
         if !self.has_binder_list(cx) {
-            return title;
+            return row.child(title).into_any_element();
         }
         let trigger = crate::ui::quiet(
             div()
@@ -267,13 +314,13 @@ impl WritingScreen {
         )
         .child(title)
         .child(icon(IconName::ChevronDown, 13., 2.).text_color(c.muted_foreground));
-        div()
+        let title = div()
             .relative()
             .flex()
             .min_w_0()
             .child(trigger)
-            .children(self.binder_open.then(|| self.binder_menu(theme, cx)))
-            .into_any_element()
+            .children(self.binder_open.then(|| self.binder_menu(theme, cx)));
+        row.child(title).into_any_element()
     }
 
     fn binder_menu(&self, theme: &crate::theme::Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -701,15 +748,11 @@ impl Render for WritingScreen {
             .when(fade, |rail| rail.opacity(0.).hover(|rail| rail.opacity(1.)))
             .child(self.toc.clone());
         let page = div().relative().size_full().child(page).child(rail);
-        let back = match &self.book {
-            Some(book) => book.read(cx).binder(),
-            None => self
-                .editor
-                .read(cx)
-                .folder()
-                .map_or("Home", |dir| memoire_core::name::base(dir)),
-        }
-        .to_string();
+        let back = self
+            .shell
+            .as_ref()
+            .and_then(gpui::WeakEntity::upgrade)
+            .map_or_else(|| "Home".into(), |shell| shell.read(cx).back_leads_to());
         let all_words = self.book.as_ref().map(|book| book.read(cx).word_count(cx));
         let title = self.render_title(name, &theme, cx);
         let toolbar = div()
@@ -740,12 +783,12 @@ impl Render for WritingScreen {
                             IconName::ArrowLeft,
                             crate::keymap::with_hint(
                                 &format!("Back to {back}"),
-                                &crate::actions::CloseWriting,
+                                &crate::actions::GoBack,
                                 cx,
                             ),
                         )
                         .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(crate::actions::CloseWriting), cx);
+                            window.dispatch_action(Box::new(crate::actions::GoBack), cx);
                         })
                         .render(&theme),
                     )

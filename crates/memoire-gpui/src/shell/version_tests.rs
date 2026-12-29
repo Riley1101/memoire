@@ -273,7 +273,7 @@ fn the_more_button_opens_the_same_menu_and_closes_it(cx: &mut TestAppContext) {
 
     click("home-more", cx);
     assert!(cx.debug_bounds("space-New binder").is_some());
-    assert!(cx.debug_bounds("space-All scenes").is_none());
+    assert!(cx.debug_bounds("space-Cards").is_none());
     click("home-more", cx);
     assert!(cx.debug_bounds("space-New binder").is_none());
 
