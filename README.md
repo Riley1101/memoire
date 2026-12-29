@@ -215,5 +215,6 @@ A plugin API is being explored.
 ## License
 
 Memoire is released under the [MIT License](LICENSE.md). The patched GPUI crates
-in `vendor/` are by Zed Industries, under Apache 2.0, and the bundled fonts and
-dictionary keep their own licenses.
+in `vendor/` are by Zed Industries, under Apache 2.0, and epub-builder there is by
+Lizzie Crowdagger, under MPL 2.0. The bundled fonts and dictionary keep their own
+licenses.

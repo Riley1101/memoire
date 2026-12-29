@@ -51,3 +51,12 @@ unchanged; all of them must stay on the same version.
   (`ui::BACKDROP_BLUR`). The Metal and HLSL edits haven't been compiled: this
   was written on Linux.
 - WebGL (texture instance data): backdrops aren't drawn.
+
+# Vendored epub-builder
+
+epub-builder 0.8.3 from crates.io (MPL-2.0, by Lizzie Crowdagger and
+contributors), moved from `zip` 6, which has published security holes, to
+`zip` 9: the version in `Cargo.toml` and a `?` in `zip_library.rs`. Its
+`[[example]]` entries went with the `examples/` folder. No release or branch upstream had moved on
+from 6 in December 2026. Once one has, delete this folder and its line in
+`[patch.crates-io]`.
