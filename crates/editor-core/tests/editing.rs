@@ -955,3 +955,26 @@ fn an_image_is_swapped_in_place() {
         Some("")
     );
 }
+
+#[test]
+fn a_moved_link_stays_moved_through_undo_and_redo() {
+    let old = "See [Bell](#a).\n\n- item [Bell](#a)";
+    let mut editor = Editor::new(editor_core::markdown::parse("t", old));
+    let block = editor.document().blocks()[0].id;
+    let all = SelectionRange::new(Position::new(block, 0), Position::new(block, 9));
+    editor.apply(EditorCommand::SetSelection(all)).unwrap();
+    editor
+        .apply(EditorCommand::Delete(Direction::Backward))
+        .unwrap();
+
+    let change = editor.relink(|url| (url == "#a").then(|| "#b".to_string()));
+    assert_eq!(change.blocks.len(), 1);
+
+    editor.apply(EditorCommand::Undo).unwrap();
+    let text = editor_core::markdown::to_markdown(editor.document());
+    assert_eq!(text.trim(), old.replace("#a", "#b"));
+    assert!(editor.apply(EditorCommand::Undo).is_err());
+    editor.apply(EditorCommand::Redo).unwrap();
+    assert!(!editor_core::markdown::to_markdown(editor.document()).contains("#a"));
+    assert!(editor.relink(|_| None).blocks.is_empty());
+}

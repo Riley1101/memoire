@@ -14,11 +14,11 @@ use crate::library::{ORDER_STEP, compare_places, first_free, order_key};
 use editor_core::frontmatter;
 use pulldown_cmark::{Event, Parser};
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::ops::Range;
 
 const UNTITLED: &str = "Untitled";
 const LONGEST: usize = 120;
-const LINK: &str = "](#writing/";
+const LINK: &str = "#writing/";
 
 pub fn file_stem(title: &str) -> String {
     let spaced: String = title
@@ -334,23 +334,60 @@ pub fn encode_link(name: &str) -> String {
         .replace(')', "%29")
 }
 
-pub fn relink(text: &str, moved: &HashMap<String, String>) -> Option<String> {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    let mut changed = false;
-    while let Some(at) = rest.find(LINK) {
-        let (before, after) = rest.split_at(at + LINK.len());
-        out.push_str(before);
-        rest = after;
-        let end = after.find([')', '\n']).unwrap_or(after.len());
-        if let Some(to) = moved.get(&crate::url::percent_decode(&after[..end])) {
-            out.push_str(&encode_link(to));
-            rest = &after[end..];
-            changed = true;
+fn target_end(target: &str, bracketed: bool) -> usize {
+    let mut depth = 0;
+    for (at, c) in target.char_indices() {
+        match c {
+            '\n' | '"' => return at,
+            '>' if bracketed => return at,
+            '(' if !bracketed => depth += 1,
+            ')' if !bracketed && depth == 0 => return at,
+            ')' if !bracketed => depth -= 1,
+            _ => {}
         }
     }
-    out.push_str(rest);
-    changed.then_some(out)
+    target.len()
+}
+
+fn links(text: &str) -> Vec<(Range<usize>, String)> {
+    let mut found = Vec::new();
+    for (at, _) in text.match_indices("](") {
+        let opened = at + 2;
+        let rest = &text[opened..];
+        let bracketed = rest.starts_with('<');
+        let Some(target) = rest[usize::from(bracketed)..].strip_prefix(LINK) else {
+            continue;
+        };
+        let start = opened + usize::from(bracketed) + LINK.len();
+        let target = target[..target_end(target, bracketed)].trim_end();
+        found.push((
+            start..start + target.len(),
+            crate::url::percent_decode(target),
+        ));
+    }
+    found
+}
+
+pub fn links_to(text: &str, name: &str) -> bool {
+    links(text).iter().any(|(_, target)| target == name)
+}
+
+pub fn relink(text: &str, follow: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for (range, target) in links(text) {
+        if let Some(to) = follow(&target) {
+            out.push_str(&text[done..range.start]);
+            out.push_str(&encode_link(&to));
+            done = range.end;
+        }
+    }
+    (done > 0).then(|| out + &text[done..])
+}
+
+pub fn relink_href(href: &str, follow: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let to = follow(&crate::url::percent_decode(href.strip_prefix(LINK)?))?;
+    Some(format!("{LINK}{}", encode_link(&to)))
 }
 
 #[cfg(test)]
@@ -440,13 +477,29 @@ mod tests {
 
     #[test]
     fn links_follow_the_files() {
-        let moved = HashMap::from([("N/02 Terms.md".to_string(), "N/Terms (a).md".to_string())]);
+        let moved = |name: &str| (name == "N/02 Terms.md").then(|| "N/Terms (a).md".to_string());
         let text = "[x](#writing/N%2F02%20Terms.md) [y](#writing/N/02 Terms.md) [z](#writing/O.md)";
         assert_eq!(
-            relink(text, &moved).unwrap(),
+            relink(text, moved).unwrap(),
             "[x](#writing/N%2FTerms%20%28a%29.md) [y](#writing/N%2FTerms%20%28a%29.md) [z](#writing/O.md)"
         );
-        assert_eq!(relink("[z](#writing/O.md)", &moved), None);
+        assert_eq!(relink("[z](#writing/O.md)", moved), None);
+    }
+
+    #[test]
+    fn a_link_to_a_name_with_brackets_is_found_however_it_is_written() {
+        let name = "N/Ann (Lead).md";
+        for text in [
+            "[a](#writing/N%2FAnn%20(Lead).md), b",
+            "[a](<#writing/N%2FAnn%20(Lead).md>), b",
+            "[a](#writing/N%2FAnn%20%28Lead%29.md \"Ann\"), b",
+        ] {
+            assert!(links_to(text, name), "{text}");
+            let fresh = relink(text, |n| (n == name).then(|| "N/Bo.md".into())).unwrap();
+            assert!(links_to(&fresh, "N/Bo.md"), "{fresh}");
+            assert!(fresh.ends_with("), b"), "{fresh}");
+        }
+        assert!(!links_to("[a](#writing/N/Ann.md)", name));
     }
 
     #[test]

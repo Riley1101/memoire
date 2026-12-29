@@ -1,4 +1,5 @@
-//! Transactions: the only way the document ever changes.
+//! Transactions: the only way the document ever changes, but for a link whose
+//! target moved (`Editor::relink`).
 //!
 //! A command (⌘B, a keystroke, an AI rewrite) turns into one transaction
 //! holding one or more operations. Applying it is atomic: every operation is
@@ -177,6 +178,25 @@ impl Transaction {
 
     pub fn is_empty(&self) -> bool {
         self.operations.is_empty()
+    }
+
+    pub(crate) fn relink(&mut self, follow: &dyn Fn(&str) -> Option<String>) {
+        for operation in &mut self.operations {
+            match operation {
+                Operation::ReplaceInline { content, .. } => {
+                    content.relink(follow);
+                }
+                Operation::ReplaceBlocks { blocks, .. } => {
+                    for block in blocks {
+                        block.relink(follow);
+                    }
+                }
+                Operation::ReplaceBlock { with, .. } => {
+                    with.relink(follow);
+                }
+                Operation::ReplaceCode { .. } => {}
+            }
+        }
     }
 
     pub fn change(&self) -> Change {

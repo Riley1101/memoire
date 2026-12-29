@@ -403,7 +403,7 @@ impl Shell {
         }
         self.reload_library(cx);
         if !moved.is_empty() {
-            self.relink_writings(&root, &moved, cx);
+            self.relink_writings(&root, |name| moved.get(name).cloned(), cx);
             self.reload_library(cx);
         }
         if done > 0 {
@@ -430,12 +430,16 @@ impl Shell {
     fn relink_writings(
         &self,
         root: &Path,
-        moved: &HashMap<String, String>,
+        follow: impl Fn(&str) -> Option<String>,
         cx: &mut Context<Self>,
     ) {
         for writing in &self.library.writings {
+            if let Some(editor) = self.loaded_editor(&writing.name, cx) {
+                editor.update(cx, |editor, cx| editor.relink(&follow, cx));
+                continue;
+            }
             let linked = read_writing(&writing.name, &writing.path, cx).and_then(|text| {
-                match memoire_core::titles::relink(&text, moved) {
+                match memoire_core::titles::relink(&text, &follow) {
                     Some(fresh) => rewrite(root, &writing.name, &text, &fresh, cx),
                     None => Ok(()),
                 }
@@ -460,6 +464,10 @@ impl Shell {
         let moved = self.relocate_only(from, to, folder, cx);
         if moved {
             self.reload_library(cx);
+            if let Some(root) = self.content_dir.clone() {
+                let follow = |name: &str| memoire_core::name::moved(name, from, to, folder);
+                self.relink_writings(&root, follow, cx);
+            }
         }
         moved
     }

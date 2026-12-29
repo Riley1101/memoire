@@ -349,6 +349,17 @@ impl Shell {
         let Some(mut loaded) = loaded else {
             return self.open_named(&name, window, cx);
         };
+        let moved = self.library.find(from).is_none() && self.library.inside(from).next().is_none();
+        if moved {
+            loaded
+                .editors
+                .retain(|name, _| name::after_move(name, from, to).is_none());
+            for editor in loaded.editors.values() {
+                editor.update(cx, |editor, cx| {
+                    editor.relink(|name| name::after_move(name, from, to), cx);
+                });
+            }
+        }
         let binder = follow(&loaded.binder);
         if self.library.inside(&binder).next().is_some() {
             loaded.binder = binder;

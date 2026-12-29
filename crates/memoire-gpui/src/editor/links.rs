@@ -261,6 +261,16 @@ impl EditorView {
         );
     }
 
+    pub fn relink(&mut self, follow: impl Fn(&str) -> Option<String>, cx: &mut Context<Self>) {
+        let change = self
+            .editor
+            .relink(|href| memoire_core::titles::relink_href(href, &follow));
+        if !change.blocks.is_empty() {
+            self.sync_list(&change);
+            self.save_now(cx);
+        }
+    }
+
     pub(super) fn open_link(href: &str, cx: &mut Context<Self>) {
         if let Some(name) = href.strip_prefix(DOC_REF_PREFIX) {
             cx.emit(OpenWriting(memoire_core::url::percent_decode(name)));

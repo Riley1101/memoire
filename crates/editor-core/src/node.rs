@@ -121,6 +121,16 @@ impl Block {
         }
     }
 
+    pub(crate) fn relink(&mut self, follow: &dyn Fn(&str) -> Option<String>) -> bool {
+        let mut changed = self
+            .content_mut()
+            .is_some_and(|content| content.relink(follow));
+        for child in self.children_mut() {
+            changed |= child.relink(follow);
+        }
+        changed
+    }
+
     pub fn descendants(&self) -> Vec<&Block> {
         let mut out = vec![self];
         for child in self.children() {
