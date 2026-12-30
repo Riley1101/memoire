@@ -123,7 +123,7 @@ fn the_arrows_walk_from_one_scene_into_the_next(cx: &mut TestAppContext) {
     cx.run_until_parked();
     is_at(&shell, "Novel/Opening.md", true, cx);
     cx.simulate_input("!");
-    cx.simulate_keystrokes("cmd-shift-m");
+    cx.simulate_keystrokes("secondary-shift-m");
     save(&shell, cx);
     assert_eq!(read(dir.path(), "Novel/Opening.md").trim(), "It began.!");
     assert_eq!(
@@ -140,18 +140,18 @@ fn zooming_keeps_the_editor_and_its_undo(cx: &mut TestAppContext) {
     let name = "Novel/Part 1/Bridge.md";
     open(&shell, dir.path(), name, cx);
     cx.simulate_input("X");
-    cx.simulate_keystrokes("cmd-shift-m");
+    cx.simulate_keystrokes("secondary-shift-m");
     cx.run_until_parked();
     is_at(&shell, name, true, cx);
     cx.simulate_input("Y");
-    cx.simulate_keystrokes("cmd-shift-m");
+    cx.simulate_keystrokes("secondary-shift-m");
     cx.run_until_parked();
     is_at(&shell, name, false, cx);
     cx.simulate_input("Z");
     save(&shell, cx);
     assert_eq!(read(dir.path(), name).trim(), "XYZThey crossed at dusk.");
     for _ in 0..3 {
-        cx.simulate_keystrokes("cmd-z");
+        cx.simulate_keystrokes("secondary-z");
     }
     save(&shell, cx);
     assert_eq!(read(dir.path(), name).trim(), "They crossed at dusk.");
@@ -187,11 +187,11 @@ fn zooming_out_and_back_returns_to_the_same_line(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     let before = place(cx);
-    cx.simulate_keystrokes("cmd-shift-m");
+    cx.simulate_keystrokes("secondary-shift-m");
     cx.run_until_parked();
     is_at(&shell, "Novel/B.md", true, cx);
     assert!(hidden(&shell, "Novel/B.md", cx) > 0);
-    cx.simulate_keystrokes("cmd-shift-m");
+    cx.simulate_keystrokes("secondary-shift-m");
     cx.run_until_parked();
     is_at(&shell, "Novel/B.md", false, cx);
     assert_eq!(place(cx), before);
@@ -364,7 +364,7 @@ fn an_older_version_comes_back_in_its_place(cx: &mut TestAppContext) {
     manuscript(&shell, cx);
     open(&shell, dir.path(), "Novel/Part 1/Bridge.md", cx);
     cx.simulate_input("New ");
-    cx.simulate_keystrokes("cmd-s cmd-alt-z");
+    cx.simulate_keystrokes("secondary-s secondary-alt-z");
     cx.run_until_parked();
     is_at(&shell, "Novel/Part 1/Bridge.md", true, cx);
     save(&shell, cx);
@@ -616,13 +616,13 @@ fn nothing_folded_is_edited_unseen(cx: &mut TestAppContext) {
         hidden(&shell, name, cx) > 0,
         "typing in what shows keeps it"
     );
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.run_until_parked();
     assert_eq!(hidden(&shell, name, cx), 0, "selecting it all shows it all");
 
     shell.update_in(cx, Shell::toggle_book);
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-a cmd-shift-m");
+    cx.simulate_keystrokes("secondary-a secondary-shift-m");
     cx.run_until_parked();
     assert!(hidden(&shell, name, cx) > 0);
     cx.simulate_input("End");
@@ -704,7 +704,7 @@ fn a_duplicate_joins_the_manuscript_and_undo_survives_it(cx: &mut TestAppContext
         shell.book_view().unwrap().read(cx).leaves().count()
     });
     assert_eq!(names, 5);
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     save(&shell, cx);
     assert_eq!(read(dir.path(), "Novel/Opening.md").trim(), "It began.");
 }
