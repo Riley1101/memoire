@@ -340,6 +340,24 @@ impl InlineContent {
         self.replace_range(start, end, middle);
     }
 
+    pub(crate) fn relink(&mut self, follow: &dyn Fn(&str) -> Option<String>) -> bool {
+        let mut changed = false;
+        for piece in &mut self.0 {
+            if let Inline::Text {
+                link: Some(link), ..
+            } = piece
+                && let Some(url) = follow(&link.url)
+            {
+                link.url = url;
+                changed = true;
+            }
+        }
+        if changed {
+            self.normalize();
+        }
+        changed
+    }
+
     pub fn link_at(&self, offset: usize) -> Option<&Link> {
         let mut at = 0;
         for piece in &self.0 {

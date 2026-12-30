@@ -4,6 +4,11 @@
 //! Every command turns into a [`Transaction`], which is applied atomically and
 //! recorded with its inverse. Nothing here knows about Markdown, files
 //! or any UI.
+//!
+//! [`Editor::relink`] is the exception. A link whose target moved isn't the
+//! writer's edit, so it is changed in the history as well as the document:
+//! there is nothing to undo, and undoing something else can't bring back an
+//! address that no longer works. No text moves, so every offset still holds.
 
 use crate::command::{Direction, EditorCommand, PASTE};
 use crate::document::Document;
@@ -99,6 +104,20 @@ impl Editor {
             }
             None => MarkSet::NONE,
         }
+    }
+
+    pub fn relink(&mut self, follow: impl Fn(&str) -> Option<String>) -> Change {
+        let mut change = Change::default();
+        for block in self.document.blocks_mut() {
+            if block.relink(&follow) {
+                change.blocks.push(block.id);
+            }
+        }
+        self.history.relink(&follow);
+        if !change.blocks.is_empty() {
+            self.document.bump_revision();
+        }
+        change
     }
 
     pub fn apply(&mut self, command: EditorCommand) -> Result<Change> {
@@ -611,20 +630,7 @@ fn splice_in_tree(list: &mut Vec<Block>, target: BlockId, blocks: Vec<Block>) ->
         return true;
     }
     for block in list.iter_mut() {
-        let lists: Vec<&mut Vec<Block>> = match &mut block.kind {
-            BlockKind::Quote { blocks } => vec![blocks],
-            BlockKind::List { items, .. } => {
-                items.iter_mut().map(|item| &mut item.blocks).collect()
-            }
-            BlockKind::Table { table } => table
-                .rows
-                .iter_mut()
-                .flat_map(|row| row.cells.iter_mut())
-                .map(|cell| &mut cell.blocks)
-                .collect(),
-            _ => Vec::new(),
-        };
-        for nested in lists {
+        for nested in block.child_lists_mut() {
             if splice_in_tree(nested, target, blocks.clone()) {
                 return true;
             }

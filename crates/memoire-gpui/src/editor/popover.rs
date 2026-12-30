@@ -221,7 +221,10 @@ impl EditorView {
     ) -> AnyElement {
         let c = theme.colors();
         let doc = link.href.starts_with(super::links::DOC_REF_PREFIX);
-        let label = super::links::label(&link.href);
+        let label = match link.href.strip_prefix(super::links::DOC_REF_PREFIX) {
+            Some(name) => crate::titles::title_of(&memoire_core::url::percent_decode(name), cx),
+            None => link.href.clone(),
+        };
         let label = if label.is_empty() {
             "Empty link".to_string()
         } else {

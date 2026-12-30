@@ -122,6 +122,17 @@ With the companion on, what you ask it to read, the text around it and what it l
 up in your library go to OpenRouter, Anthropic or OpenAI, whichever you run it on. Your
 conversations and its notes stay on your computer, unencrypted, in `~/.memorie/notes.db`.
 
+Memoire backs up your writings, their history, your notes and your settings once a day
+to `~/.memorie/backups`. Under **Settings → Storage** you can choose another folder, back
+up now, or go back to an earlier backup. The backups aren't encrypted, so if you choose a
+folder that syncs, your notes and conversations go with it. Sign-ins are never included.
+
+If your library has a `.memoire` folder, the notes and conversations are kept there
+instead, with your goals and personal dictionary. Sync carries the goals and dictionary,
+and leaves out the notes and conversations unless you turn them on in **Settings → Cloud
+sync**. If you turn them off again they're removed from Dropbox and from your GitHub
+repository's current files, but the repository's history still has them.
+
 ## Feedback
 
 Found a bug or have an idea? [Open an issue](https://github.com/Riley1101/memoire/issues).
@@ -130,5 +141,6 @@ To build Memoire or contribute, see [CONTRIBUTING.md](CONTRIBUTING.md).
 ## License
 
 Memoire is released under the [MIT License](LICENSE.md). The patched GPUI crates
-in `vendor/` are by Zed Industries, under Apache 2.0, and the bundled fonts and
-dictionary keep their own licenses.
+in `vendor/` are by Zed Industries, under Apache 2.0, and epub-builder there is by
+Lizzie Crowdagger, under MPL 2.0. The bundled fonts and dictionary keep their own
+licenses.

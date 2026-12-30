@@ -2,6 +2,8 @@
 //! Unicode) out of Scrivener projects and plain `.rtf` files as Markdown.
 //! Tables, images, fonts and colours are ignored.
 
+use crate::import::render_run;
+
 /// Destinations whose content is never body text.
 const SKIPPED_DESTINATIONS: &[&str] = &[
     "fonttbl",
@@ -100,17 +102,6 @@ impl Paragraphs {
     }
 }
 
-fn escape_inline(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if matches!(c, '\\' | '*' | '_' | '[' | ']' | '`' | '<') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
-}
-
 fn escape_line_start(line: &str) -> String {
     let trimmed = line.trim_start();
     let needs = trimmed.starts_with('#')
@@ -130,25 +121,6 @@ fn escape_line_start(line: &str) -> String {
     } else {
         format!("\\{trimmed}")
     }
-}
-
-fn render_run(text: &str, bold: bool, italic: bool) -> String {
-    let escaped = escape_inline(text);
-    if !bold && !italic {
-        return escaped;
-    }
-    let core = escaped.trim();
-    if core.is_empty() {
-        return escaped;
-    }
-    let lead = &escaped[..escaped.len() - escaped.trim_start().len()];
-    let trail = &escaped[escaped.trim_end().len()..];
-    let marker = match (bold, italic) {
-        (true, true) => "***",
-        (true, false) => "**",
-        _ => "*",
-    };
-    format!("{lead}{marker}{core}{marker}{trail}")
 }
 
 fn cp1252(byte: u8) -> char {

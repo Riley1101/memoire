@@ -1,13 +1,18 @@
-//! Brings existing writing into the content directory: Word documents,
+//! Brings existing writing into the content directory: Word documents, PDFs,
 //! Scrivener projects, RTF, and folders of Markdown (including Obsidian vaults).
 //!
 //! Imports only ever create new files and folders; nothing existing is
 //! overwritten. The app orders writings by name, so when a source has its own
 //! order (Scrivener's binder, a document's headings) and the names wouldn't
-//! sort that way, they get a "01 ", "02 " prefix.
+//! sort that way, the order is saved the way dragging saves it: `order` in a
+//! writing's front matter, and the binder's list of parts for folders. Names
+//! stay as they were in the source, since exports print them as titles
+//! (`crate::titles`, which also drops a number or heading that only repeats
+//! the title).
 
 use crate::error::ImportError;
 use crate::rtf::rtf_to_markdown;
+use crate::titles::{file_stem as clean_name, tidy, to_save};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 use serde::Serialize;
@@ -29,11 +34,17 @@ pub struct Meta {
     pub synopsis: Option<String>,
     pub status: Option<String>,
     pub label: Option<String>,
+    pub order: Option<String>,
+    pub title: Option<String>,
 }
 
 impl Meta {
     fn is_empty(&self) -> bool {
-        self.synopsis.is_none() && self.status.is_none() && self.label.is_none()
+        self.synopsis.is_none()
+            && self.status.is_none()
+            && self.label.is_none()
+            && self.order.is_none()
+            && self.title.is_none()
     }
 }
 
@@ -46,6 +57,8 @@ pub fn with_front_matter(meta: &Meta, body: &str) -> String {
         ("synopsis", &meta.synopsis),
         ("status", &meta.status),
         ("label", &meta.label),
+        ("order", &meta.order),
+        ("title", &meta.title),
     ] {
         if let Some(value) = value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
             out.push_str(&format!(
@@ -57,29 +70,6 @@ pub fn with_front_matter(meta: &Meta, body: &str) -> String {
     out.push_str("---\n\n");
     out.push_str(body);
     out
-}
-
-fn clean_name(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| {
-            if "/\\:*?\"<>|".contains(c) || c.is_control() {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let cleaned = cleaned.trim_matches('.').trim();
-    let short: String = cleaned.chars().take(120).collect();
-    if short.is_empty() {
-        "Untitled".to_string()
-    } else {
-        short
-    }
 }
 
 fn unique_child(dir: &Path, base: &str, ext: &str) -> PathBuf {
@@ -128,18 +118,14 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     }
 }
 
-fn ordered_names(names: &[String]) -> Vec<String> {
-    let mut sorted = names.to_vec();
-    sorted.sort_by(|a, b| natural_cmp(a, b));
-    if sorted == names {
-        return names.to_vec();
-    }
-    let width = names.len().to_string().len().max(2);
-    names
-        .iter()
-        .enumerate()
-        .map(|(i, name)| format!("{:0width$} {name}", i + 1))
-        .collect()
+fn sorts_by_name(names: &[String]) -> bool {
+    names.windows(2).all(|pair| {
+        natural_cmp(&format!("{}.md", pair[0]), &format!("{}.md", pair[1])) == Ordering::Less
+    })
+}
+
+fn order_key(index: usize) -> String {
+    crate::library::order_key((index + 1) * crate::library::ORDER_STEP)
 }
 
 fn relative(content_dir: &Path, path: &Path) -> String {
@@ -151,6 +137,38 @@ fn relative(content_dir: &Path, path: &Path) -> String {
         .join("/")
 }
 
+fn title_for(file: &Path, title: &str) -> Option<String> {
+    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+    to_save(&stem, title).map(str::to_string)
+}
+
+fn write_one(
+    target: &Path,
+    stem: &str,
+    text: &str,
+    content_dir: &Path,
+    report: &mut ImportReport,
+) -> Result<(), ImportError> {
+    let (file, text) = match tidy(stem, text) {
+        Some(tidied) => {
+            let file = unique_child(target, &clean_name(&tidied.title), ".md");
+            let mut text = tidied.text;
+            if let Some(n) = tidied.number {
+                let order = crate::library::order_key(n * crate::library::ORDER_STEP);
+                text = crate::titles::with_value(&text, "order", &order);
+            }
+            if let Some(title) = title_for(&file, &tidied.title) {
+                text = crate::titles::with_value(&text, "title", &title);
+            }
+            (file, text)
+        }
+        None => (unique_child(target, stem, ".md"), text.to_string()),
+    };
+    write_new(&file, &text)?;
+    report.created.push(relative(content_dir, &file));
+    Ok(())
+}
+
 fn write_new(path: &Path, content: &str) -> Result<(), ImportError> {
     if let Some(parent) = path.parent() {
         crate::disk::create_dir_all(parent).map_err(ImportError::io("create", &parent))?;
@@ -159,7 +177,7 @@ fn write_new(path: &Path, content: &str) -> Result<(), ImportError> {
 }
 
 #[derive(Debug, PartialEq)]
-enum DocBlock {
+pub(crate) enum DocBlock {
     Title(String),
     Heading(u8, String),
     Body(String),
@@ -290,7 +308,7 @@ fn parse_docx_blocks(document_xml: &str) -> Result<Vec<DocBlock>, ImportError> {
                     if text.trim().is_empty() {
                         continue;
                     }
-                    let plain = render_docx_run(
+                    let plain = render_run(
                         text.split_whitespace()
                             .collect::<Vec<_>>()
                             .join(" ")
@@ -304,7 +322,7 @@ fn parse_docx_blocks(document_xml: &str) -> Result<Vec<DocBlock>, ImportError> {
                         None => {
                             let mut line = String::new();
                             for (text, bold, italic) in merge_runs(std::mem::take(&mut runs)) {
-                                line.push_str(&render_docx_run(&text, bold, italic));
+                                line.push_str(&render_run(&text, bold, italic));
                             }
                             let line = line
                                 .split('\n')
@@ -348,7 +366,7 @@ fn push_run(runs: &mut Vec<(String, bool, bool)>, text: &str, bold: bool, italic
     runs.push((text.to_string(), bold, italic));
 }
 
-fn merge_runs(runs: Vec<(String, bool, bool)>) -> Vec<(String, bool, bool)> {
+pub(crate) fn merge_runs(runs: Vec<(String, bool, bool)>) -> Vec<(String, bool, bool)> {
     let mut merged: Vec<(String, bool, bool)> = Vec::new();
     for (text, bold, italic) in runs {
         match merged.last_mut() {
@@ -359,7 +377,7 @@ fn merge_runs(runs: Vec<(String, bool, bool)>) -> Vec<(String, bool, bool)> {
     merged
 }
 
-fn render_docx_run(text: &str, bold: bool, italic: bool) -> String {
+pub(crate) fn render_run(text: &str, bold: bool, italic: bool) -> String {
     let escaped: String = text
         .chars()
         .flat_map(|c| {
@@ -431,7 +449,51 @@ fn import_docx(
     split: bool,
     report: &mut ImportReport,
 ) -> Result<(), ImportError> {
-    let blocks = read_docx_blocks(path)?;
+    write_blocks(
+        &read_docx_blocks(path)?,
+        path,
+        target,
+        content_dir,
+        split,
+        report,
+    )
+}
+
+#[cfg(feature = "pdf")]
+fn import_pdf(
+    path: &Path,
+    target: &Path,
+    content_dir: &Path,
+    split: bool,
+    report: &mut ImportReport,
+) -> Result<(), ImportError> {
+    let bytes = crate::disk::read(path).map_err(ImportError::io("open", &path))?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let pdf = crate::pdf_import::read_pdf(bytes, &name)?;
+    write_blocks(&pdf.blocks, path, target, content_dir, split, report)?;
+    report.warnings.extend(pdf.warnings);
+    Ok(())
+}
+
+#[cfg(not(feature = "pdf"))]
+fn import_pdf(
+    path: &Path,
+    _: &Path,
+    _: &Path,
+    _: bool,
+    _: &mut ImportReport,
+) -> Result<(), ImportError> {
+    Err(ImportError::Unsupported(path.display().to_string()))
+}
+
+fn write_blocks(
+    blocks: &[DocBlock],
+    path: &Path,
+    target: &Path,
+    content_dir: &Path,
+    split: bool,
+    report: &mut ImportReport,
+) -> Result<(), ImportError> {
     let stem = clean_name(&path.file_stem().unwrap_or_default().to_string_lossy());
 
     let top = blocks
@@ -443,17 +505,20 @@ fn import_docx(
         .min();
 
     let Some(top) = top.filter(|_| split) else {
-        let file = unique_child(target, &stem, ".md");
-        write_new(&file, &blocks_to_markdown(&blocks))?;
-        report.created.push(relative(content_dir, &file));
-        return Ok(());
+        return write_one(
+            target,
+            &stem,
+            &blocks_to_markdown(blocks),
+            content_dir,
+            report,
+        );
     };
 
     let mut sections: Vec<(String, Vec<&DocBlock>)> = Vec::new();
-    for block in &blocks {
+    for block in blocks {
         match block {
             DocBlock::Heading(level, text) if *level == top => {
-                sections.push((clean_name(text), Vec::new()));
+                sections.push((crate::titles::plain(text), Vec::new()));
             }
             _ => {
                 if sections.is_empty() {
@@ -467,8 +532,9 @@ fn import_docx(
     let folder = unique_child(target, &stem, "");
     crate::disk::create_dir_all(&folder).map_err(ImportError::io("create", &folder))?;
     report.folders.push(relative(content_dir, &folder));
-    let names = ordered_names(&sections.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>());
-    for ((_, members), name) in sections.iter().zip(names) {
+    let names: Vec<String> = sections.iter().map(|(n, _)| clean_name(n)).collect();
+    let keep_order = !sorts_by_name(&names);
+    for (i, ((title, members), name)) in sections.iter().zip(&names).enumerate() {
         let owned: Vec<DocBlock> = members
             .iter()
             .map(|b| match b {
@@ -479,8 +545,16 @@ fn import_docx(
                 DocBlock::Body(t) => DocBlock::Body(t.clone()),
             })
             .collect();
-        let file = unique_child(&folder, &name, ".md");
-        write_new(&file, &blocks_to_markdown(&owned))?;
+        let file = unique_child(&folder, name, ".md");
+        let meta = Meta {
+            order: keep_order.then(|| order_key(i)),
+            title: title_for(&file, title),
+            ..Meta::default()
+        };
+        write_new(
+            &file,
+            &with_front_matter(&meta, &blocks_to_markdown(&owned)),
+        )?;
         report.created.push(relative(content_dir, &file));
     }
     Ok(())
@@ -611,6 +685,7 @@ struct ScrivenerImport<'a> {
     content_dir: &'a Path,
     project: &'a ScrivenerProject,
     skipped_media: usize,
+    parts: Vec<String>,
 }
 
 impl ScrivenerImport<'_> {
@@ -633,6 +708,8 @@ impl ScrivenerImport<'_> {
                 .filter(|s| !s.is_empty()),
             status: lookup(&item.status_id, &self.project.statuses),
             label: lookup(&item.label_id, &self.project.labels),
+            order: None,
+            title: None,
         })
     }
 
@@ -644,7 +721,8 @@ impl ScrivenerImport<'_> {
     ) -> Result<(), ImportError> {
         crate::disk::create_dir_all(dir).map_err(ImportError::io("create", dir))?;
         let titles: Vec<String> = items.iter().map(|i| clean_name(&i.title)).collect();
-        for (item, name) in items.iter().zip(ordered_names(&titles)) {
+        let keep_order = !sorts_by_name(&titles);
+        for (i, (item, name)) in items.iter().zip(&titles).enumerate() {
             let is_folder = item.kind.ends_with("Folder");
             let is_text = item.kind == "Text";
             if !is_folder && !is_text {
@@ -660,10 +738,12 @@ impl ScrivenerImport<'_> {
                 }
                 None => String::new(),
             };
-            let meta = self.meta_for(item)?;
+            let mut meta = self.meta_for(item)?;
 
             if is_text || !body.trim().is_empty() || !meta.is_empty() {
-                let file = unique_child(dir, &name, ".md");
+                meta.order = keep_order.then(|| order_key(i));
+                let file = unique_child(dir, name, ".md");
+                meta.title = title_for(&file, &item.title);
                 let mut content = with_front_matter(&meta, &body);
                 if !content.ends_with('\n') {
                     content.push('\n');
@@ -673,11 +753,10 @@ impl ScrivenerImport<'_> {
             }
             if is_folder || !item.children.is_empty() {
                 let children: Vec<&BinderItem> = item.children.iter().collect();
-                let sub = if is_folder {
-                    unique_child(dir, &name, "")
-                } else {
-                    dir.join(&name)
-                };
+                let sub = unique_child(dir, name, "");
+                if keep_order {
+                    self.parts.push(relative(self.content_dir, &sub));
+                }
                 self.write_items(&children, &sub, report)?;
             }
         }
@@ -718,8 +797,10 @@ fn import_scrivener(
         content_dir,
         project: &project,
         skipped_media: 0,
+        parts: Vec::new(),
     };
     import.write_items(&items, &root, report)?;
+    add_to_part_order(content_dir, &import.parts)?;
 
     if import.skipped_media > 0 {
         report.warnings.push(format!(
@@ -733,6 +814,22 @@ fn import_scrivener(
         ));
     }
     Ok(())
+}
+
+fn add_to_part_order(content_dir: &Path, folders: &[String]) -> Result<(), ImportError> {
+    let Some(binder) = folders.first().and_then(|f| crate::name::binder(f)) else {
+        return Ok(());
+    };
+    let mut parts = crate::library::part_order(content_dir, binder);
+    for folder in folders {
+        if let Some((_, part)) = folder.split_once('/')
+            && !parts.iter().any(|p| p == part)
+        {
+            parts.push(part.to_string());
+        }
+    }
+    crate::library::set_part_order(content_dir, binder, &parts)
+        .map_err(|e| ImportError::Scrivener(e.to_string()))
 }
 
 fn count_excluded(items: &[BinderItem]) -> usize {
@@ -751,12 +848,6 @@ fn has_extension(path: &Path, list: &[&str]) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| list.iter().any(|x| x.eq_ignore_ascii_case(e)))
-}
-
-fn encode_component(name: &str) -> String {
-    crate::url::encode_component(name)
-        .replace('(', "%28")
-        .replace(')', "%29")
 }
 
 fn convert_wikilinks(markdown: &str, lookup: &HashMap<String, String>) -> String {
@@ -786,7 +877,7 @@ fn convert_wikilinks(markdown: &str, lookup: &HashMap<String, String>) -> String
             Some(name) => out.push_str(&format!(
                 "[{}](#writing/{})",
                 text.replace('[', "\\[").replace(']', "\\]"),
-                encode_component(name)
+                crate::titles::encode_link(name)
             )),
             None => out.push_str(text),
         }
@@ -825,6 +916,8 @@ fn collect_text_files(
     Ok(())
 }
 
+type Note = (String, String, String);
+
 fn import_markdown_folder(
     source: &Path,
     target: &Path,
@@ -845,8 +938,7 @@ fn import_markdown_folder(
     let root = unique_child(target, &stem, "");
     report.folders.push(relative(content_dir, &root));
 
-    let mut plan: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let mut lookup: HashMap<String, String> = HashMap::new();
+    let mut folders: Vec<(PathBuf, Vec<Note>)> = Vec::new();
     for file in &files {
         let rel = file.strip_prefix(source).unwrap_or(file);
         let mut dest_dir = root.clone();
@@ -855,31 +947,44 @@ fn import_markdown_folder(
                 dest_dir.push(clean_name(&part.as_os_str().to_string_lossy()));
             }
         }
-        crate::disk::create_dir_all(&dest_dir).map_err(ImportError::io("create", &dest_dir))?;
-        let base = clean_name(&file.file_stem().unwrap_or_default().to_string_lossy());
-        let mut dest = unique_child(&dest_dir, &base, ".md");
-        let mut n = 2;
-        while plan.iter().any(|(_, d)| {
-            d.to_string_lossy()
-                .eq_ignore_ascii_case(&dest.to_string_lossy())
-        }) {
-            dest = dest_dir.join(format!("{base} {n}.md"));
-            n += 1;
+        let raw = crate::disk::read(file).map_err(ImportError::io("read", file))?;
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        let own = file
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let entry = (own.to_lowercase(), clean_name(&own), text);
+        match folders.iter_mut().find(|(dir, _)| *dir == dest_dir) {
+            Some((_, inside)) => inside.push(entry),
+            None => folders.push((dest_dir, vec![entry])),
         }
-        lookup
-            .entry(
-                file.file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_lowercase(),
-            )
-            .or_insert_with(|| relative(content_dir, &dest));
-        plan.push((file.clone(), dest));
     }
 
-    for (source_file, dest) in plan {
-        let raw = crate::disk::read(&source_file).map_err(ImportError::io("read", &source_file))?;
-        let text = String::from_utf8_lossy(&raw);
+    let mut lookup: HashMap<String, String> = HashMap::new();
+    let mut plan: Vec<(PathBuf, String)> = Vec::new();
+    for (dir, mut inside) in folders {
+        inside.sort_by(|a, b| {
+            let order = |text: &str| crate::export::front_matter_value(text, "order");
+            crate::library::compare_places(
+                (order(&a.2).as_deref(), &format!("{}.md", a.1)),
+                (order(&b.2).as_deref(), &format!("{}.md", b.1)),
+            )
+        });
+        let (keys, named): (Vec<String>, Vec<(String, String)>) = inside
+            .into_iter()
+            .map(|(key, stem, text)| (key, (stem, text)))
+            .unzip();
+        for (key, settled) in keys.into_iter().zip(crate::titles::settle(&named)) {
+            let dest = dir.join(format!("{}.md", settled.stem));
+            lookup
+                .entry(key)
+                .or_insert_with(|| relative(content_dir, &dest));
+            plan.push((dest, settled.text));
+        }
+    }
+
+    for (dest, text) in plan {
         write_new(&dest, &convert_wikilinks(&text, &lookup))?;
         report.created.push(relative(content_dir, &dest));
     }
@@ -900,10 +1005,7 @@ fn import_single_text(
     let raw = crate::disk::read(path).map_err(ImportError::io("read", &path))?;
     let body = text_to_markdown(path, &raw);
     let stem = clean_name(&path.file_stem().unwrap_or_default().to_string_lossy());
-    let file = unique_child(target, &stem, ".md");
-    write_new(&file, &body)?;
-    report.created.push(relative(content_dir, &file));
-    Ok(())
+    write_one(target, &stem, &body, content_dir, report)
 }
 
 fn text_to_markdown(path: &Path, raw: &[u8]) -> String {
@@ -929,7 +1031,7 @@ fn project_of(source: &Path) -> &Path {
 pub fn import_sources(
     sources: &[PathBuf],
     target_dir: &str,
-    split_docx: bool,
+    split_at_headings: bool,
     content_dir: &Path,
 ) -> Result<ImportReport, ImportError> {
     if Path::new(target_dir)
@@ -956,7 +1058,9 @@ pub fn import_sources(
         } else if crate::disk::is_dir(source) {
             import_markdown_folder(source, &target, content_dir, &mut report)
         } else if has_extension(source, &["docx"]) {
-            import_docx(source, &target, content_dir, split_docx, &mut report)
+            import_docx(source, &target, content_dir, split_at_headings, &mut report)
+        } else if has_extension(source, &["pdf"]) {
+            import_pdf(source, &target, content_dir, split_at_headings, &mut report)
         } else if has_extension(source, &["md", "markdown", "txt", "rtf"]) {
             import_single_text(source, &target, content_dir, &mut report)
         } else {
@@ -976,12 +1080,10 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn natural_order_and_prefixes() {
+    fn natural_order() {
         assert_eq!(natural_cmp("Chapter 2", "chapter 10"), Ordering::Less);
-        let sorted = vec!["Arrival".to_string(), "Departure".to_string()];
-        assert_eq!(ordered_names(&sorted), sorted);
-        let unsorted = vec!["Opening".to_string(), "Arrival".to_string()];
-        assert_eq!(ordered_names(&unsorted), vec!["01 Opening", "02 Arrival"]);
+        assert!(sorts_by_name(&["Arrival".into(), "Departure".into()]));
+        assert!(!sorts_by_name(&["Opening".into(), "Arrival".into()]));
     }
 
     #[test]
@@ -990,6 +1092,8 @@ mod tests {
             synopsis: Some("She says: \"no\"\nThen leaves.".into()),
             status: Some("First Draft".into()),
             label: None,
+            order: None,
+            title: None,
         };
         let out = with_front_matter(&meta, "Body");
         assert_eq!(
@@ -1071,13 +1175,26 @@ mod tests {
         assert_eq!(
             report.created,
             vec![
-                "My Book/01 Opening.md",
-                "My Book/02 Winter.md",
-                "My Book/03 Autumn.md"
+                "My Book/Opening.md",
+                "My Book/Winter.md",
+                "My Book/Autumn.md"
             ]
         );
-        let winter = std::fs::read_to_string(content.path().join("My Book/02 Winter.md")).unwrap();
-        assert_eq!(winter, "Cold.\n");
+        let winter = std::fs::read_to_string(content.path().join("My Book/Winter.md")).unwrap();
+        assert_eq!(winter, "---\norder: \"0020\"\n---\n\nCold.\n");
+    }
+
+    #[cfg(feature = "pdf")]
+    #[test]
+    fn a_damaged_pdf_makes_nothing_and_says_so() {
+        let content = tempdir().unwrap();
+        let sources = tempdir().unwrap();
+        let pdf = sources.path().join("Book.PDF");
+        std::fs::write(&pdf, "nothing").unwrap();
+        let report = import_sources(&[pdf], "", true, content.path()).unwrap();
+        assert!(report.created.is_empty() && report.folders.is_empty());
+        assert_eq!(report.warnings.len(), 1);
+        assert!(report.warnings[0].starts_with("Book.PDF"));
     }
 
     #[test]
@@ -1124,20 +1241,17 @@ mod tests {
         assert_eq!(
             report.created,
             vec![
-                "Novel/Draft/Chapter 1/01 Zebra & End.md",
-                "Novel/Draft/Chapter 1/02 Aardvark.md"
+                "Novel/Draft/Chapter 1/Zebra & End.md",
+                "Novel/Draft/Chapter 1/Aardvark.md"
             ]
         );
         assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
-        let zebra = std::fs::read_to_string(
-            content
-                .path()
-                .join("Novel/Draft/Chapter 1/01 Zebra & End.md"),
-        )
-        .unwrap();
+        let zebra =
+            std::fs::read_to_string(content.path().join("Novel/Draft/Chapter 1/Zebra & End.md"))
+                .unwrap();
         assert_eq!(
             zebra,
-            "---\nsynopsis: \"Everything ends.\"\nstatus: \"First Draft\"\n---\n\nThe *end* of it.\n"
+            "---\nsynopsis: \"Everything ends.\"\nstatus: \"First Draft\"\norder: \"0010\"\n---\n\nThe *end* of it.\n"
         );
         assert!(content.path().join("Novel/Research").is_dir());
         assert!(!content.path().join("Novel/Trash").exists());
@@ -1146,6 +1260,35 @@ mod tests {
             import_sources(&[scriv.join("Novel.scrivx")], "", false, content.path()).unwrap();
         assert_eq!(report.folders, vec!["Novel 2"]);
         assert_eq!(report.created.len(), 2);
+    }
+
+    #[test]
+    fn scrivener_folders_keep_their_order_without_numbers() {
+        let content = tempdir().unwrap();
+        let sources = tempdir().unwrap();
+        let scriv = sources.path().join("Novel.scriv");
+        std::fs::create_dir_all(&scriv).unwrap();
+        std::fs::write(
+            scriv.join("Novel.scrivx"),
+            r#"<ScrivenerProject><Binder>
+                <BinderItem UUID="1" Type="Folder"><Title>Winter</Title></BinderItem>
+                <BinderItem UUID="2" Type="Folder"><Title>Autumn</Title></BinderItem>
+            </Binder></ScrivenerProject>"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(content.path().join("Shelf/Old")).unwrap();
+        crate::library::set_part_order(content.path(), "Shelf", &["Old".into()]).unwrap();
+
+        import_sources(std::slice::from_ref(&scriv), "", false, content.path()).unwrap();
+        assert_eq!(
+            crate::library::part_order(content.path(), "Novel"),
+            ["Winter", "Autumn"]
+        );
+        import_sources(&[scriv], "Shelf", false, content.path()).unwrap();
+        assert_eq!(
+            crate::library::part_order(content.path(), "Shelf"),
+            ["Old", "Novel/Winter", "Novel/Autumn"]
+        );
     }
 
     #[test]
@@ -1173,6 +1316,41 @@ mod tests {
         );
         assert_eq!(report.warnings.len(), 1);
         assert!(!content.path().join("Imports/Vault/.obsidian").exists());
+    }
+
+    #[test]
+    fn a_folder_that_numbers_its_files_and_repeats_the_title() {
+        let content = tempdir().unwrap();
+        let sources = tempdir().unwrap();
+        let book = sources.path().join("Book");
+        let part = book.join("Part One");
+        std::fs::create_dir_all(&part).unwrap();
+        std::fs::write(
+            part.join("01 The Boast.md"),
+            "# The Boast\n\nSee [[02 Terms]].",
+        )
+        .unwrap();
+        std::fs::write(part.join("02 Terms.md"), "# Terms\n\nBy noon.").unwrap();
+        std::fs::write(part.join("03 Who.md"), "# Who?\n\nHm.").unwrap();
+
+        let report = import_sources(&[book], "", true, content.path()).unwrap();
+        assert_eq!(
+            report.created,
+            [
+                "Book/Part One/The Boast.md",
+                "Book/Part One/Terms.md",
+                "Book/Part One/Who.md"
+            ]
+        );
+        let read = |name: &str| std::fs::read_to_string(content.path().join(name)).unwrap();
+        assert_eq!(
+            read("Book/Part One/The Boast.md"),
+            "---\norder: \"0010\"\n---\n\nSee [02 Terms](#writing/Book%2FPart%20One%2FTerms.md)."
+        );
+        assert_eq!(
+            read("Book/Part One/Who.md"),
+            "---\ntitle: \"Who?\"\norder: \"0030\"\n---\n\nHm."
+        );
     }
 
     #[test]

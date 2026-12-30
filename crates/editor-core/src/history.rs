@@ -128,6 +128,13 @@ impl History {
         true
     }
 
+    pub(crate) fn relink(&mut self, follow: &dyn Fn(&str) -> Option<String>) {
+        for entry in &mut self.nodes {
+            entry.undo.relink(follow);
+            entry.redo.relink(follow);
+        }
+    }
+
     pub fn undo(&mut self) -> Option<Transaction> {
         let current = self.current?;
         let undo = self.nodes[current.0].undo.clone();

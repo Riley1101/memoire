@@ -32,11 +32,17 @@ use crate::writing::{self, WritingScreen};
 
 #[cfg(feature = "desktop")]
 mod assistant;
+mod book;
 mod files;
 mod overlays;
 mod render;
 mod side;
 mod sidebar;
+#[cfg(test)]
+mod title_tests;
+mod trail;
+#[cfg(test)]
+mod trail_tests;
 #[cfg(test)]
 mod version_tests;
 
@@ -52,6 +58,7 @@ pub struct Shell {
     home: Entity<HomeScreen>,
     writing: Option<Entity<WritingScreen>>,
     open_name: Option<String>,
+    book: Option<(Entity<crate::book::BookView>, Subscription)>,
     palette: Option<(Entity<Palette>, Subscription)>,
     history: Option<(Entity<HistoryPanel>, Subscription)>,
     scene: Option<(Entity<ScenePanel>, Subscription)>,
@@ -60,8 +67,10 @@ pub struct Shell {
     assistant_open: bool,
     side: side::Side,
     page: Option<Page>,
+    trail: trail::Trail,
     export: Option<(Entity<ExportDialog>, Subscription)>,
     import: Option<(Entity<ImportDialog>, Subscription)>,
+    tidy: Option<(Entity<crate::tidy_dialog::TidyDialog>, Subscription)>,
     shortcuts: Option<(Entity<Shortcuts>, Subscription)>,
     toasts: Entity<crate::toast::Toasts>,
     home_sheet: bool,
@@ -79,7 +88,6 @@ enum Page {
     },
     Codex {
         screen: Entity<CodexScreen>,
-        came_from: Option<(String, CaretPlace)>,
         _events: Subscription,
     },
 }
@@ -100,6 +108,8 @@ impl Shell {
             history_dir.as_deref(),
             &crate::export_dialog::exclude_statuses(cx),
         ));
+        crate::titles::follow(&library, cx);
+        cx.observe_self(Self::follow_moves).detach();
         let shell = cx.weak_entity();
         let home = cx.new(|cx| HomeScreen::new(library.clone(), shell, cx));
         let toasts = crate::toast::init(cx);
@@ -119,6 +129,7 @@ impl Shell {
             home,
             writing: None,
             open_name: None,
+            book: None,
             palette: None,
             history: None,
             scene: None,
@@ -127,8 +138,10 @@ impl Shell {
             assistant_open: false,
             side: side::Side::default(),
             page: None,
+            trail: trail::Trail::default(),
             export: None,
             import: None,
+            tidy: None,
             shortcuts: None,
             toasts,
             home_sheet: false,
@@ -158,6 +171,17 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(book) = self.book_view().cloned()
+            && book.read(cx).has(&name)
+        {
+            if book.read(cx).current_name() != name {
+                self.record_jump(cx);
+            }
+            book.update(cx, |book, cx| {
+                book.return_to(&name, None, false, window, cx);
+            });
+            return;
+        }
         if self.open_name.as_deref() == Some(name.as_str()) {
             self.focus(window, cx);
             return;
@@ -201,7 +225,7 @@ impl Shell {
             return;
         };
         let outline = memoire_core::name::binder(name)
-            .map(|binder| self.library.outline(binder))
+            .map(|binder| self.library.outline(binder).to_vec())
             .unwrap_or_default();
         screen.update(cx, |screen, cx| screen.set_binder(outline, cx));
     }
@@ -214,29 +238,59 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let editor = self.make_editor(path, &name, &text, None, window, cx);
+        let book = self.book_view().cloned();
+        match book.filter(|book| book.read(cx).has(&name)) {
+            Some(book) => book.update(cx, |book, cx| {
+                book.replace(&name, editor.clone(), window, cx);
+            }),
+            None => {
+                self.book = None;
+                editor.focus_handle(cx).focus(window, cx);
+            }
+        }
+        self.present(editor, name, window, cx);
+    }
+
+    fn make_editor(
+        &self,
+        path: PathBuf,
+        name: &str,
+        text: &str,
+        like: Option<&Entity<EditorView>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<EditorView> {
         let byline = writing::byline(&path, self.content_dir.as_deref());
-        let document = editor_core::parse(name.as_str(), &text);
-        let codex = self.content_dir.as_deref().and_then(|root| {
-            let binder = memoire_core::name::binder(&name);
-            memoire_core::codex::list_entities(root, binder).ok()
-        });
+        let document = editor_core::parse(name, text);
+        let codex = self
+            .content_dir
+            .as_deref()
+            .filter(|_| like.is_none())
+            .and_then(|root| {
+                let binder = memoire_core::name::binder(name);
+                memoire_core::codex::list_entities(root, binder).ok()
+            });
         let editor = cx.new(|cx| {
             let mut editor = EditorView::new(document, Some(path), cx);
             editor.set_byline(byline);
-            editor.set_library_name(name.clone());
+            editor.set_library_name(name.to_string());
             if let Some(codex) = codex {
                 editor.set_codex(codex, cx);
+            }
+            if let Some(like) = like {
+                like.clone()
+                    .update(cx, |like, cx| editor.share_codex(like, cx));
             }
             editor
         });
         cx.subscribe(&editor, |shell, _, _: &Saved, cx| shell.refresh_history(cx))
             .detach();
-        editor.focus_handle(cx).focus(window, cx);
         cx.subscribe_in(
             &editor,
             window,
-            |shell, _, PickFormat(screenplay), window, cx| {
-                shell.pick_format(*screenplay, window, cx);
+            |shell, editor, PickFormat(screenplay), window, cx| {
+                shell.pick_format(editor, *screenplay, window, cx);
             },
         )
         .detach();
@@ -262,12 +316,25 @@ impl Shell {
             },
         )
         .detach();
+        editor
+    }
+
+    fn present(
+        &mut self,
+        editor: Entity<EditorView>,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         #[cfg(feature = "desktop")]
         let notes = Self::notes_for(&name, &editor, window, cx);
-        let screen = cx.new(|cx| WritingScreen::new(editor, cx));
+        let shell = cx.weak_entity();
+        let screen = cx.new(|cx| WritingScreen::new(editor, cx).inside(shell));
         #[cfg(feature = "desktop")]
         screen.update(cx, |screen, _| screen.set_notes(notes));
-        if let Some((binder, _)) = name.split_once('/') {
+        if let Some(book) = self.book_view().cloned() {
+            screen.update(cx, |screen, cx| screen.set_book(book, cx));
+        } else if let Some((binder, _)) = name.split_once('/') {
             let others = self
                 .library
                 .inside(binder)
@@ -281,7 +348,7 @@ impl Shell {
         screen.update(cx, |screen, cx| screen.set_focus_mode(focus_mode, cx));
         self.writing = Some(screen);
         self.page = None;
-        self.open_name = Some(name.clone());
+        self.open_name = Some(name);
         self.scene = None;
         let store = cx.global::<Store>();
         let docks = !self.side_floats(store, window);
@@ -292,7 +359,6 @@ impl Shell {
         if outline && docks && !self.assistant_open {
             self.open_scene(window, cx);
         }
-        cx.update_global::<Store, _>(|store, _| store.set(key::LAST_WRITING, name));
         self.refresh_history(cx);
         self.sync_toolbar(cx);
         self.sync_binder(cx);
@@ -438,7 +504,7 @@ impl Shell {
             return;
         };
         let summary = cx.update_global::<Versions, _>(|versions, _| versions.summary(name));
-        let title = memoire_core::name::title(name).to_string();
+        let title = crate::titles::title_of(name, cx);
         panel.update(cx, |panel, cx| {
             *panel = HistoryPanel::new(title, summary);
             cx.notify();
@@ -489,7 +555,13 @@ impl Shell {
             return;
         };
         let (history, scene) = (self.history.is_some(), self.scene.is_some());
-        if self.leave_writing(cx).is_err() {
+        if !self.save_writing(cx) {
+            return;
+        }
+        let book = self.book.take();
+        let left = self.leave_writing(cx);
+        self.book = book;
+        if left.is_err() {
             return;
         }
         let on_disk = memoire_core::disk::read_to_string(&path).ok();
@@ -540,20 +612,11 @@ impl Shell {
         cx.notify();
     }
 
-    pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.page, Some(Page::Codex { .. })) {
-            self.leave_codex(window, cx);
-            return;
-        }
-        let Some(name) = self.open_name.clone() else {
-            return;
-        };
-        let folder = memoire_core::name::parent(&name).map(str::to_string);
-        self.go_home(folder, window, cx);
-    }
-
     pub fn save_writing(&mut self, cx: &mut Context<Self>) -> bool {
         self.save_synopsis(cx);
+        if let Some(book) = self.book_view() {
+            return book.update(cx, |book, cx| book.save(cx));
+        }
         let Some(screen) = &self.writing else {
             return true;
         };
@@ -563,6 +626,12 @@ impl Shell {
 
     pub fn leave_writing(&mut self, cx: &mut Context<Self>) -> Result<bool, SaveFailed> {
         self.save_synopsis(cx);
+        if let Some(book) = self.book_view() {
+            if !book.update(cx, |book, cx| book.save(cx)) {
+                return Err(SaveFailed);
+            }
+            self.remember_place(cx);
+        }
         let Some(screen) = &self.writing else {
             return Ok(false);
         };
@@ -570,8 +639,10 @@ impl Shell {
         if !editor.update(cx, super::editor::EditorView::save_if_dirty) {
             return Err(SaveFailed);
         }
+        self.mark_leaving(cx);
         self.writing = None;
         self.open_name = None;
+        self.book = None;
         self.history = None;
         self.scene = None;
         Ok(true)
@@ -579,7 +650,7 @@ impl Shell {
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = match (&self.writing, &self.page) {
-            (Some(screen), _) => screen.read(cx).editor().focus_handle(cx),
+            (Some(screen), _) => screen.focus_handle(cx),
             (None, Some(Page::Settings(settings))) => settings.focus_handle(cx),
             (None, Some(Page::Trash { screen: trash, .. })) => trash.focus_handle(cx),
             (None, Some(Page::Codex { screen: codex, .. })) => codex.focus_handle(cx),

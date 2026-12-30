@@ -8,22 +8,29 @@
 //! Files are compared by Dropbox's own `content_hash`, so a push or pull only
 //! moves the files that actually differ. Only `.md` files under the content
 //! directory participate, matching what the rest of the app treats as writing,
-//! and the pictures in binders' `Images` folders that writings show.
+//! the pictures in binders' `Images` folders that writings show, and the data the
+//! library keeps for itself (`library_data`).
+//!
+//! What to move, and which way, is `sync.rs`; this file signs in and talks to
+//! Dropbox.
 
 use crate::error::DropboxError;
-use crate::library::discover_files;
 use crate::secret::Secret;
 use crate::url::{percent_decode, percent_encode};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write as IoWrite};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+
+mod sync;
+
+pub use sync::Change;
+use sync::clear_sync_state;
 
 const DROPBOX_APP_KEY: &str = match option_env!("DROPBOX_APP_KEY") {
     Some(key) => key,
@@ -34,8 +41,6 @@ const REDIRECT_PORT: u16 = 53682;
 const REDIRECT_URI: &str = "http://localhost:53682/";
 
 const AUTH_TIMEOUT: Duration = Duration::from_secs(300);
-
-const HASH_BLOCK: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct DropboxAccount {
@@ -70,6 +75,7 @@ pub struct SyncResult {
     pub downloaded: u32,
     pub conflicts: u32,
     pub deleted: u32,
+    pub held: u32,
 }
 
 struct PendingAuth {
@@ -576,30 +582,7 @@ fn remote_path(folder: &str, relative: &str) -> String {
     format!("{}/{}", normalize_folder(folder), relative)
 }
 
-fn content_hash(bytes: &[u8]) -> String {
-    let mut concatenated = Vec::new();
-    for block in bytes.chunks(HASH_BLOCK) {
-        concatenated.extend_from_slice(&Sha256::digest(block));
-    }
-    hex::encode(Sha256::digest(&concatenated))
-}
-
-fn local_index(content_dir: &Path) -> Result<HashMap<String, (PathBuf, String)>, DropboxError> {
-    let mut index = HashMap::new();
-
-    for file in discover_files(content_dir)? {
-        let bytes = std::fs::read(&file.path)?;
-        index.insert(file.name.clone(), (file.path, content_hash(&bytes)));
-    }
-    for (name, path) in crate::images::list(content_dir)? {
-        let bytes = std::fs::read(&path)?;
-        index.insert(name, (path, content_hash(&bytes)));
-    }
-
-    Ok(index)
-}
-
-async fn remote_index(folder: &str) -> Result<HashMap<String, (String, String)>, DropboxError> {
+async fn list(folder: &str) -> Result<HashMap<String, (String, String)>, DropboxError> {
     let root = normalize_folder(folder);
     let mut index = HashMap::new();
 
@@ -635,10 +618,6 @@ async fn remote_index(folder: &str) -> Result<HashMap<String, (String, String)>,
                 continue;
             };
 
-            if !relative.ends_with(".md") && !crate::images::is_image_name(relative) {
-                continue;
-            }
-
             index.insert(relative.to_string(), (path, hash));
         }
 
@@ -657,334 +636,53 @@ async fn remote_index(folder: &str) -> Result<HashMap<String, (String, String)>,
     Ok(index)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Change {
-    InSync,
-    LocalNew,
-    LocalModified,
-    RemoteNew,
-    RemoteModified,
-    LocalDeleted,
-    RemoteDeleted,
-    Conflict,
-}
+struct Folder<'a>(&'a str);
 
-impl Change {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::InSync => "in sync",
-            Self::LocalNew => "local new",
-            Self::LocalModified => "local modified",
-            Self::RemoteNew => "remote new",
-            Self::RemoteModified => "remote modified",
-            Self::LocalDeleted => "local deleted",
-            Self::RemoteDeleted => "remote deleted",
-            Self::Conflict => "conflict",
-        }
+impl sync::Remote for Folder<'_> {
+    async fn list(&self) -> Result<HashMap<String, (String, String)>, DropboxError> {
+        list(self.0).await
     }
 
-    pub fn is_pushed(self) -> bool {
-        matches!(
-            self,
-            Self::LocalNew | Self::LocalModified | Self::LocalDeleted
-        )
+    async fn upload(&self, relative: &str, contents: Vec<u8>) -> Result<(), DropboxError> {
+        upload(&remote_path(self.0, relative), contents).await
     }
-}
 
-fn classify(local: Option<&str>, remote: Option<&str>, base: Option<&str>) -> Change {
-    match (local, remote) {
-        (Some(l), Some(r)) if l == r => Change::InSync,
-        (Some(l), None) if base == Some(l) => Change::RemoteDeleted,
-        (None, Some(r)) if base == Some(r) => Change::LocalDeleted,
-        (Some(_), None) => Change::LocalNew,
-        (None, Some(_)) => Change::RemoteNew,
-        (Some(l), Some(r)) => match base {
-            Some(b) if b == r => Change::LocalModified,
-            Some(b) if b == l => Change::RemoteModified,
-            _ => Change::Conflict,
-        },
-        (None, None) => Change::InSync,
+    async fn download(&self, path: &str) -> Result<Vec<u8>, DropboxError> {
+        download(path).await
     }
-}
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct SyncState {
-    content_dir: PathBuf,
-    folder: String,
-    files: HashMap<String, String>,
-}
-
-fn sync_state_path() -> Result<PathBuf, DropboxError> {
-    Ok(crate::paths::app_dir()?.join("dropbox_sync.json"))
-}
-
-fn load_base(content_dir: &Path, folder: &str) -> HashMap<String, String> {
-    let Ok(path) = sync_state_path() else {
-        return HashMap::new();
-    };
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return HashMap::new();
-    };
-    match serde_json::from_str::<SyncState>(&text) {
-        Ok(state)
-            if state.content_dir == content_dir && state.folder == normalize_folder(folder) =>
-        {
-            state.files
-        }
-        _ => HashMap::new(),
+    async fn delete(&self, path: &str) -> Result<(), DropboxError> {
+        delete_remote(path).await
     }
-}
-
-fn save_base(
-    content_dir: &Path,
-    folder: &str,
-    files: HashMap<String, String>,
-) -> Result<(), DropboxError> {
-    let state = SyncState {
-        content_dir: content_dir.to_path_buf(),
-        folder: normalize_folder(folder),
-        files,
-    };
-    let text = serde_json::to_string(&state)
-        .map_err(|e| DropboxError::Api(format!("could not record sync state: {e}")))?;
-    std::fs::write(sync_state_path()?, text)?;
-    Ok(())
-}
-
-fn clear_sync_state() {
-    if let Ok(path) = sync_state_path() {
-        let _ = std::fs::remove_file(path);
-    }
-}
-
-async fn sync_inputs(
-    content_dir: &Path,
-    folder: &str,
-) -> Result<
-    (
-        HashMap<String, (PathBuf, String)>,
-        HashMap<String, (String, String)>,
-        HashMap<String, String>,
-    ),
-    DropboxError,
-> {
-    let local = local_index(content_dir)?;
-    let remote = remote_index(folder).await?;
-    let mut base = load_base(content_dir, folder);
-    base.retain(|relative, _| local.contains_key(relative) || remote.contains_key(relative));
-    Ok((local, remote, base))
 }
 
 pub async fn status(
     content_dir: &Path,
     folder: &str,
 ) -> Result<Vec<DropboxFileStatus>, DropboxError> {
-    let (local, remote, base) = sync_inputs(content_dir, folder).await?;
-
-    let mut paths: Vec<&String> = local.keys().chain(remote.keys()).collect();
-    paths.sort();
-    paths.dedup();
-
-    Ok(paths
-        .into_iter()
-        .filter_map(|relative| {
-            let change = classify(
-                local.get(relative).map(|(_, hash)| hash.as_str()),
-                remote.get(relative).map(|(_, hash)| hash.as_str()),
-                base.get(relative).map(String::as_str),
-            );
-            (change != Change::InSync).then(|| DropboxFileStatus {
-                path: relative.clone(),
-                change,
-            })
-        })
-        .collect())
-}
-
-async fn upload_file(path: &Path, remote: &str) -> Result<String, DropboxError> {
-    let bytes = std::fs::read(path)?;
-    let hash = content_hash(&bytes);
-    upload(remote, bytes).await?;
-    Ok(hash)
-}
-
-async fn download_file(remote: &str, destination: &Path) -> Result<String, DropboxError> {
-    let bytes = download(remote).await?;
-    if let Some(parent) = destination.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(destination, &bytes)?;
-    Ok(content_hash(&bytes))
-}
-
-fn conflict_copy_path(content_dir: &Path, relative: &str) -> PathBuf {
-    let original = content_dir.join(relative);
-    let stem = original
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("Untitled");
-    let extension = original
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .unwrap_or("md");
-    original.with_file_name(format!("{stem} (Dropbox conflict).{extension}"))
+    let base = sync::Base::load(&sync::state_path()?, content_dir, folder);
+    sync::status(content_dir, &Folder(folder), base).await
 }
 
 pub async fn push(content_dir: &Path, folder: &str) -> Result<SyncResult, DropboxError> {
-    let (local, remote, mut base) = sync_inputs(content_dir, folder).await?;
-    let mut result = SyncResult::default();
-    let mut failure = None;
-
-    for (relative, (path, local_hash)) in &local {
-        let change = classify(
-            Some(local_hash),
-            remote.get(relative).map(|(_, hash)| hash.as_str()),
-            base.get(relative).map(String::as_str),
-        );
-
-        match change {
-            Change::InSync => {
-                base.insert(relative.clone(), local_hash.clone());
-            }
-            Change::LocalNew | Change::LocalModified => {
-                match upload_file(path, &remote_path(folder, relative)).await {
-                    Ok(hash) => {
-                        base.insert(relative.clone(), hash);
-                        result.uploaded += 1;
-                    }
-                    Err(e) => {
-                        failure = Some(e);
-                        break;
-                    }
-                }
-            }
-            Change::Conflict => result.conflicts += 1,
-            Change::RemoteNew | Change::RemoteModified | Change::RemoteDeleted => {}
-            Change::LocalDeleted => {}
-        }
-    }
-
-    if failure.is_none() {
-        for (relative, (path, remote_hash)) in &remote {
-            if local.contains_key(relative) {
-                continue;
-            }
-            if classify(
-                None,
-                Some(remote_hash),
-                base.get(relative).map(String::as_str),
-            ) != Change::LocalDeleted
-            {
-                continue;
-            }
-            match delete_remote(path).await {
-                Ok(()) => {
-                    base.remove(relative);
-                    result.deleted += 1;
-                }
-                Err(e) => {
-                    failure = Some(e);
-                    break;
-                }
-            }
-        }
-    }
-
-    save_base(content_dir, folder, base)?;
-    failure.map_or(Ok(result), Err)
+    let path = sync::state_path()?;
+    let mut base = sync::Base::load(&path, content_dir, folder);
+    let pushed = sync::push(content_dir, &Folder(folder), &mut base).await;
+    base.save(&path)?;
+    pushed
 }
 
 pub async fn pull(content_dir: &Path, folder: &str) -> Result<SyncResult, DropboxError> {
-    let (local, remote, mut base) = sync_inputs(content_dir, folder).await?;
-    let mut result = SyncResult::default();
-    let mut failure = None;
-
-    for (relative, (path, remote_hash)) in &remote {
-        let change = classify(
-            local.get(relative).map(|(_, hash)| hash.as_str()),
-            Some(remote_hash),
-            base.get(relative).map(String::as_str),
-        );
-
-        let destination = match change {
-            Change::InSync => {
-                base.insert(relative.clone(), remote_hash.clone());
-                continue;
-            }
-            Change::RemoteNew | Change::RemoteModified => content_dir.join(relative),
-            Change::Conflict => conflict_copy_path(content_dir, relative),
-            Change::LocalNew | Change::LocalModified | Change::LocalDeleted => continue,
-            Change::RemoteDeleted => continue,
-        };
-
-        match download_file(path, &destination).await {
-            Ok(hash) => {
-                base.insert(relative.clone(), hash);
-                if change == Change::Conflict {
-                    result.conflicts += 1;
-                } else {
-                    result.downloaded += 1;
-                }
-            }
-            Err(e) => {
-                failure = Some(e);
-                break;
-            }
-        }
-    }
-
-    if failure.is_none() {
-        for (relative, (path, local_hash)) in &local {
-            if remote.contains_key(relative) {
-                continue;
-            }
-            if classify(
-                Some(local_hash),
-                None,
-                base.get(relative).map(String::as_str),
-            ) != Change::RemoteDeleted
-            {
-                continue;
-            }
-            match std::fs::remove_file(path) {
-                Ok(()) => {
-                    base.remove(relative);
-                    result.deleted += 1;
-                }
-                Err(e) => {
-                    failure = Some(e.into());
-                    break;
-                }
-            }
-        }
-    }
-
-    save_base(content_dir, folder, base)?;
-    failure.map_or(Ok(result), Err)
+    let path = sync::state_path()?;
+    let mut base = sync::Base::load(&path, content_dir, folder);
+    let pulled = sync::pull(content_dir, &Folder(folder), &mut base).await;
+    base.save(&path)?;
+    pulled
 }
 
 #[cfg(test)]
 mod dropbox_tests {
     use super::*;
-
-    #[test]
-    fn content_hash_matches_dropbox_reference() {
-        let expected = hex::encode(Sha256::digest(Sha256::digest(b"hello")));
-        assert_eq!(content_hash(b"hello"), expected);
-    }
-
-    #[test]
-    fn content_hash_blocks_are_concatenated() {
-        let bytes = vec![7u8; HASH_BLOCK + 10];
-        let mut concatenated = Vec::new();
-        concatenated.extend_from_slice(&Sha256::digest(&bytes[..HASH_BLOCK]));
-        concatenated.extend_from_slice(&Sha256::digest(&bytes[HASH_BLOCK..]));
-
-        assert_eq!(
-            content_hash(&bytes),
-            hex::encode(Sha256::digest(&concatenated))
-        );
-    }
 
     #[test]
     fn base64_url_has_no_padding_and_is_url_safe() {
@@ -1029,47 +727,6 @@ mod dropbox_tests {
         assert_eq!(params.get("code").unwrap(), "abc/def");
         assert_eq!(params.get("state").unwrap(), "xyz");
         assert!(query_params("/favicon.ico").is_empty());
-    }
-
-    #[test]
-    fn classify_uses_last_sync_to_tell_which_side_moved() {
-        assert_eq!(classify(Some("a"), Some("a"), None), Change::InSync);
-        assert_eq!(classify(Some("a"), None, None), Change::LocalNew);
-        assert_eq!(classify(None, Some("a"), None), Change::RemoteNew);
-        assert_eq!(
-            classify(Some("b"), Some("a"), Some("a")),
-            Change::LocalModified
-        );
-        assert_eq!(
-            classify(Some("a"), Some("b"), Some("a")),
-            Change::RemoteModified
-        );
-    }
-
-    #[test]
-    fn classify_detects_deletes_only_when_other_side_is_unchanged() {
-        assert_eq!(classify(None, Some("a"), Some("a")), Change::LocalDeleted);
-        assert_eq!(classify(Some("a"), None, Some("a")), Change::RemoteDeleted);
-        assert_eq!(classify(None, Some("b"), Some("a")), Change::RemoteNew);
-        assert_eq!(classify(Some("b"), None, Some("a")), Change::LocalNew);
-    }
-
-    #[test]
-    fn classify_flags_both_sides_changed_as_conflict() {
-        assert_eq!(classify(Some("b"), Some("c"), Some("a")), Change::Conflict);
-        assert_eq!(classify(Some("b"), Some("c"), None), Change::Conflict);
-    }
-
-    #[test]
-    fn conflict_copy_sits_beside_the_original() {
-        assert_eq!(
-            conflict_copy_path(Path::new("/c"), "Novel/Chapter 1.md"),
-            PathBuf::from("/c/Novel/Chapter 1 (Dropbox conflict).md")
-        );
-        assert_eq!(
-            conflict_copy_path(Path::new("/c"), "Novel/Images/a-1f2e3d.png"),
-            PathBuf::from("/c/Novel/Images/a-1f2e3d (Dropbox conflict).png")
-        );
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 use crate::disk;
 use crate::error::FileError;
+use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use web_time::SystemTime;
@@ -131,6 +132,22 @@ pub fn first_free(stem: &str, mut taken: impl FnMut(&str) -> bool) -> String {
         .expect("an unbounded range always has a free name")
 }
 
+pub fn conflict_name(relative: &str, service: &str, mut taken: impl FnMut(&str) -> bool) -> String {
+    let (dir, file) = match relative.rsplit_once('/') {
+        Some((dir, file)) => (format!("{dir}/"), file),
+        None => (String::new(), relative),
+    };
+    let (stem, extension) = match file.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
+        _ => (file, String::new()),
+    };
+    let named = |stem: &str| format!("{dir}{stem}{extension}");
+    named(&first_free(
+        &format!("{stem} ({service} conflict)"),
+        |stem| taken(&named(stem)),
+    ))
+}
+
 pub fn pretty_title(name: &str) -> String {
     name.strip_suffix(".md").unwrap_or(name).replace('/', " › ")
 }
@@ -197,6 +214,61 @@ pub fn rename_folder(directory: &Path, old_path: &str, new_path: &str) -> Result
     Ok(())
 }
 
+pub const ORDER_STEP: usize = 10;
+
+pub fn order_key(n: usize) -> String {
+    format!("{n:04}")
+}
+
+pub fn compare_places(a: (Option<&str>, &str), b: (Option<&str>, &str)) -> Ordering {
+    let key = |order: Option<&str>| order.map(|k| format!("{:0>4}", k.trim()));
+    match (key(a.0), key(b.0)) {
+        (Some(x), Some(y)) if x != y => x.cmp(&y),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        _ => crate::import::natural_cmp(a.1, b.1),
+    }
+}
+
+const PART_ORDER_FILE: &str = ".order.json";
+
+fn part_order_path(directory: &Path, binder: &str) -> Result<PathBuf, FileError> {
+    Ok(resolve_in(directory, binder)?.join(PART_ORDER_FILE))
+}
+
+pub fn part_order(directory: &Path, binder: &str) -> Vec<String> {
+    part_order_path(directory, binder)
+        .ok()
+        .and_then(|path| disk::read_to_string(path).ok())
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default()
+}
+
+pub fn set_part_order(directory: &Path, binder: &str, parts: &[String]) -> Result<(), FileError> {
+    let json = serde_json::json!(parts).to_string();
+    disk::write_atomic(&part_order_path(directory, binder)?, &json)?;
+    Ok(())
+}
+
+pub fn part_moved(directory: &Path, from: &str, to: &str) -> Result<(), FileError> {
+    let (Some((binder, old)), Some((to_binder, new))) = (from.split_once('/'), to.split_once('/'))
+    else {
+        return Ok(());
+    };
+    let parts = part_order(directory, binder);
+    let moved: Vec<String> = parts
+        .iter()
+        .filter_map(|part| match crate::name::after_move(part, old, new) {
+            Some(moved) => (binder == to_binder).then_some(moved),
+            None => Some(part.clone()),
+        })
+        .collect();
+    if moved != parts {
+        set_part_order(directory, binder, &moved)?;
+    }
+    Ok(())
+}
+
 pub fn move_file(directory: &Path, old_name: &str, new_name: &str) -> Result<(), FileError> {
     let old_path = resolve_in(directory, old_name)?;
     let new_path = resolve_in(directory, new_name)?;
@@ -216,6 +288,23 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn the_order_of_parts_follows_a_renamed_folder() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("Novel")).unwrap();
+        assert!(part_order(dir.path(), "Novel").is_empty());
+        let parts = ["Two", "Two/A", "Twofold", "One"].map(String::from);
+        set_part_order(dir.path(), "Novel", &parts).unwrap();
+        part_moved(dir.path(), "Novel/Two", "Novel/Second").unwrap();
+        assert_eq!(
+            part_order(dir.path(), "Novel"),
+            ["Second", "Second/A", "Twofold", "One"]
+        );
+        part_moved(dir.path(), "Novel/One", "Other/One").unwrap();
+        assert_eq!(part_order(dir.path(), "Novel").len(), 3);
+        assert_eq!(list_folders(dir.path()).unwrap(), ["Novel"]);
+    }
 
     fn write(root: &Path, name: &str, text: &str) {
         let path = root.join(name);
@@ -300,6 +389,18 @@ mod tests {
         assert_eq!(scene.name, "Novel/Chapter 1/Scene.md");
         assert_eq!(scene.folder.as_deref(), Some("Novel"));
         assert_eq!(names(files), ["Novel/Chapter 1/Scene.md", "top.md"]);
+    }
+
+    #[test]
+    fn a_conflict_copy_sits_beside_the_original_under_a_free_name() {
+        assert_eq!(
+            conflict_name("Novel/Chapter 1.md", "Dropbox", |_| false),
+            "Novel/Chapter 1 (Dropbox conflict).md"
+        );
+        assert_eq!(
+            conflict_name("a.png", "GitHub", |name| name == "a (GitHub conflict).png"),
+            "a (GitHub conflict) 2.png"
+        );
     }
 
     #[test]

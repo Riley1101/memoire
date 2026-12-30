@@ -18,6 +18,9 @@
 //!
 //! The id keeps two writings of the same name, deleted at different times,
 //! from colliding.
+//!
+//! A sync that takes a writing away uses [`send_alone_to_trash`], which leaves
+//! its codex page where it is: that page is a file the sync decides on by itself.
 
 use crate::disk as fs;
 use crate::error::FileError;
@@ -113,6 +116,19 @@ pub fn send_to_trash(
     relative: &str,
     kind: TrashKind,
 ) -> Result<TrashEntry, FileError> {
+    let entry = send_alone_to_trash(content_dir, relative, kind)?;
+    let entry_dir = trash_root(content_dir).join(&entry.id);
+    if let Err(error) = crate::codex::stash_book(content_dir, relative, &entry_dir) {
+        eprintln!("The page about {relative} stayed in the codex: {error}");
+    }
+    Ok(entry)
+}
+
+pub fn send_alone_to_trash(
+    content_dir: &Path,
+    relative: &str,
+    kind: TrashKind,
+) -> Result<TrashEntry, FileError> {
     let source = crate::library::resolve_in(content_dir, relative)?;
     if !crate::disk::exists(&source) {
         return Err(FileError::InvalidPath(relative.to_string()));
@@ -147,9 +163,6 @@ pub fn send_to_trash(
         item_count,
     };
     write_meta(&entry_dir, &entry)?;
-    if let Err(error) = crate::codex::stash_book(content_dir, relative, &entry_dir) {
-        eprintln!("The page about {relative} stayed in the codex: {error}");
-    }
     Ok(entry)
 }
 
@@ -424,6 +437,19 @@ mod tests {
         assert_eq!(
             fs::read_to_string(dir.path().join("Novel/Chapter 1/B.md")).unwrap(),
             "b"
+        );
+    }
+
+    #[test]
+    fn a_file_a_sync_took_away_can_be_restored() {
+        let dir = tempdir().unwrap();
+        write(dir.path(), "Novel/One.md", "one");
+        let entry = send_alone_to_trash(dir.path(), "Novel/One.md", TrashKind::File).unwrap();
+        assert!(!dir.path().join("Novel/One.md").exists());
+        assert_eq!(restore(dir.path(), &entry.id).unwrap(), "Novel/One.md");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("Novel/One.md")).unwrap(),
+            "one"
         );
     }
 

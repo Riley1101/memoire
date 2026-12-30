@@ -36,9 +36,9 @@ impl Study {
         format!("Ch {}", i + 1)
     }
 
-    pub(super) fn chapter_title(&self, i: usize) -> String {
+    pub(super) fn chapter_title(&self, i: usize, cx: &gpui::App) -> String {
         match self.chapters.get(i) {
-            Some(name) => format!("Ch {} · {}", i + 1, crate::trash::label(name)),
+            Some(name) => format!("Ch {} · {}", i + 1, crate::titles::title_of(name, cx)),
             None => Self::chapter(i),
         }
     }

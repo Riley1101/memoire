@@ -158,6 +158,15 @@ impl Render for Shell {
                 .child(dialog)
         });
 
+        let tidy = self.tidy.as_ref().map(|(dialog, _)| {
+            scrim("tidy-scrim")
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|shell, _, window, cx| shell.close_tidy(window, cx)),
+                )
+                .child(dialog.clone())
+        });
+
         let desk = div();
         #[cfg(feature = "desktop")]
         let desk = desk.on_action(cx.listener(|shell, _: &ToggleAssistant, window, cx| {
@@ -179,6 +188,10 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &GoBack, window, cx| {
                 shell.close_palette(window, cx);
                 shell.go_back(window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &GoForward, window, cx| {
+                shell.close_palette(window, cx);
+                shell.go_forward(window, cx);
             }))
             .on_action(cx.listener(|shell, _: &ToggleHistory, window, cx| {
                 shell.toggle_history(window, cx);
@@ -216,7 +229,7 @@ impl Render for Shell {
             .on_action(|_: &ResetText, _, cx| theme::reset_font_size(cx))
             .on_action(cx.listener(|shell, _: &CloseWriting, window, cx| {
                 shell.close_palette(window, cx);
-                shell.go_back(window, cx);
+                shell.close_writing(window, cx);
             }))
             .on_action(cx.listener(|shell, _: &OpenSettings, window, cx| {
                 shell.close_palette(window, cx);
@@ -242,6 +255,10 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &NextWriting, window, cx| {
                 shell.close_palette(window, cx);
                 shell.step_writing(true, window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &ToggleBook, window, cx| {
+                shell.close_palette(window, cx);
+                shell.toggle_book(window, cx);
             }))
             .on_action(cx.listener(|shell, _: &ToggleFocusMode, window, cx| {
                 let on = !shell.focus_mode;
@@ -287,6 +304,7 @@ impl Render for Shell {
             .children(palette)
             .children(export)
             .children(import)
+            .children(tidy)
             .children(shortcuts)
             .child(self.toasts.clone())
     }

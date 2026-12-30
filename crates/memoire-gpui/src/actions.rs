@@ -10,6 +10,7 @@ actions!(
         OpenPalette,
         GoHome,
         GoBack,
+        GoForward,
         NewWriting,
         NewScreenplay,
         ToggleHistory,
@@ -32,5 +33,6 @@ actions!(
         NextVersion,
         PreviousWriting,
         NextWriting,
+        ToggleBook,
     ]
 );

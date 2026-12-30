@@ -32,8 +32,11 @@ pub enum Choice {
     NewScreenplay,
     GoHome,
     GoBack,
+    GoForward,
+    CloseWriting,
     Save,
     ToggleLibrary,
+    ToggleBook,
     ToggleHistory,
     ToggleScene,
     #[cfg(feature = "desktop")]
@@ -118,9 +121,9 @@ impl Palette {
         cx: &mut Context<Self>,
     ) -> Self {
         let placeholder = match &mode {
-            Mode::Move { name, .. } => format!("Move “{}” to…", memoire_core::name::title(name)),
+            Mode::Move { name, .. } => format!("Move “{}” to…", library.title_of(name)),
             Mode::Status { name, .. } => {
-                format!("Status of “{}”…", memoire_core::name::title(name))
+                format!("Status of “{}”…", library.title_of(name))
             }
             Mode::Commands if open.is_some() => "What would you like to do?".into(),
             Mode::Commands => "Go to a writing, or type a new title…".into(),
@@ -345,8 +348,8 @@ impl Palette {
                     IconName::ArrowLeft,
                     "Back to its folder",
                     "back folder binder up return",
-                    crate::keymap::hint(&crate::shell::GoBack, cx),
-                    Choice::GoBack,
+                    crate::keymap::hint(&crate::shell::CloseWriting, cx),
+                    Choice::CloseWriting,
                 ),
                 (
                     IconName::Save,
@@ -354,6 +357,13 @@ impl Palette {
                     "save write :w",
                     crate::keymap::hint(&crate::editor::Save, cx),
                     Choice::Save,
+                ),
+                (
+                    IconName::BookOpen,
+                    "Manuscript or only this writing",
+                    "manuscript book binder whole scrivenings zoom continuous",
+                    crate::keymap::hint(&crate::shell::ToggleBook, cx),
+                    Choice::ToggleBook,
                 ),
                 (
                     IconName::History,
@@ -448,6 +458,33 @@ impl Palette {
                 });
             }
         }
+        for (icon, label, words, action, choice) in [
+            (
+                IconName::ArrowLeft,
+                "Back",
+                "go back previous place",
+                &crate::shell::GoBack as &dyn gpui::Action,
+                Choice::GoBack,
+            ),
+            (
+                IconName::ArrowRight,
+                "Forward",
+                "go forward next place",
+                &crate::shell::GoForward,
+                Choice::GoForward,
+            ),
+        ] {
+            if !query.is_empty() && matches(words) {
+                rows.push(Row {
+                    group: "Library",
+                    icon,
+                    label: label.into(),
+                    detail: crate::keymap::hint(action, cx),
+                    dot: None,
+                    choice,
+                });
+            }
+        }
         if !query.is_empty() && matches("recently deleted trash restore recover undo bin") {
             rows.push(Row {
                 group: "Library",
@@ -473,6 +510,21 @@ impl Palette {
         }
 
         if self.open.is_none()
+            && !self.target.is_empty()
+            && !query.is_empty()
+            && matches("open manuscript book whole binder scrivenings continuous")
+        {
+            rows.push(Row {
+                group: "Library",
+                icon: IconName::BookOpen,
+                label: "Open manuscript".into(),
+                detail: crate::keymap::hint(&crate::shell::ToggleBook, cx),
+                dot: None,
+                choice: Choice::ToggleBook,
+            });
+        }
+
+        if self.open.is_none()
             && !query.is_empty()
             && matches("export compile binder word docx pdf epub html markdown")
         {
@@ -490,7 +542,7 @@ impl Palette {
             });
         }
         if !query.is_empty()
-            && matches("import word docx scrivener scriv rtf markdown text obsidian vault")
+            && matches("import word docx pdf scrivener scriv rtf markdown text obsidian vault")
         {
             rows.push(Row {
                 group: "Library",
@@ -601,7 +653,7 @@ impl Palette {
                 rows.push(Row {
                     group: "In your writing",
                     icon: IconName::FileText,
-                    label: memoire_core::name::title(&hit.name).to_string(),
+                    label: self.library.title_of(&hit.name),
                     detail: Some(format!("“{}”", hit.preview)),
                     dot: None,
                     choice: Choice::Open(hit.name.clone()),
@@ -609,7 +661,7 @@ impl Palette {
             }
         }
 
-        let title = sanitize_title(&query);
+        let title = query.split_whitespace().collect::<Vec<_>>().join(" ");
         let taken = self
             .library
             .writings
@@ -862,23 +914,6 @@ fn search(query: &str, files: Vec<(String, PathBuf)>) -> Vec<Hit> {
         .collect()
 }
 
-pub fn sanitize_title(text: &str) -> String {
-    let kept: String = text
-        .chars()
-        .filter(|c| {
-            !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') && !c.is_control()
-        })
-        .collect();
-    let words = kept.split_whitespace().collect::<Vec<_>>().join(" ");
-    let trimmed = words.trim_end_matches('.');
-    trimmed
-        .chars()
-        .take(80)
-        .collect::<String>()
-        .trim()
-        .to_string()
-}
-
 fn sanitize_status(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()
@@ -946,18 +981,9 @@ fn companion_commands(cx: &App) -> Vec<Command> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn a_typed_status_is_one_tidy_line() {
         assert_eq!(super::sanitize_status("  Beta   read \n"), "Beta read");
         assert_eq!(super::sanitize_status(&"x".repeat(60)).len(), 40);
-    }
-
-    #[test]
-    fn titles_are_safe_file_names() {
-        assert_eq!(sanitize_title("  A  new/day:  "), "A newday");
-        assert_eq!(sanitize_title("Ends..."), "Ends");
-        assert_eq!(sanitize_title("   "), "");
     }
 }

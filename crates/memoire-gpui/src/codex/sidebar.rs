@@ -27,7 +27,9 @@ impl CodexScreen {
                 .flex_none()
                 .text_color(c.muted_foreground)
                 .into_any_element(),
-            self.came_from.clone().unwrap_or("Home".into()),
+            self.shell
+                .upgrade()
+                .map_or_else(|| "Home".into(), |shell| shell.read(cx).back_leads_to()),
         )
         .text_color(c.muted_foreground)
         .on_click(cx.listener(|screen, _, _, cx| {

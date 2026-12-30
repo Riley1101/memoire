@@ -77,6 +77,9 @@ impl EditorView {
             return self.collapse_to(if forward { end } else { start }, cx);
         }
         let head = self.step(selection.head, direction, by);
+        if head == selection.head && !extend {
+            cx.emit(Edge { forward, x: None });
+        }
         if extend {
             self.select(selection.anchor, head, cx);
         } else {
@@ -224,10 +227,20 @@ impl EditorView {
             self.position_at(target, None)
         } else {
             self.position_at(target, Some((head.block, down)))
+        };
+        let end = if down {
+            self.engine_text(head.block).chars().count()
+        } else {
+            0
+        };
+        let edge = Position::new(head.block, end);
+        if next.is_none() && !extend && self.step(edge, direction, By::Character) == edge {
+            cx.emit(Edge {
+                forward: down,
+                x: Some(x),
+            });
         }
-        .unwrap_or_else(|| {
-            let len = self.engine_text(head.block).chars().count();
-            let edge = Position::new(head.block, if down { len } else { 0 });
+        let next = next.unwrap_or_else(|| {
             let step = self.step(edge, direction, By::Character);
             if step.block != head.block {
                 step
@@ -280,6 +293,52 @@ impl EditorView {
         last.map_or(self.editor.selection().head, |id| {
             Position::new(id, self.engine_text(id).chars().count())
         })
+    }
+
+    fn shown_end(&self) -> Position {
+        let shown = self.list.fold().and_then(|last| {
+            let mut blocks = Vec::new();
+            for block in self.editor.document().blocks().iter().take(last) {
+                text_blocks_in(block, &mut blocks);
+            }
+            blocks.last().map(|block| block.id)
+        });
+        shown.map_or_else(
+            || self.document_end(),
+            |id| Position::new(id, self.engine_text(id).chars().count()),
+        )
+    }
+
+    pub fn come_in(&mut self, forward: bool, x: Option<Pixels>, cx: &mut Context<Self>) {
+        let edge = if forward {
+            self.document_start()
+        } else {
+            self.shown_end()
+        };
+        let beside = x
+            .zip(self.caret_point(edge))
+            .and_then(|(x, (at, line))| self.position_at(point(x, at.y + line * 0.5), None))
+            .filter(|at| at.block == edge.block);
+        self.collapse_to(beside.unwrap_or(edge), cx);
+        self.goal_x = x;
+    }
+
+    pub fn deselect(&mut self, cx: &mut Context<Self>) {
+        self.commit_composition(cx);
+        self.selecting = false;
+        self.drag_point = None;
+        self.autoscroll = None;
+        self.goal_x = None;
+        self.hover = None;
+        self.link = None;
+        self.alt = None;
+        self.spelling = None;
+        let head = self.editor.selection().head;
+        if !self.editor.selection().is_collapsed() {
+            self.collapse_to(head, cx);
+        }
+        self.reveal_caret = false;
+        cx.notify();
     }
 
     pub(super) fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {

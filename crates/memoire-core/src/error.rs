@@ -57,8 +57,13 @@ pub enum GitError {
     #[error("Could not determine the remote repository's default branch")]
     NoRemoteBranch,
 
-    #[error("Local and remote history have diverged: push your local changes first")]
-    DivergedHistory,
+    #[error(
+        "GitHub has changes this computer doesn't. Import them under Settings → Cloud sync, then publish again."
+    )]
+    RemoteAhead,
+
+    #[error("GitHub refused the push: {0}")]
+    Refused(String),
 
     #[error("GitHub API error: {0}")]
     GitHubApi(String),
@@ -103,6 +108,37 @@ pub enum DropboxError {
 
     #[error("Dropbox API error: {0}")]
     Api(String),
+
+    #[error("A newer Memoire saved your library to Dropbox. Update Memoire, then sync again.")]
+    Newer,
+}
+
+#[cfg(feature = "desktop")]
+#[derive(Error, Debug)]
+#[non_exhaustive]
+pub enum BackupError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+
+    #[error("Couldn't write the backup: {0}")]
+    Zip(#[from] zip::result::ZipError),
+
+    #[error("{} has a name that can't be put in a backup. Rename it and try again.", .0.display())]
+    Name(std::path::PathBuf),
+
+    #[error("That isn't a Memoire backup.")]
+    NotBackup,
+
+    #[error("This backup is damaged and can't be restored.")]
+    Damaged,
+
+    #[error(
+        "The restore stopped partway ({0}). What you had is in the newest “before restore” backup."
+    )]
+    Unfinished(std::io::Error),
+
+    #[error("This backup was made by a newer Memoire. Update, then restore it.")]
+    Newer,
 }
 
 #[derive(Error, Debug)]
@@ -210,6 +246,18 @@ pub enum ImportError {
 
     #[error("{0} is not a Word document")]
     NotWord(String),
+
+    #[error("{0} couldn't be read. It may be damaged, or not a PDF.")]
+    Pdf(String),
+
+    #[error("{0} is protected with a password. Save a copy without one and import that.")]
+    PdfLocked(String),
+
+    #[error("{0} has no text in it. It may be a scan, which is a picture of the page.")]
+    PdfNoText(String),
+
+    #[error("{0} doesn't say which letters its text is made of, so it can't be imported.")]
+    PdfGarbled(String),
 
     #[error("Unreadable Scrivener project: {0}")]
     Scrivener(String),

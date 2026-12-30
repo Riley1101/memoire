@@ -286,7 +286,7 @@ pub fn restart(window: &mut Window, cx: &mut App) {
     let shell = window.root::<Shell>().flatten();
     if let Some(shell) = shell
         && shell
-            .update(cx, super::shell::Shell::leave_writing)
+            .update(cx, super::shell::Shell::leave_for_good)
             .is_err()
     {
         return;
@@ -326,6 +326,10 @@ fn install(updater: &Entity<Updater>, cx: &mut App) {
         });
         return;
     }
+    relaunch(cx);
+}
+
+pub fn relaunch(cx: &mut App) {
     if let Some(appimage) = std::env::var_os("APPIMAGE") {
         cx.set_restart_path(appimage.into());
     }

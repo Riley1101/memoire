@@ -34,6 +34,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::library::Library;
+use crate::shell::Shell;
 use crate::store::{Store, key};
 use crate::theme;
 use crate::toast::{self, Toast};
@@ -123,7 +124,7 @@ pub struct CodexScreen {
     content_dir: PathBuf,
     library: Rc<Library>,
     binder: Option<String>,
-    came_from: Option<String>,
+    shell: gpui::WeakEntity<Shell>,
     writing: Option<String>,
     entries: Vec<Entry>,
     tab: Tab,
@@ -151,7 +152,7 @@ impl CodexScreen {
         content_dir: PathBuf,
         library: Rc<Library>,
         binder: Option<String>,
-        came_from: Option<String>,
+        shell: gpui::WeakEntity<Shell>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -175,7 +176,7 @@ impl CodexScreen {
             content_dir,
             library,
             binder: binder.filter(|b| !b.is_empty()),
-            came_from,
+            shell,
             writing: None,
             entries: Vec::new(),
             tab: Tab::Sheet,
@@ -225,7 +226,8 @@ impl CodexScreen {
             library.writings.iter().map(|w| w.name.as_str()),
             library.folders.iter().map(String::as_str),
             binder,
-            |name| library.find(name).and_then(|w| w.order.clone()),
+            |path| library.order_of(path),
+            |path| library.title_of(path),
         )
         .into_iter()
         .filter(|e| !e.folder)
@@ -412,6 +414,22 @@ impl CodexScreen {
 
     pub fn opened_from(&mut self, writing: String) {
         self.writing = Some(writing);
+    }
+
+    pub fn binder(&self) -> Option<&str> {
+        self.binder.as_deref()
+    }
+
+    pub fn writing(&self) -> Option<&str> {
+        self.writing.as_deref()
+    }
+
+    pub fn showing(&self) -> Option<String> {
+        match (&self.sheet, &self.book) {
+            (Some(sheet), _) => sheet.path.clone(),
+            (None, Some(page)) => Some(page.page()),
+            (None, None) => None,
+        }
     }
 
     pub fn show_entry(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -979,8 +997,8 @@ impl CodexScreen {
 
 pub(crate) fn ignored(cx: &App) -> Vec<String> {
     cx.global::<Store>()
-        .get(key::CODEX_IGNORED)
-        .and_then(|raw| serde_json::from_str(raw).ok())
+        .value(key::CODEX_IGNORED)
+        .and_then(|value| serde_json::from_value(value).ok())
         .unwrap_or_default()
 }
 

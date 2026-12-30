@@ -11,7 +11,8 @@
 //! quoted). A fix that was turned back is told without its replacement, which
 //! may be a rewrite. [`AgentEvent::Thought`] is the model's own thinking, or a
 //! summary of it, from those that share it. Nothing checks it, so the UI keeps
-//! it out of sight until it's asked for.
+//! it out of sight until it's asked for. [`AgentEvent::ListNotes`] asks the UI to
+//! show every open note together; it has them, so none are sent.
 //!
 //! [`Usage`] comes once, just before the end: the whole run's tokens and what
 //! OpenRouter charged. `cached` is part of `input` and `reasoning` of `output`;
@@ -78,6 +79,7 @@ pub enum AgentEvent {
     Step(Step),
     Thought { delta: String },
     Fix(MechanicalFix),
+    ListNotes,
     Usage(Usage),
     Done,
     Error { message: String, problem: Problem },
@@ -95,6 +97,7 @@ pub enum StepKind {
     Continuity,
     Sheet,
     Recall,
+    Notes,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

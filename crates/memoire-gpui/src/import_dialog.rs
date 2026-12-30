@@ -1,4 +1,4 @@
-//! Import: Word documents, Scrivener projects, RTF,
+//! Import: Word documents, PDFs, Scrivener projects, RTF,
 //! Markdown and plain text, or a whole folder of notes, brought into the
 //! library by `memoire_core::import`. Nothing in the originals changes, and
 //! nothing already in the library is overwritten.
@@ -18,6 +18,13 @@ use crate::library::Library;
 use crate::theme::{self, Theme};
 use crate::toast::{self, Toast};
 use crate::ui::{ButtonKind, Chrome, button, checkbox, inset_group, inset_row, row_label};
+
+const READS_PDF: bool = cfg!(feature = "desktop");
+const SPLIT_LABEL: &str = if READS_PDF {
+    "Split Word documents and PDFs at headings"
+} else {
+    "Split Word documents at headings"
+};
 
 pub enum ImportEvent {
     Close,
@@ -39,7 +46,7 @@ pub struct ImportDialog {
     locations: Vec<String>,
     sources: Vec<PathBuf>,
     destination: String,
-    split_docx: bool,
+    split_at_headings: bool,
     menu_open: bool,
     status: Status,
 }
@@ -63,7 +70,7 @@ impl ImportDialog {
             locations,
             sources: Vec::new(),
             destination: destination.to_string(),
-            split_docx: true,
+            split_at_headings: true,
             menu_open: false,
             status: Status::Ready,
         };
@@ -117,8 +124,10 @@ impl ImportDialog {
         .detach();
     }
 
-    fn has_docx(&self) -> bool {
-        self.sources.iter().any(|s| has_extension(s, "docx"))
+    fn has_headings(&self) -> bool {
+        self.sources
+            .iter()
+            .any(|s| has_extension(s, "docx") || is_pdf(s))
     }
 
     fn run_import(&mut self, cx: &mut Context<Self>) {
@@ -131,7 +140,7 @@ impl ImportDialog {
         let (sources, destination, split, content_dir) = (
             self.sources.clone(),
             self.destination.clone(),
-            self.split_docx,
+            self.split_at_headings,
             self.content_dir.clone(),
         );
         let task = cx.background_spawn(async move {
@@ -432,9 +441,10 @@ impl Render for ImportDialog {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Import"),
             )
-            .child(div().meta(&theme).child(
-                "Word documents, Scrivener projects, RTF, Markdown or plain text, or a whole folder of notes (Obsidian vaults included). Nothing is changed in the originals.",
-            ));
+            .child(div().meta(&theme).child(format!(
+                "Word documents, {}Scrivener projects, RTF, Markdown or plain text, or a whole folder of notes (Obsidian vaults included). Nothing is changed in the originals.",
+                if READS_PDF { "PDFs, " } else { "" },
+            )));
 
         let (body, footer): (AnyElement, AnyElement) = match &self.status {
             Status::Report(report) => {
@@ -465,21 +475,21 @@ impl Render for ImportDialog {
                 )
             }
             Status::Ready | Status::Busy => {
-                let split = self.has_docx().then(|| {
+                let split = self.has_headings().then(|| {
                     inset_group(
                         &theme,
                         [inset_row(&theme)
-                            .id("split-docx")
+                            .id("split-headings")
                             .items_start()
                             .cursor_pointer()
-                            .child(checkbox(self.split_docx, &theme).mt(px(2.)))
+                            .child(checkbox(self.split_at_headings, &theme).mt(px(2.)))
                             .child(row_label(
                                 &theme,
-                                "Split Word documents at headings",
+                                SPLIT_LABEL,
                                 Some("One writing per chapter, in a folder named after the document."),
                             ))
                             .on_click(cx.listener(|d, _, _, cx| {
-                                d.split_docx = !d.split_docx;
+                                d.split_at_headings = !d.split_at_headings;
                                 cx.notify();
                             }))
                             .into_any_element()],
@@ -589,12 +599,18 @@ fn has_extension(path: &Path, ext: &str) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case(ext))
 }
 
+fn is_pdf(path: &Path) -> bool {
+    READS_PDF && has_extension(path, "pdf")
+}
+
 fn describe(path: &Path) -> &'static str {
     let ext = |e| has_extension(path, e);
     if ext("scriv") || ext("scrivx") {
         "Scrivener project"
     } else if ext("docx") {
         "Word document"
+    } else if is_pdf(path) {
+        "PDF"
     } else if ext("rtf") {
         "Rich text"
     } else if ext("md") || ext("markdown") || ext("txt") {
@@ -647,7 +663,7 @@ mod tests {
         dialog.update(cx, |dialog, cx| {
             dialog.add_sources([note.clone(), rtf.clone()], cx);
             assert_eq!(dialog.sources, vec![note.clone(), rtf.clone()]);
-            assert!(!dialog.has_docx());
+            assert!(!dialog.has_headings());
             dialog.run_import(cx);
             assert!(matches!(dialog.status, Status::Busy));
         });

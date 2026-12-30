@@ -2,7 +2,8 @@
 //! reordering, and the trash.
 
 use super::*;
-use crate::store::key;
+use memoire_core::library::{ORDER_STEP, order_key};
+use std::collections::HashMap;
 
 impl Shell {
     pub fn create(&mut self, dir: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -23,14 +24,15 @@ impl Shell {
 
     pub(super) fn pick_format(
         &mut self,
+        editor: &Entity<EditorView>,
         screenplay: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(screen), Some(name)) = (&self.writing, self.open_name.clone()) else {
+        let Some(name) = editor.read(cx).library_name().map(str::to_string) else {
             return;
         };
-        let text = screen.read(cx).editor().read(cx).file_text();
+        let text = editor.read(cx).file_text();
         let text = editor_core::fountain::choose_format(&text, screenplay);
         let Some(path) = self.library.find(&name).map(|writing| writing.path.clone()) else {
             return;
@@ -60,14 +62,19 @@ impl Shell {
         let Some(root) = self.content_dir.clone() else {
             return;
         };
+        let loaded = self.loaded_book(cx);
         if !self.leave_pages(cx) || self.leave_writing(cx).is_err() {
             return;
         }
-        let Some((path, name)) = self.write_new(&root, dir, title, text, cx) else {
+        let Some((path, name, text)) = self.write_new(&root, dir, title, text, cx) else {
             return;
         };
         self.reload_library(cx);
-        self.show_writing(path, name, text.to_string(), window, cx);
+        if loaded.as_ref().is_some_and(|b| b.holds(&name)) {
+            self.reopen_book(loaded, Some(&name), window, cx);
+        } else {
+            self.show_writing(path, name, text, window, cx);
+        }
     }
 
     pub(super) fn write_new(
@@ -77,8 +84,9 @@ impl Shell {
         title: &str,
         text: &str,
         cx: &mut Context<Self>,
-    ) -> Option<(PathBuf, String)> {
-        let name_for = |title: &str| memoire_core::name::join(dir, &format!("{title}.md"));
+    ) -> Option<(PathBuf, String, String)> {
+        let name_for = |stem: &str| memoire_core::name::join(dir, &format!("{stem}.md"));
+        let stem = memoire_core::titles::file_stem(title);
         let taken = |name: &str| {
             self.library
                 .writings
@@ -86,24 +94,29 @@ impl Shell {
                 .any(|w| w.name.eq_ignore_ascii_case(name))
                 || memoire_core::disk::exists(root.join(name))
         };
-        let name = name_for(&memoire_core::library::first_free(title, |title| {
-            taken(&name_for(title))
+        let name = name_for(&memoire_core::library::first_free(&stem, |stem| {
+            taken(&name_for(stem))
         }));
         let path = root.join(&name);
+        let text = if stem == title {
+            text.to_string()
+        } else {
+            memoire_core::titles::with_value(text, "title", title)
+        };
         let made = path
             .parent()
             .map_or(Ok(()), memoire_core::disk::create_dir_all)
-            .and_then(|_| memoire_core::disk::write_new(&path, text));
+            .and_then(|_| memoire_core::disk::write_new(&path, &text));
         if let Err(error) = made {
             toast::error("Couldn't make the writing", error, cx);
             return None;
         }
         cx.update_global::<Versions, _>(|versions, _| {
             if versions.current(&name).is_some() {
-                versions.record(&name, text);
+                versions.record(&name, &text);
             }
         });
-        Some((path, name))
+        Some((path, name, text))
     }
 
     pub fn duplicate(&mut self, name: &str, cx: &mut Context<Self>) -> Option<String> {
@@ -118,7 +131,7 @@ impl Shell {
             }
         };
         let dir = memoire_core::name::dir(name);
-        let (_, copy) = self.write_new(&root, dir, &format!("{title} copy"), &text, cx)?;
+        let (_, copy, _) = self.write_new(&root, dir, &format!("{title} copy"), &text, cx)?;
         self.reload_library(cx);
         Some(copy)
     }
@@ -164,6 +177,71 @@ impl Shell {
         }
     }
 
+    fn loaded_editor(&self, name: &str, cx: &App) -> Option<Entity<EditorView>> {
+        if let Some(book) = self.book_view() {
+            return book.read(cx).editor(name).cloned();
+        }
+        self.writing
+            .as_ref()
+            .filter(|_| self.open_name.as_deref() == Some(name))
+            .map(|screen| screen.read(cx).editor().clone())
+    }
+
+    pub fn place_beside(
+        &mut self,
+        moved: &str,
+        target: &str,
+        before: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = memoire_core::name::dir(target).to_string();
+        let mut name = moved.to_string();
+        if memoire_core::name::dir(moved) != dir {
+            name = moved_into(moved, &dir);
+            if !self.relocate(moved, &name, false, cx) {
+                return;
+            }
+        }
+        self.reorder(&dir, &name, target, before, cx);
+    }
+
+    pub fn reorder_parts(
+        &mut self,
+        moved: &str,
+        target: &str,
+        before: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(root), Some(binder), Some(parent)) = (
+            self.content_dir.clone(),
+            memoire_core::name::binder(moved),
+            memoire_core::name::parent(moved),
+        ) else {
+            return;
+        };
+        let siblings: Vec<String> = self
+            .library
+            .children(parent)
+            .0
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let Some(order) = reordered(&siblings, moved, target, before) else {
+            return;
+        };
+        let inside = |path: &str| path[binder.len() + 1..].to_string();
+        let mut parts: Vec<String> = order.iter().map(|path| inside(path)).collect();
+        for part in memoire_core::library::part_order(&root, binder) {
+            if !parts.contains(&part) {
+                parts.push(part);
+            }
+        }
+        match memoire_core::library::set_part_order(&root, binder, &parts) {
+            Ok(()) => self.reload_library(cx),
+            Err(error) => toast::error("Couldn't change the order", error, cx),
+        }
+    }
+
     pub(super) fn write_meta(
         &mut self,
         name: &str,
@@ -171,10 +249,7 @@ impl Shell {
         value: &str,
         cx: &mut Context<Self>,
     ) -> std::io::Result<bool> {
-        if self.open_name.as_deref() == Some(name)
-            && let Some(screen) = &self.writing
-        {
-            let editor = screen.read(cx).editor().clone();
+        if let Some(editor) = self.loaded_editor(name, cx) {
             let changed = editor.read(cx).meta().get(key) != value.trim();
             editor.update(cx, |editor, cx| editor.set_meta(key, value, cx));
             return Ok(changed);
@@ -239,11 +314,24 @@ impl Shell {
     }
 
     pub fn rename_writing(&mut self, name: &str, title: &str, cx: &mut Context<Self>) {
-        if !valid_name(title) {
+        let title = title.trim();
+        if title.is_empty() || self.library.title_of(name) == title {
             return;
         }
-        let target = memoire_core::name::sibling(name, &format!("{title}.md"));
-        self.relocate(name, &target, false, cx);
+        let ours = self.library.title_of(name) != memoire_core::name::title(name);
+        let target = renamed(name, title);
+        if target != name && !self.relocate(name, &target, false, cx) {
+            return;
+        }
+        let saved = memoire_core::titles::to_save(memoire_core::name::title(&target), title);
+        if saved.is_none() && !ours {
+            return;
+        }
+        match self.write_meta(&target, "title", saved.unwrap_or_default(), cx) {
+            Ok(true) => self.reload_library(cx),
+            Ok(false) => {}
+            Err(error) => toast::error("Couldn't save the title", error, cx),
+        }
     }
 
     pub fn rename_folder(&mut self, path: &str, name: &str, cx: &mut Context<Self>) {
@@ -257,7 +345,139 @@ impl Shell {
         }
     }
 
+    pub(super) fn tidy_plan(
+        &self,
+        dir: &str,
+        cx: &mut App,
+    ) -> std::io::Result<memoire_core::titles::Plan> {
+        let mut files = Vec::new();
+        for entry in self.library.outline(dir).iter().filter(|e| !e.folder) {
+            if let Some(writing) = self.library.find(&entry.path) {
+                let text = read_writing(&writing.name, &writing.path, cx)?;
+                files.push((writing.name.clone(), text));
+            }
+        }
+        Ok(memoire_core::titles::plan(&files))
+    }
+
+    pub(super) fn tidy(
+        &mut self,
+        dir: &str,
+        plan: &memoire_core::titles::Plan,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.content_dir.clone() else {
+            return;
+        };
+        self.reload_library(cx);
+        if self.tidy_plan(dir, cx).ok().as_ref() != Some(plan) {
+            toast::error(
+                "Nothing was changed",
+                "The chapters changed in the meantime. Try again.",
+                cx,
+            );
+            return;
+        }
+        let open = self.open_name.clone();
+        let book = self
+            .book_view()
+            .map(|book| book.read(cx).binder().to_string());
+        if self.leave_writing(cx).is_err() {
+            return;
+        }
+        let mut moved = HashMap::new();
+        let mut done = 0;
+        for change in &plan.changes {
+            if let Err(error) = rewrite(&root, &change.from, &change.old_text, &change.text, cx) {
+                toast::error(format!("Couldn't change “{}”", change.before), error, cx);
+                break;
+            }
+            if change.from != change.to {
+                if !self.relocate_only(&change.from, &change.to, false, cx) {
+                    break;
+                }
+                moved.insert(change.from.clone(), change.to.clone());
+            }
+            done += usize::from(change.is_title());
+        }
+        self.reload_library(cx);
+        if !moved.is_empty() {
+            self.relink_writings(&root, |name| moved.get(name).cloned(), cx);
+            self.reload_library(cx);
+        }
+        if done > 0 {
+            toast::show(
+                Toast::success(format!(
+                    "Tidied {done} {}",
+                    if done == 1 { "title" } else { "titles" }
+                )),
+                cx,
+            );
+        }
+        if let Some(open) = open {
+            let open = moved.get(&open).cloned().unwrap_or(open);
+            match book {
+                Some(binder) => self.open_manuscript(&binder, Some(&open), window, cx),
+                None => {
+                    self.open_named(&open, window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn relink_writings(
+        &self,
+        root: &Path,
+        follow: impl Fn(&str) -> Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        for writing in &self.library.writings {
+            if let Some(editor) = self.loaded_editor(&writing.name, cx) {
+                editor.update(cx, |editor, cx| editor.relink(&follow, cx));
+                continue;
+            }
+            let affected = memoire_core::disk::read_to_string(&writing.path)
+                .is_ok_and(|text| memoire_core::titles::relink(&text, &follow).is_some());
+            if !affected {
+                continue;
+            }
+            let linked = read_writing(&writing.name, &writing.path, cx).and_then(|text| {
+                match memoire_core::titles::relink(&text, &follow) {
+                    Some(fresh) => rewrite(root, &writing.name, &text, &fresh, cx),
+                    None => Ok(()),
+                }
+            });
+            if let Err(error) = linked {
+                toast::error(
+                    format!("Couldn't update the links in “{}”", writing.title()),
+                    error,
+                    cx,
+                );
+            }
+        }
+    }
+
     pub(super) fn relocate(
+        &mut self,
+        from: &str,
+        to: &str,
+        folder: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let moved = self.relocate_only(from, to, folder, cx);
+        if moved {
+            self.reload_library(cx);
+            if let Some(root) = self.content_dir.clone() {
+                let follow = |name: &str| memoire_core::name::moved(name, from, to, folder);
+                self.relink_writings(&root, follow, cx);
+            }
+        }
+        moved
+    }
+
+    fn relocate_only(
         &mut self,
         from: &str,
         to: &str,
@@ -295,6 +515,9 @@ impl Shell {
             toast::error(what, error, cx);
             return false;
         }
+        if folder && let Err(error) = memoire_core::library::part_moved(&root, from, to) {
+            eprintln!("memoire-gpui: can't keep the order of {to}: {error}");
+        }
         cx.update_global::<Versions, _>(|versions, _| {
             versions.update(|history| {
                 if folder {
@@ -315,23 +538,14 @@ impl Shell {
         relink_images(&root, from, to, folder, cx);
         self.sidebar.follow(from, to, folder);
         self.save_sidebar(cx);
-        let last = cx
-            .global::<Store>()
-            .get(key::LAST_WRITING)
-            .map(str::to_string);
-        if let Some(last) = last {
-            let followed = if folder {
-                last.strip_prefix(from)
-                    .filter(|rest| rest.starts_with('/'))
-                    .map(|rest| format!("{to}{rest}"))
-            } else {
-                (last == from).then(|| to.to_string())
-            };
-            if let Some(name) = followed {
-                cx.update_global::<Store, _>(|store, _| store.set(key::LAST_WRITING, &name));
-            }
+        self.trail.follow(from, to, folder);
+        if folder {
+            cx.update_global::<Store, _>(|store, _| {
+                store.rename_in(crate::store::key::CARDS, from, to);
+            });
         }
-        self.reload_library(cx);
+        trail::last_place_moved(from, to, folder, cx);
+        book::places_moved(from, to, folder, cx);
         true
     }
 
@@ -345,12 +559,14 @@ impl Shell {
         let Some(name) = self.open_name.clone() else {
             return;
         };
+        let loaded = self.loaded_book(cx);
         if self.leave_writing(cx).is_err() {
             return;
         }
         let folder = memoire_core::name::parent(&name).map(str::to_string);
         self.go_home(folder, window, cx);
         self.trash_item(&name, false, cx);
+        self.reopen_book(loaded, None, window, cx);
     }
 
     pub fn trash_item(&mut self, name: &str, folder: bool, cx: &mut Context<Self>) {
@@ -392,9 +608,12 @@ impl Shell {
                 crate::trash::label(&entry.original_path)
             ))
             .description(description)
-            .action("Undo", move |_, cx| {
+            .action("Undo", move |window, cx| {
                 shell
-                    .update(cx, |shell, cx| shell.put_back(&entry, cx))
+                    .update(cx, |shell, cx| {
+                        shell.put_back(&entry, cx);
+                        shell.refill_book(window, cx);
+                    })
                     .ok();
             }),
             cx,
@@ -436,24 +655,37 @@ impl Shell {
             &crate::export_dialog::exclude_statuses(cx),
         ));
         let library = self.library.clone();
+        crate::titles::follow(&library, cx);
         self.home
             .update(cx, |home, cx| home.set_library(library.clone(), cx));
         if let Some(Page::Codex { screen: codex, .. }) = &self.page {
             codex.update(cx, |codex, cx| codex.set_library(library, cx));
         }
         self.sync_binder(cx);
+        self.sync_book(cx);
         cx.notify();
     }
 }
 
-pub(super) fn valid_name(name: &str) -> bool {
-    !name.is_empty() && !name.contains(['/', '\\']) && !name.starts_with('.')
+pub(super) fn renamed(name: &str, title: &str) -> String {
+    let stem = memoire_core::titles::file_stem(title);
+    memoire_core::name::sibling(name, &format!("{stem}.md"))
 }
 
-pub(super) const ORDER_STEP: usize = 10;
+fn rewrite(root: &Path, name: &str, old: &str, new: &str, cx: &mut App) -> std::io::Result<()> {
+    cx.update_global::<Versions, _>(|versions, _| {
+        if versions.current(name).as_deref() != Some(old) {
+            versions.record(name, old);
+        }
+        versions.seal(name);
+    });
+    memoire_core::disk::write_atomic(&root.join(name), new)?;
+    cx.update_global::<Versions, _>(|versions, _| versions.record(name, new));
+    Ok(())
+}
 
-pub(super) fn order_key(n: usize) -> String {
-    format!("{n:04}")
+pub(super) fn valid_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['/', '\\']) && !name.starts_with('.')
 }
 
 pub(super) fn reordered(

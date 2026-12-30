@@ -5,7 +5,7 @@ exclude = ["vendor"]
 
 # One version for the app and every crate in it; `scripts/release.js` bumps it.
 [workspace.package]
-version = "0.4.2"
+version = "0.4.3"
 edition = "2024"
 license = "MIT"
 
@@ -54,6 +54,11 @@ gpui = { path = "vendor/gpui" }
 gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
 gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
 gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
+epub-builder = { path = "vendor/epub-builder" }
+# Security fixes these two have merged but not released: zip 9 and quick-xml
+# 0.41. Drop each once a version after docx-rs 0.4.22 or citationberg 0.7.0 is out.
+docx-rs = { git = "https://github.com/bokuweb/docx-rs", rev = "ad7fede6a7f3b61a097c28d0c39dd04626e44701" }
+citationberg = { git = "https://github.com/typst/citationberg", rev = "06a591e2f237d25e1dfdedac3f3d1494c496c52d" }
 
 # Release binaries without debug info: the GPUI app is ~150 MB with it.
 [profile.release]

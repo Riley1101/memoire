@@ -2,11 +2,11 @@
 //! a folder as the binder tree shows it, each folder a heading and each
 //! writing a document. `memoire_core::export` renders what this lists.
 
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 
 use memoire_core::export::ExportItem;
-use memoire_core::import::natural_cmp;
+use memoire_core::library::compare_places;
+use memoire_core::titles::is_untitled;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -22,15 +22,12 @@ struct Node {
     files: Vec<String>,
 }
 
-pub fn label_of(name: &str) -> String {
-    memoire_core::name::title(name).trim().to_string()
-}
-
 pub fn outline<'a>(
     writings: impl IntoIterator<Item = &'a str>,
     folders: impl IntoIterator<Item = &'a str>,
     dir: &str,
     order_of: impl Fn(&str) -> Option<String>,
+    title_of: impl Fn(&str) -> String,
 ) -> Vec<Entry> {
     let mut root = Node::default();
     let prefix = format!("{dir}/");
@@ -55,29 +52,27 @@ pub fn outline<'a>(
         node.files.push(name.to_string());
     }
 
-    let key = |name: &str| order_of(name).map(|k| format!("{:0>4}", k.trim()));
-    let by_name = |a: &String, b: &String| natural_cmp(&label_base(a), &label_base(b));
-    let compare = |a: &String, b: &String| match (key(a), key(b)) {
-        (Some(x), Some(y)) if x != y => x.cmp(&y),
-        (Some(_), None) => Ordering::Less,
-        (None, Some(_)) => Ordering::Greater,
-        _ => by_name(a, b),
+    let base = memoire_core::name::base;
+    let compare = |a: &String, b: &String| {
+        compare_places(
+            (order_of(a).as_deref(), base(a)),
+            (order_of(b).as_deref(), base(b)),
+        )
     };
 
     let mut entries = Vec::new();
     walk(&root, dir, 1, &compare, &mut entries);
+    for entry in entries.iter_mut().filter(|entry| !entry.folder) {
+        entry.label = title_of(&entry.path);
+    }
     entries
-}
-
-fn label_base(name: &str) -> String {
-    memoire_core::name::base(name).to_string()
 }
 
 fn walk(
     node: &Node,
     path: &str,
     depth: usize,
-    compare: &dyn Fn(&String, &String) -> Ordering,
+    compare: &dyn Fn(&String, &String) -> std::cmp::Ordering,
     out: &mut Vec<Entry>,
 ) {
     let mut files = node.files.clone();
@@ -85,13 +80,13 @@ fn walk(
     for name in files {
         out.push(Entry {
             folder: false,
-            label: label_of(&name),
+            label: String::new(),
             path: name,
             depth,
         });
     }
     let mut folders: Vec<_> = node.folders.iter().collect();
-    folders.sort_by(|a, b| natural_cmp(a.0, b.0));
+    folders.sort_by(|a, b| compare(&format!("{path}/{}", a.0), &format!("{path}/{}", b.0)));
     for (name, child) in folders {
         let child_path = format!("{path}/{name}");
         out.push(Entry {
@@ -145,7 +140,7 @@ pub fn items(
         if !entry.folder {
             items.push(ExportItem::Document {
                 name: entry.path.clone(),
-                title: writing_titles.then(|| entry.label.clone()),
+                title: (writing_titles && !is_untitled(&entry.label)).then(|| entry.label.clone()),
             });
             continue;
         }
@@ -167,6 +162,29 @@ pub fn items(
 mod tests {
     use super::*;
 
+    fn title(name: &str) -> String {
+        memoire_core::titles::shown(name, None)
+    }
+
+    #[test]
+    fn a_writing_without_a_title_prints_none() {
+        let entries = outline(
+            ["N/Untitled 2.md", "N/Dusk.md"],
+            ["N"],
+            "N",
+            |_| None,
+            title,
+        );
+        let titles: Vec<_> = items(&entries, true, &HashSet::new())
+            .into_iter()
+            .filter_map(|item| match item {
+                ExportItem::Document { title, .. } => Some(title),
+                ExportItem::Heading { .. } => None,
+            })
+            .collect();
+        assert_eq!(titles, [Some("Dusk".to_string()), None]);
+    }
+
     fn sample() -> Vec<Entry> {
         let writings = [
             "Novel/Part 2/Scene.md",
@@ -177,9 +195,13 @@ mod tests {
             "Other/Elsewhere.md",
         ];
         let folders = ["Novel", "Novel/Part 2", "Novel/Part 10", "Novel/Empty"];
-        outline(writings, folders, "Novel", |name| {
-            (name == "Novel/Part 2/B.md").then(|| "10".to_string())
-        })
+        outline(
+            writings,
+            folders,
+            "Novel",
+            |name| (name == "Novel/Part 2/B.md").then(|| "10".to_string()),
+            title,
+        )
     }
 
     #[test]
@@ -217,12 +239,26 @@ mod tests {
     }
 
     #[test]
+    fn folders_can_be_put_in_an_order_of_their_own() {
+        let entries = outline(
+            [],
+            ["Novel/Act 1", "Novel/Act 2", "Novel/Prologue"],
+            "Novel",
+            |path| (path == "Novel/Prologue").then(|| "0000".to_string()),
+            title,
+        );
+        let labels: Vec<_> = entries.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(labels, ["Prologue", "Act 1", "Act 2"]);
+    }
+
+    #[test]
     fn a_folder_inside_a_binder_lists_only_its_own() {
         let inner = outline(
             ["Novel/Part 2/A.md", "Novel/Intro.md"],
             ["Novel/Part 2"],
             "Novel/Part 2",
             |_| None,
+            title,
         );
         assert_eq!(inner.len(), 1);
         assert_eq!(inner[0].label, "A");

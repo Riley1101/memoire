@@ -6,7 +6,7 @@ use editor_core::{Block, Inline};
 
 use super::*;
 
-pub const DOC_REF_PREFIX: &str = "#writing/";
+pub use memoire_core::titles::LINK as DOC_REF_PREFIX;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkRange {
@@ -110,18 +110,6 @@ pub fn normalize_href(raw: &str) -> String {
         return format!("https://{href}");
     }
     href.to_string()
-}
-
-pub fn label(href: &str) -> String {
-    let Some(name) = href.strip_prefix(DOC_REF_PREFIX) else {
-        return href.to_string();
-    };
-    let name = memoire_core::url::percent_decode(name);
-    let base = memoire_core::name::base(&name);
-    base.strip_suffix(".md")
-        .or_else(|| base.strip_suffix(".MD"))
-        .unwrap_or(base)
-        .to_string()
 }
 
 impl EditorView {
@@ -273,6 +261,16 @@ impl EditorView {
         );
     }
 
+    pub fn relink(&mut self, follow: impl Fn(&str) -> Option<String>, cx: &mut Context<Self>) {
+        let change = self
+            .editor
+            .relink(|href| memoire_core::titles::relink_href(href, &follow));
+        if !change.blocks.is_empty() {
+            self.sync_list(&change);
+            self.save_now(cx);
+        }
+    }
+
     pub(super) fn open_link(href: &str, cx: &mut Context<Self>) {
         if let Some(name) = href.strip_prefix(DOC_REF_PREFIX) {
             cx.emit(OpenWriting(memoire_core::url::percent_decode(name)));
@@ -327,11 +325,5 @@ mod tests {
         assert_eq!(normalize_href("#writing/a.md"), "#writing/a.md");
         assert_eq!(normalize_href("just words"), "just words");
         assert_eq!(normalize_href(""), "");
-    }
-
-    #[test]
-    fn a_link_to_a_writing_shows_its_title() {
-        assert_eq!(label("#writing/Work%2FChapter%2011.md"), "Chapter 11");
-        assert_eq!(label("https://x.org"), "https://x.org");
     }
 }
