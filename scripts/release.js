@@ -34,7 +34,7 @@ function fail(msg) {
 }
 
 function git(cmd, opts = {}) {
-  return execSync(`git ${cmd}`, { cwd: root, encoding: 'utf8', ...opts }).trim();
+  return (execSync(`git ${cmd}`, { cwd: root, encoding: 'utf8', ...opts }) ?? '').trim();
 }
 
 if (!bump) {
